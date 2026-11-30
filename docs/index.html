@@ -64,7 +64,7 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 <tr><td>Sign-in email</td><td>Sending "from" my NYU address works</td><td>Company inboxes (credexon.com) <b>rejected</b> the email (DMARC 550 5.7.26); the admin couldn't sign in</td><td>Emails now come from <b>yash@credexon.com</b> (verified in Brevo); Gmail delivery confirmed. Domain authentication (DKIM/DMARC in Cloudflare) is the last step</td></tr>
 <tr><td>Brand admin access</td><td>Admins sign in with an email link like players</td><td>Waiting for an email to launch a contest is too slow, and bounced emails locked the admin out</td><td><b>Admin password sign-in</b> on /admin (hashed, 5 tries per 15 min); players keep the email link</td></tr>
 <tr><td>Coming back daily</td><td>Contests alone bring players back</td><td>Not from testing: planned from the Credexon scoring sheet (backlog)</td><td><b>Login streaks</b> (Day 1/3/5/7: +5/+10/+15/+25 from the Credexon scoring sheet), a 🪙 <b>Rewards leaderboard</b> and a 🔥 streak board that show your own rank</td></tr>
-<tr><td>Understanding the game</td><td>Players work out points, contests and the Rewards Shop on their own</td><td>Both outside testers (Mayank, Vishal) liked the quiz but couldn't follow how points, scoring and contests fit together; neither knew GlowCart, so they didn't see how a business would use it; neither noticed they had already earned points for a review</td><td>Not changed in Build 4. Build 5: a short "How it works" panel, a bigger "+N points" moment after Earn actions, and copy that says this is a plugin a brand adds to its own store (see <a href="#outside">Outside check</a>)</td></tr>
+<tr><td>Understanding the game</td><td>Players work out points, contests and the Rewards Shop on their own</td><td>Both outside testers (Mayank, Vishal) liked the quiz, and my pod said it has improved a lot since Build 1, but couldn't follow how points, scoring and contests fit together; neither knew GlowCart, so they didn't see how a business would use it; neither noticed they had already earned points for a review</td><td>Not changed in Build 4. Build 5: a short "How it works" panel, a bigger "+N points" moment after Earn actions, and copy that says this is a plugin a brand adds to its own store (see <a href="#outside">Outside check</a>)</td></tr>
 <tr><td>Game rules</td><td>Checked by hand</td><td>Not from testing: the eval refactor touched quiz code, so the rules needed a safety net</td><td><b>14 automated tests</b> (<code>npm test</code>) for points, the 5-contest limit, quiz scoring, prizes, streaks, leaderboards and admin sign-in</td></tr>
 </table>
 
@@ -113,7 +113,7 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 </section>
 
 <section id="outside">
-<h2>Outside check: two real users <span class="badge">Nov 29, 2026</span></h2>
+<h2>Outside check: two real users and my pod <span class="badge">Nov 29, 2026</span></h2>
 <p>I watched two people use the app on their own: <b>Mayank</b> and <b>Vishal</b>. Neither had seen it before, and neither had heard of GlowCart (the demo brand).</p>
 <table>
 <tr><th>Tester</th><th>What worked</th><th>What confused them</th></tr>
@@ -126,6 +126,14 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 <li><b>"What is the Rewards Shop for?"</b> Because GlowCart is made up, they couldn't picture a business using it. When I explained it is a <b>plugin a brand adds to its own store</b>, it made sense straight away.</li>
 <li><b>They missed points they had already earned.</b> After leaving a review they didn't notice the points had been credited. The app shows a short "+N points" toast, which wasn't enough.</li>
 </ul>
+<h3>Pod feedback (Trenton, Michaela and a third pod member)</h3>
+<p>My pod has seen every build. They now understand the concept and said the functionality has <b>really improved from Build 1 to Build 3</b>. What still confuses them:</p>
+<ul>
+<li><b>Fantasy contest points:</b> how contest points differ from coins, and how the whole points scoring system works.</li>
+<li><b>Who wins:</b> how scoring decides the winner of a contest.</li>
+<li><b>Coupons:</b> how the Rewards Shop coupons are set up and given out.</li>
+</ul>
+<p>These are all things the <b>brand admin</b> sets (scoring per action, prizes by rank, shop items and codes), so the rules exist but players can't see them clearly yet. That matches what Mayank and Vishal found.</p>
 <h3>What I'm taking from it</h3>
 <p>The quiz, the part the eval is about, was the most popular part with both testers, so improving its quality is the right focus. The problems they hit were about <b>explaining the game</b>, not the AI. Planned for Build 5 (in <a href="https://github.com/building-with-ai-f26/yg1821-gamifiedecomm/blob/main/BACKLOG.md">BACKLOG.md</a>): a short "How it works" panel on first visit, a clearer points confirmation after Earn actions, and a line saying this runs inside the brand's own store.</p>
 </section>

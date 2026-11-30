@@ -53,6 +53,7 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 ## From the Build 4 outside check (Mayank, Vishal)
 - [ ] "How it works" panel on first visit: points belong to a contest, coins are the wallet, how leaderboards and prizes work.
 - [ ] Make Earn-action points obvious: a bigger "+N points" confirmation and the contest scores updating in view (testers missed the toast after a review).
+- [ ] Show players the admin-set rules on each contest: how points are scored, who wins and what each rank gets, and how Rewards Shop coupons work (pod feedback: Trenton, Michaela and a third pod member).
 - [ ] Explain the business model in the app: Credexon League is a plugin a brand adds to its own store (testers didn't know GlowCart and didn't see who it is for).
 
 ## Done
