@@ -542,9 +542,17 @@ const routes = {
     }
     u.joined[c.id] = { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() };
     u.stats.contestsJoined++;
-    log("joined", { user: u.key, contestId: c.id, fee: c.entry.type === "coins" ? c.entry.fee : 0 });
+    // Check-in runs at sign-in, often before a new player has joined anything. If they already
+    // checked in today on a bonus day, give this contest today's streak bonus too (once: a contest is joined once).
+    let streakBonus = 0;
+    const mult = u.streak?.last === dayIST() ? STREAK_MULTIPLIER[u.streak.day] || 0 : 0;
+    if (mult && (c.scoring.streak || 0) > 0) {
+      streakBonus = c.scoring.streak * mult;
+      credit(u, c, streakBonus, `Login streak: day ${u.streak.day}`);
+    }
+    log("joined", { user: u.key, contestId: c.id, fee: c.entry.type === "coins" ? c.entry.fee : 0, streakBonus });
     save();
-    return publicUser(u);
+    return { ...publicUser(u), streakBonus };
   },
 
   // Rewards Shop "Earn" actions: points go to every joined live contest that scores this action.

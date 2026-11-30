@@ -29,7 +29,7 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 ## Players and accounts
 - [x] **Real sign-up and login**: email magic link via Brevo (Build 3).
 - [x] **Player list** for admins with email and last activity (Build 3). Still to do: active sessions and devices, sign out a player.
-- [ ] Profile, login streak rewards (Day 1/3/5/7) and "complete profile" points from the scoring sheet.
+- [ ] Profile and "complete profile" points from the scoring sheet (login streak rewards Day 1/3/5/7 done in Build 4).
 
 ## Games and earning
 - [ ] **Other games** besides the quiz, each with its own scoring, plus game library management.
@@ -51,7 +51,7 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 - [x] Automated tests for points crediting, the 5-contest limit, quiz scoring and prize payout (Build 4: `npm test`, 14 tests).
 
 ## From the Build 4 outside check (Mayank, Vishal, Shivam)
-- [ ] Daily bonus for new players (Shivam): check-in runs at sign-in, before a new player has joined a contest, so the Day 1 bonus is lost. Credit today's streak bonus when they join a contest, and show which days pay (1/3/5/7).
+- [x] Daily bonus for new players (Shivam), fixed Nov 30: check-in runs at sign-in, before a new player has joined a contest, so the Day 1 bonus is lost. Credit today's streak bonus when they join a contest, and show which days pay (1/3/5/7).
 - [ ] "Instant bonus" (Shivam expected one): decide with Credexon what it should be before building.
 - [ ] "How it works" panel on first visit: points belong to a contest, coins are the wallet, how leaderboards and prizes work.
 - [ ] Make Earn-action points obvious: a bigger "+N points" confirmation and the contest scores updating in view (testers missed the toast after a review).

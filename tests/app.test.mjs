@@ -167,6 +167,27 @@ test("login streak: day 1 credits streak points once per day", async () => {
   assert.equal(again.data.already, true);
   assert.equal((await me(fay)).joined[id].points, 5);
 });
+test("login streak: a new player who checks in before joining still gets today's bonus when they join", async () => {
+  const gus = await player("gus@test.local");
+  const id = await launch(admin, "Streak Join Later", { scoring: { streak: 5 } });
+  const r = await call("/api/checkin", {}, gus); // signs in first: no contests joined yet
+  assert.deepEqual([r.data.day, r.data.credited.length], [1, 0]);
+  const j = await call("/api/join", { contestId: id }, gus);
+  assert.equal(j.data.streakBonus, 5);
+  assert.equal((await me(gus)).joined[id].points, 5);
+  // A second contest joined the same day also gets today's bonus, but only once each.
+  const id2 = await launch(admin, "Streak Join Later 2", { scoring: { streak: 5 } });
+  await call("/api/join", { contestId: id2 }, gus);
+  await call("/api/join", { contestId: id2 }, gus);
+  assert.equal((await me(gus)).joined[id2].points, 5);
+});
+test("login streak: joining a contest on a no-bonus day or before checking in adds nothing", async () => {
+  const hal = await player("hal@test.local");
+  const id = await launch(admin, "Streak No Checkin", { scoring: { streak: 5 } });
+  const j = await call("/api/join", { contestId: id }, hal);
+  assert.equal(j.data.streakBonus || 0, 0);
+  assert.equal((await me(hal)).joined[id].points, 0);
+});
 test("login streak: back-to-back days count up, day 3 pays double", async () => {
   const id = await launch(admin, "Streak Day 3", { scoring: { streak: 5 } });
   await call("/api/join", { contestId: id }, bob);

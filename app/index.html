@@ -159,7 +159,7 @@ async function checkIn() {
     const r = await api("/api/checkin", {});
     if (r.already) return;
     const pts = r.credited.reduce((s, c) => s + c.points, 0);
-    toast(pts ? `🔥 Day ${r.day} streak: +${pts} pts in ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : `🔥 Day ${r.day} login streak${[1, 3, 5, 7].includes(r.day) ? " (join a contest to earn streak points)" : ": come back tomorrow for the next bonus"}`);
+    toast(pts ? `🔥 Day ${r.day} streak: +${pts} pts in ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : `🔥 Day ${r.day} login streak${[1, 3, 5, 7].includes(r.day) ? ": join a contest to get today's bonus" : ": come back tomorrow for the next bonus"}`);
     try { posthog.capture("streak_checkin", { day: r.day, points: pts }); } catch (e) {}
     await refresh(); // reload so leaderboards include today's streak
   } catch (e) { /* streaks are a bonus; never block the app */ }
@@ -208,7 +208,7 @@ async function editName() {
 }
 async function join(id) {
   if (!ME) return signIn();
-  await act(async () => { await api("/api/join", { contestId: id }); const c = C(id); track("contest_joined", { contest_id: id, entry_type: c.entry.type }); toast(`Joined ${c.name}`); await refresh(); });
+  await act(async () => { const r = await api("/api/join", { contestId: id }); const c = C(id); track("contest_joined", { contest_id: id, entry_type: c.entry.type, streak_bonus: r.streakBonus || 0 }); toast(r.streakBonus ? `Joined ${c.name} · 🔥 +${r.streakBonus} pts today's streak bonus` : `Joined ${c.name}`); await refresh(); });
 }
 function openC(id, tab) { activeId = id; detailTab = tab || "prizes"; go("detail"); render(); track("contest_viewed", { contest_id: id }); }
 

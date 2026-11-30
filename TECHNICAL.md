@@ -76,7 +76,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `POST /api/auth/admin-login` | Admin email + password → 12-hour session (5 tries per 15 min) |
 | `POST /api/auth/logout` | End the session |
 | `POST /api/profile` | Change display name (no copying other players' names) |
-| `POST /api/join` | Join a contest (max 5 live) |
+| `POST /api/join` | Join a contest (max 5 live); adds today's streak bonus if the player already checked in today on a bonus day |
 | `POST /api/action` | Rewards Shop Earn action (review, photo, rating, referral, purchase) |
 | `POST /api/checkin` | Daily login streak check-in |
 | `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server) |
@@ -88,7 +88,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 
 - **Points** belong to one contest; **coins** are the wallet. Earn actions credit every joined live contest whose `scoring[action] > 0`; quiz points go only to the contest played.
 - **Max 5 live contests** per player (`MAX_ACTIVE_CONTESTS`).
-- **Login streak:** consecutive days (India time). Day 1 = the contest's `scoring.streak` value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5/10/15/25, as in the Credexon scoring sheet); days 2/4/6 keep the streak; after day 7 it restarts.
+- **Login streak:** consecutive days (India time). Day 1 = the contest's `scoring.streak` value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5/10/15/25, as in the Credexon scoring sheet); a contest joined later the same day also gets that day's bonus; days 2/4/6 keep the streak; after day 7 it restarts.
 - **Quiz:** 5 questions, mix = 3 brand + 1 industry + 1 general; brand questions only from the brand facts and catalog; answers shuffled on the server; ready-made sets in `db.pools` (6 per contest, retired after 25 plays, cleared when brand facts or catalog change).
 - **Contest end:** `endContest()` pays coin prizes by rank to real players; runs automatically when `endsAt` passes.
 - **AI cost:** every AI call is logged in `db.aiUsage` (tokens, cost, time, prompt version); `AI_DAILY_LIMIT` caps generations per day.
@@ -99,7 +99,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 14 game-rule tests on a throwaway database (no AI, no email)
+npm test                    # 16 game-rule tests on a throwaway database (no AI, no email)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```
