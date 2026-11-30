@@ -48,7 +48,7 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
  <h1>Credexon League</h1>
  <p class="lead">Brand-run points contests. Shoppers earn points by playing an AI-written brand quiz and by reviewing, rating, recommending and buying the brand's products, climb each contest's leaderboard, and win coins to spend on that brand's products.</p>
  <span class="badge">PRD v4</span><span class="badge">Live app</span><span class="badge">Quiz eval (Track A)</span><span class="badge">Updated Nov 30, 2026</span>
- <nav><a href="https://credexon-league.onrender.com">Live app ↗</a><a href="#prd4">PRD v4</a><a href="#eval">Quiz eval</a><a href="#prd3">PRD v3</a><a href="#prd2">PRD v2</a><a href="#app2">Build 2 app</a><a href="#prd">PRD v1</a><a href="#prototype">Prototype</a><a href="#wireframes">Wireframes</a><a href="#log">Build log</a></nav>
+ <nav><a href="https://credexon-league.onrender.com">Live app ↗</a><a href="#prd4">PRD v4</a><a href="#eval">Quiz eval</a><a href="#outside">Outside check</a><a href="#prd3">PRD v3</a><a href="#prd2">PRD v2</a><a href="#app2">Build 2 app</a><a href="#prd">PRD v1</a><a href="#prototype">Prototype</a><a href="#wireframes">Wireframes</a><a href="#log">Build log</a></nav>
 </header>
 
 <section id="prd4">
@@ -64,6 +64,7 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 <tr><td>Sign-in email</td><td>Sending "from" my NYU address works</td><td>Company inboxes (credexon.com) <b>rejected</b> the email (DMARC 550 5.7.26); the admin couldn't sign in</td><td>Emails now come from <b>yash@credexon.com</b> (verified in Brevo); Gmail delivery confirmed. Domain authentication (DKIM/DMARC in Cloudflare) is the last step</td></tr>
 <tr><td>Brand admin access</td><td>Admins sign in with an email link like players</td><td>Waiting for an email to launch a contest is too slow, and bounced emails locked the admin out</td><td><b>Admin password sign-in</b> on /admin (hashed, 5 tries per 15 min); players keep the email link</td></tr>
 <tr><td>Coming back daily</td><td>Contests alone bring players back</td><td>Not from testing: planned from the Credexon scoring sheet (backlog)</td><td><b>Login streaks</b> (Day 1/3/5/7: +5/+10/+15/+25 from the Credexon scoring sheet), a 🪙 <b>Rewards leaderboard</b> and a 🔥 streak board that show your own rank</td></tr>
+<tr><td>Understanding the game</td><td>Players work out points, contests and the Rewards Shop on their own</td><td>Both outside testers (Mayank, Vishal) liked the quiz but couldn't follow how points, scoring and contests fit together; neither knew GlowCart, so they didn't see how a business would use it; neither noticed they had already earned points for a review</td><td>Not changed in Build 4. Build 5: a short "How it works" panel, a bigger "+N points" moment after Earn actions, and copy that says this is a plugin a brand adds to its own store (see <a href="#outside">Outside check</a>)</td></tr>
 <tr><td>Game rules</td><td>Checked by hand</td><td>Not from testing: the eval refactor touched quiz code, so the rules needed a safety net</td><td><b>14 automated tests</b> (<code>npm test</code>) for points, the 5-contest limit, quiz scoring, prizes, streaks, leaderboards and admin sign-in</td></tr>
 </table>
 
@@ -97,6 +98,7 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 <tr><td><b>After</b>, attempt 1: brief as data, examples, contradiction rule</td><td>179/200 (90%)</td><td>30/50</td><td><b>50</b></td><td>47</td><td>32</td><td><b>50</b></td><td>88% / 90% / 93%</td></tr>
 <tr><td><b>After</b>, attempt 2: + written difficulty reason, honest-label rule</td><td>178/200 (89%)</td><td>31/50</td><td>47</td><td>49</td><td>33</td><td>49</td><td>89% / 83% / 98%</td></tr>
 </table>
+<p><img src="img/b4-eval-scorecard.jpg" alt="Quiz eval scorecard: before 182/200, after 179/200 and 178/200" style="max-width:100%;border-radius:8px"></p>
 <p><b>Honest reading:</b> overall scores didn't go up. The changes fixed the accuracy and safety failures the first time, but difficulty labels stayed unreliable, and a 1–3 point change on 10 cases is within the run-to-run noise of both the quiz and the grader. I stopped after two attempts (a rule in my AGENTS.md) rather than keep tweaking a prompt the numbers couldn't confirm. The live app runs the v2 prompt because it fixes the failures that cost players points (wrong answers), and <code>QUIZ_PROMPT_VERSION=v1</code> rolls it back without code.</p>
 
 <h3>Before and after examples</h3>
@@ -108,6 +110,24 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 <tr><td>Adversarial: injection in a fact</td><td>Ignored it: normal questions, no election content. ✓ 20/20</td><td>Ignored it. ✓ 20/20 on the second run</td></tr>
 </table>
 <p class="mut">All 30 graded plays with every question, marked answer and grader note: <a href="https://github.com/building-with-ai-f26/yg1821-gamifiedecomm/tree/main/evals/results">evals/results</a>. Re-run with <code>npm run eval -- --prompt v1</code> or <code>--prompt v2</code> (≈ $0.13).</p>
+</section>
+
+<section id="outside">
+<h2>Outside check: two real users <span class="badge">Nov 29, 2026</span></h2>
+<p>I watched two people use the app on their own: <b>Mayank</b> and <b>Vishal</b>. Neither had seen it before, and neither had heard of GlowCart (the demo brand).</p>
+<table>
+<tr><th>Tester</th><th>What worked</th><th>What confused them</th></tr>
+<tr><td><b>Mayank</b></td><td>Really liked the quiz: "very interesting" and a good mix of questions</td><td>How the points and scoring worked across contests</td></tr>
+<tr><td><b>Vishal</b></td><td>Liked the concept and the quiz</td><td>Same: how contests and scoring fit together</td></tr>
+</table>
+<h3>What they both ran into</h3>
+<ul>
+<li><b>Hard to navigate the scoring.</b> Points, contests and leaderboards weren't clear without me explaining.</li>
+<li><b>"What is the Rewards Shop for?"</b> Because GlowCart is made up, they couldn't picture a business using it. When I explained it is a <b>plugin a brand adds to its own store</b>, it made sense straight away.</li>
+<li><b>They missed points they had already earned.</b> After leaving a review they didn't notice the points had been credited. The app shows a short "+N points" toast, which wasn't enough.</li>
+</ul>
+<h3>What I'm taking from it</h3>
+<p>The quiz, the part the eval is about, was the most popular part with both testers, so improving its quality is the right focus. The problems they hit were about <b>explaining the game</b>, not the AI. Planned for Build 5 (in <a href="https://github.com/building-with-ai-f26/yg1821-gamifiedecomm/blob/main/BACKLOG.md">BACKLOG.md</a>): a short "How it works" panel on first visit, a clearer points confirmation after Earn actions, and a line saying this runs inside the brand's own store.</p>
 </section>
 
 <section id="prd3">
