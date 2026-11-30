@@ -113,14 +113,17 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 </section>
 
 <section id="outside">
-<h2>Outside check: two real users <span class="badge">Track B · Nov 29, 2026</span></h2>
-<p>I watched two people use the app on their own: <b>Mayank</b> and <b>Vishal</b>. Neither had seen it before, and neither had heard of GlowCart (the demo brand). Feedback from two more testers is still to come and will be added here.</p>
+<h2>Outside check: three real users <span class="badge">Track B · Nov 29, 2026</span></h2>
+<p>I watched two people use the app on their own: <b>Mayank</b> and <b>Vishal</b>. Neither had seen it before, and neither had heard of GlowCart (the demo brand). Shivam tested it after the Build 4 submission (Nov 30); feedback from one more tester is still to come.</p>
 <table>
 <tr><th>Tester</th><th>What worked</th><th>What confused them</th></tr>
 <tr><td><b>Mayank</b></td><td>Really liked the quiz: "very interesting" and a good mix of questions</td><td>How the points and scoring worked across contests</td></tr>
 <tr><td><b>Vishal</b></td><td>Liked the concept and the quiz</td><td>Same: how contests and scoring fit together</td></tr>
+<tr><td><b>Shivam</b></td><td>Welcome bonus received; contests launch and show winners after they end; the rest of the player data displayed correctly</td><td>The <b>daily bonus</b> never arrived, and he expected an "instant bonus" that the app doesn't have yet</td></tr>
 </table>
-<h3>What they both ran into</h3>
+<h3>Why Shivam's daily bonus didn't arrive</h3>
+<p>The daily check-in runs the moment a player signs in. A brand-new player hasn't joined a contest yet, so the Day 1 bonus has no contest to go to and that day's check-in is used up. Days 2, 4 and 6 give no bonus by design, and the Trivia contest scores 0 for streaks. The app only shows a small "join a contest to earn streak points" message. Fix planned: credit today's bonus when the player joins their first contest.</p>
+<h3>What Mayank and Vishal both ran into</h3>
 <ul>
 <li><b>Hard to navigate the scoring.</b> Points, contests and leaderboards weren't clear without me explaining.</li>
 <li><b>"What is the Rewards Shop for?"</b> Because GlowCart is made up, they couldn't picture a business using it. When I explained it is a <b>plugin a brand adds to its own store</b>, it made sense straight away.</li>
