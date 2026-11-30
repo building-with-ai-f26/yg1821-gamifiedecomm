@@ -30,5 +30,7 @@ services:
         sync: false
       - key: ADMIN_EMAILS
         sync: false
+      - key: ADMIN_PASSWORD_HASH # scrypt hash from `node scripts/hash-password.js`, never the password
+        sync: false
       - key: APP_URL
         sync: false

@@ -1,0 +1,201 @@
+// Automated tests for the game rules (Build 4). Run: npm test
+//
+// Starts its own copy of the server on a spare port with a throwaway database file (never Neon, never data/db.json),
+// no AI key (no cost) and no Brevo key (no emails: sign-in links come back in the response, as in local dev).
+// Quiz questions come from a ready-made pool written into the test database, so the quiz needs no AI call.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { hashPassword, verifyPassword } from "../lib/auth.js";
+import { quotaFor, pickQuestions } from "../lib/quiz.js";
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-test-"));
+const DB_FILE = path.join(DIR, "db.json");
+const PORT = 3900 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const ADMIN = "admin@test.local", ADMIN_PW = "test-only-password-123";
+let server;
+
+function start() {
+  const env = {
+    ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DB_FILE, NODE_ENV: "test", APP_URL: BASE,
+    DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: ADMIN, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW),
+  };
+  server = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+  return new Promise((resolve, reject) => {
+    server.stdout.on("data", (d) => { if (String(d).includes("running")) resolve(); });
+    server.stderr.on("data", (d) => process.stderr.write(d));
+    server.on("exit", (code) => reject(new Error(`server exited (${code})`)));
+  });
+}
+function stop() { return new Promise((r) => { server.removeAllListeners("exit"); server.on("exit", r); server.kill("SIGTERM"); }); }
+
+async function call(p, body, cookie) {
+  const res = await fetch(BASE + p, {
+    method: body ? "POST" : "GET",
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(cookie ? { Cookie: cookie } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json().catch(() => null), cookie: (res.headers.get("set-cookie") || "").split(";")[0] };
+}
+async function player(email) {
+  const r = await call("/api/auth/request", { email });
+  const token = new URL(r.data.devLink).searchParams.get("token");
+  return (await call("/api/auth/verify", { token })).cookie;
+}
+const me = async (cookie) => (await call("/api/state", null, cookie)).data.me;
+// A contest launched by the admin for one test (no demo players, so ranks are predictable).
+async function launch(admin, name, extra = {}) {
+  const r = await call("/api/admin/contest", { name, days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 300 }, { upTo: 2, coins: 100 }], scoring: { review: 10, rating: 3 }, quiz: { enabled: false }, ...extra }, admin);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  return (await call("/api/state", null, admin)).data.contests.find((c) => c.name === name).id;
+}
+
+let admin, alice, bob, quizId;
+const Q = (n) => ({ question: `Test question ${n}?`, options: ["RIGHT", `wrong a${n}`, `wrong b${n}`, `wrong c${n}`], correct: 0, explanation: "test", difficulty: "easy", category: "general" });
+
+before(async () => {
+  await start();
+  admin = (await call("/api/auth/admin-login", { email: ADMIN, password: ADMIN_PW })).cookie;
+  alice = await player("alice@test.local");
+  bob = await player("bob@test.local");
+  // A quiz contest, then stop the server and put two ready-made question sets in its pool (so no AI call is needed).
+  quizId = await launch(admin, "Quiz Test", { scoring: { quiz_correct: 10, quiz_perfect: 5 }, quiz: { enabled: true, topic: "general", difficulty: "easy", questions: 3, maxPlays: 2 } });
+  await stop();
+  const db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+  db.pools[quizId] = { key: "general|easy|3", sets: [{ questions: [Q(1), Q(2), Q(3)], uses: 0, t: 0 }, { questions: [Q(4), Q(5), Q(6)], uses: 0, t: 0 }] };
+  // Bob opened the app yesterday on day 2 of his streak, so today is day 3.
+  const bobUser = Object.values(db.users).find((u) => u.email === "bob@test.local");
+  bobUser.streak = { day: 2, last: new Date(Date.now() - 86_400_000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), best: 2 };
+  fs.writeFileSync(DB_FILE, JSON.stringify(db));
+  await start();
+});
+after(async () => { await stop(); fs.rmSync(DIR, { recursive: true, force: true }); });
+
+// ----- Admin password sign-in -----
+test("password hashes verify only the right password", () => {
+  const h = hashPassword("Correct horse 1");
+  assert.ok(verifyPassword("Correct horse 1", h));
+  assert.ok(!verifyPassword("correct horse 1", h));
+  assert.ok(!verifyPassword("anything", "not-a-hash"));
+});
+test("admin password sign-in: wrong password and non-admin email are refused", async () => {
+  assert.equal((await call("/api/auth/admin-login", { email: ADMIN, password: "nope-nope" })).status, 401);
+  assert.equal((await call("/api/auth/admin-login", { email: "alice@test.local", password: ADMIN_PW })).status, 401);
+  assert.equal((await call("/api/admin/overview", null, admin)).status, 200);
+  assert.equal((await call("/api/admin/overview", null, alice)).status, 403);
+});
+
+// ----- Points and the 5-contest limit -----
+test("an Earn action credits every joined live contest that scores it, and no other", async () => {
+  const a = await launch(admin, "Reviews Count", { scoring: { review: 10 } });
+  const b = await launch(admin, "Ratings Only", { scoring: { rating: 3 } });
+  for (const id of [a, b]) assert.equal((await call("/api/join", { contestId: id }, alice)).status, 200);
+  const product = (await call("/api/state")).data.products[0].id;
+  const r = await call("/api/action", { type: "review", productId: product, text: "word ".repeat(31) }, alice);
+  assert.equal(r.status, 200);
+  const m = await me(alice);
+  assert.equal(m.joined[a].points, 10);
+  assert.equal(m.joined[b].points, 0);
+  assert.equal((await call("/api/action", { type: "review", productId: product, text: "word ".repeat(31) }, alice)).status, 400, "one review per product");
+});
+test("reviews under 30 words earn nothing", async () => {
+  const product = (await call("/api/state")).data.products[1].id;
+  const r = await call("/api/action", { type: "review", productId: product, text: "too short" }, alice);
+  assert.equal(r.status, 400);
+});
+test("a player can be in at most 5 live contests", async () => {
+  const carol = await player("carol@test.local");
+  const ids = [];
+  for (let i = 1; i <= 6; i++) ids.push(await launch(admin, `Limit ${i}`));
+  for (const id of ids.slice(0, 5)) assert.equal((await call("/api/join", { contestId: id }, carol)).status, 200);
+  const sixth = await call("/api/join", { contestId: ids[5] }, carol);
+  assert.equal(sixth.status, 400);
+  assert.match(sixth.data.error, /at most 5/);
+});
+
+// ----- Quiz scoring -----
+test("quiz: points only for correct answers, perfect bonus, plays limited, answer key hidden", async () => {
+  assert.equal((await call("/api/join", { contestId: quizId }, bob)).status, 200);
+  const s = await call("/api/quiz/start", { contestId: quizId }, bob);
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  assert.ok(s.data.questions.every((q) => !("correct" in q)), "no answer key sent to the browser");
+  for (const [i, q] of s.data.questions.entries()) await call("/api/quiz/answer", { quizId: s.data.quizId, index: i, choice: q.options.indexOf("RIGHT") }, bob);
+  const f = await call("/api/quiz/finish", { quizId: s.data.quizId }, bob);
+  assert.deepEqual([f.data.correct, f.data.perfect, f.data.points], [3, true, 3 * 10 + 5]);
+  // Second play: all wrong = 0 points.
+  const s2 = await call("/api/quiz/start", { contestId: quizId }, bob);
+  assert.ok(s2.data.questions.every((q) => !q.question.match(/question [123]\?/)), "never repeats questions a player has seen");
+  for (const [i, q] of s2.data.questions.entries()) await call("/api/quiz/answer", { quizId: s2.data.quizId, index: i, choice: q.options.findIndex((o) => o !== "RIGHT") }, bob);
+  const f2 = await call("/api/quiz/finish", { quizId: s2.data.quizId }, bob);
+  assert.deepEqual([f2.data.correct, f2.data.points], [0, 0]);
+  assert.equal((await call("/api/quiz/start", { contestId: quizId }, bob)).status, 400, "max 2 plays");
+  assert.equal((await me(bob)).joined[quizId].points, 35);
+});
+test("quiz points go only to the contest the quiz was played in", async () => {
+  const m = await me(bob);
+  for (const [id, j] of Object.entries(m.joined)) if (id !== quizId) assert.equal(j.points, 0);
+});
+
+// ----- Prize payout -----
+test("ending a contest pays coin prizes by rank and only once", async () => {
+  const id = await launch(admin, "Payout Test", { scoring: { rating: 3 } });
+  const dave = await player("dave@test.local"), erin = await player("erin@test.local");
+  for (const c of [dave, erin]) await call("/api/join", { contestId: id }, c);
+  const product = (await call("/api/state")).data.products[2].id;
+  await call("/api/action", { type: "rating", productId: product, stars: 5 }, dave); // dave 3 pts, erin 0
+  const before = { dave: (await me(dave)).coins, erin: (await me(erin)).coins };
+  assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
+  assert.equal((await me(dave)).coins, before.dave + 300);
+  assert.equal((await me(erin)).coins, before.erin + 100);
+  assert.equal((await call("/api/join", { contestId: id }, await player("late@test.local"))).status, 400, "ended contests can't be joined");
+});
+
+// ----- Login streak and leaderboards -----
+test("login streak: day 1 credits streak points once per day", async () => {
+  const fay = await player("fay@test.local");
+  const id = await launch(admin, "Streak Test", { scoring: { streak: 5 } });
+  await call("/api/join", { contestId: id }, fay);
+  const r = await call("/api/checkin", {}, fay);
+  assert.deepEqual([r.data.day, r.data.credited.find((c) => c.contestId === id)?.points], [1, 5]);
+  const again = await call("/api/checkin", {}, fay);
+  assert.equal(again.data.already, true);
+  assert.equal((await me(fay)).joined[id].points, 5);
+});
+test("login streak: back-to-back days count up, day 3 pays double", async () => {
+  const id = await launch(admin, "Streak Day 3", { scoring: { streak: 5 } });
+  await call("/api/join", { contestId: id }, bob);
+  const r = await call("/api/checkin", {}, bob);
+  assert.equal(r.data.day, 3);
+  assert.equal(r.data.credited.find((c) => c.contestId === id)?.points, 10);
+});
+test("leaderboards show rewards and streaks, and your own rank", async () => {
+  const g = (await call("/api/state", null, bob)).data.general;
+  assert.ok(Array.isArray(g.rewards) && Array.isArray(g.longestStreak));
+  assert.equal(g.mine.longestStreak.value, 3);
+  assert.ok(g.mine.mostPoints.rank >= 1);
+  assert.equal((await call("/api/state")).data.general.mine, null, "signed-out visitors get no personal ranks");
+  assert.ok(!JSON.stringify(g).includes("@"), "no emails on public leaderboards");
+});
+
+test("admin password guessing is blocked after 5 tries (429)", async () => {
+  let last;
+  for (let i = 0; i < 6; i++) last = await call("/api/auth/admin-login", { email: ADMIN, password: `guess-${i}` });
+  assert.equal(last.status, 429);
+});
+
+// ----- Quiz mix rules (pure functions, no server) -----
+test("quiz mix: 5 questions = 3 brand + 1 industry + 1 general", () => {
+  assert.deepEqual(quotaFor("mix", 5), { brand: 3, industry: 1, general: 1 });
+  assert.deepEqual(quotaFor("general", 5), { brand: 0, industry: 0, general: 5 });
+});
+test("quiz checks drop questions that mention the brief, repeat, or have duplicate options", () => {
+  const q = (question, extra = {}) => ({ question, options: ["a", "b", "c", "d"], correct_index: 0, explanation: "x", difficulty: "easy", category: "general", ...extra });
+  const out = pickQuestions({ questions: [q("According to the brief, what?"), q("Same?"), q("same?"), q("Dupes?", { options: ["a", "a", "b", "c"] }), q("Fine one?"), q("Another?")] }, { quota: { brand: 0, industry: 0, general: 3 }, count: 3 });
+  assert.deepEqual(out.map((x) => x.question).sort(), ["Another?", "Fine one?", "Same?"]);
+});

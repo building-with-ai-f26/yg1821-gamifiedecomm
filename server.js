@@ -9,8 +9,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
-import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
 import { createStore } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
@@ -25,6 +25,7 @@ const IS_PROD = process.env.NODE_ENV === "production";
 const HOST = process.env.HOST || (IS_PROD ? "0.0.0.0" : "127.0.0.1");
 const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).trim().replace(/\/$/, "");
 // Brand admins: comma-separated emails allowed into /admin and /api/admin/*.
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // password sign-ins last 12 hours (magic-link sessions: 30 days)
 const ADMIN_EMAILS = new Set(String(process.env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean));
 // Behind Render's proxy the real visitor IP is in X-Forwarded-For.
 const TRUST_PROXY = process.env.TRUST_PROXY === "1" || IS_PROD;
@@ -51,7 +52,12 @@ const ACTIONS = {
   purchase: "Purchase with brand coupon",
   quiz_correct: "Quiz: each correct answer",
   quiz_perfect: "Quiz: perfect-score bonus",
+  streak: "Daily login streak (Day 1 points; Day 3 ×2, Day 5 ×3, Day 7 ×5)",
 };
+// Login streak (from the Credexon scoring sheet: Day 1 +5, Day 3 +10, Day 5 +15, Day 7 +25 when a contest's streak value is 5).
+// Days 2, 4 and 6 keep the streak going without points; after Day 7 it starts again at Day 1. Days follow India time.
+const STREAK_MULTIPLIER = { 1: 1, 3: 2, 5: 3, 7: 5 };
+const dayIST = (t = Date.now()) => new Date(t).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // "2026-11-30"
 
 // Quiz topics the brand admin can pick per contest. Default is a mix: mostly brand questions, plus industry and general knowledge.
 // Brand questions may only use facts from the brand profile + catalog; industry and general questions must be well-established facts.
@@ -137,7 +143,7 @@ function seed() {
         desc: "Season-long. Earn points for reviews, referrals, purchases and the daily quiz. Top players win coins.",
         entry: { type: "free", fee: 0 },
         prizes: [{ upTo: 1, coins: 1000, note: "+ Winter Hamper" }, { upTo: 2, coins: 600 }, { upTo: 3, coins: 400 }, { upTo: 10, coins: 150 }],
-        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 10, quiz_perfect: 25 },
+        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 10, quiz_perfect: 25, streak: 5 },
         quiz: { enabled: true, topic: "mix", difficulty: "mixed", questions: 5, maxPlays: 5 },
         seedPlayers: rivals(1),
       },
@@ -146,7 +152,7 @@ function seed() {
         desc: "Quiz contest: AI-written questions about GlowCart, the beauty & e-commerce industry, and general knowledge. Only quiz points count.",
         entry: { type: "free", fee: 0 },
         prizes: [{ upTo: 1, coins: 1000 }, { upTo: 2, coins: 500 }, { upTo: 3, coins: 250 }],
-        scoring: { review: 0, photo: 0, rating: 0, referral: 0, purchase: 0, quiz_correct: 10, quiz_perfect: 25 },
+        scoring: { review: 0, photo: 0, rating: 0, referral: 0, purchase: 0, quiz_correct: 10, quiz_perfect: 25, streak: 0 },
         quiz: { enabled: true, topic: "mix", difficulty: "medium", questions: 5, maxPlays: 5 },
         seedPlayers: rivals(0.35),
       },
@@ -155,7 +161,7 @@ function seed() {
         desc: "Short and competitive. Pay 50 coins to enter; bigger prizes for the top 10. Reviews and purchases only.",
         entry: { type: "coins", fee: 50 },
         prizes: [{ upTo: 1, coins: 2500 }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }, { upTo: 10, coins: 300 }],
-        scoring: { review: 15, photo: 20, rating: 5, referral: 0, purchase: 40, quiz_correct: 0, quiz_perfect: 0 },
+        scoring: { review: 15, photo: 20, rating: 5, referral: 0, purchase: 40, quiz_correct: 0, quiz_perfect: 0, streak: 5 },
         quiz: { enabled: false, topic: "brand_launches", difficulty: "easy", questions: 5, maxPlays: 5 },
         seedPlayers: rivals(0.4),
       },
@@ -164,7 +170,7 @@ function seed() {
         desc: "For VIP pass holders (buy one in the Rewards Shop). Hard quiz on GlowCart products.",
         entry: { type: "pass", fee: 0 },
         prizes: [{ upTo: 1, coins: 3000, note: "+ Full Spring collection" }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }],
-        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 15, quiz_perfect: 40 },
+        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 15, quiz_perfect: 40, streak: 5 },
         quiz: { enabled: true, topic: "brand_products", difficulty: "hard", questions: 5, maxPlays: 3 },
         seedPlayers: rivals(0.7),
       },
@@ -200,7 +206,13 @@ async function load() {
   db.loginTokens ??= {};
   db.sessions ??= {};
   db.pools ??= {}; // contestId -> ready-made quiz sets (see "Question pools")
-  db.version = Math.max(db.version || 0, 4);
+  // v5 (Build 4): login streaks. Existing contests score the streak (5 = sheet values), except quiz-only contests.
+  if ((db.version || 0) < 5) {
+    for (const c of db.contests) c.scoring.streak ??= c.id === "trivia" ? 0 : 5;
+    for (const u of Object.values(db.users)) u.streak ??= { day: 0, last: null, best: 0 };
+    db.version = 5;
+  }
+  db.version = Math.max(db.version || 0, 5);
   save();
 }
 function save() { store.save(db); }
@@ -221,7 +233,7 @@ function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = email.split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
   db.users[key] = {
-    key, email, name, coins: WELCOME_COINS, joined: {}, coupons: [], hasVipPass: false, done: {}, seen: {},
+    key, email, name, coins: WELCOME_COINS, joined: {}, coupons: [], hasVipPass: false, done: {}, seen: {}, streak: { day: 0, last: null, best: 0 },
     stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: WELCOME_COINS, coinsSpent: 0, contestsJoined: 0 },
     history: [{ t: Date.now(), what: "Welcome bonus", coins: WELCOME_COINS }],
     createdAt: Date.now(),
@@ -261,9 +273,8 @@ function publicUser(u) {
     return [id, { ...j, rank }];
   }));
   // Only ever sent to the player themself (via their own session).
-  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, coins: u.coins, joined, stats: u.stats, coupons: u.coupons, hasVipPass: u.hasVipPass, done: u.done, history: u.history.slice(0, 50) };
+  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, coins: u.coins, joined, stats: u.stats, streak: u.streak, coupons: u.coupons, hasVipPass: u.hasVipPass, done: u.done, history: u.history.slice(0, 50) };
 }
-const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); // for spotting repeated questions
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
   const p = PRICES[model];
@@ -271,33 +282,8 @@ function costOf(model, usage) {
   return (usage.input_tokens * p[0] + usage.output_tokens * p[1]) / 1e6;
 }
 
-// ---------- AI quiz generation ----------
-const QuizSchema = z.object({
-  questions: z.array(z.object({
-    question: z.string(),
-    options: z.array(z.string()),
-    correct_index: z.number().int(),
-    explanation: z.string(),
-    difficulty: z.enum(["easy", "medium", "hard"]),
-    category: z.enum(["brand", "industry", "general"]),
-  })),
-});
-
-const BRAND_FOCUS = {
-  brand_mix: "Spread them across the brand's story, its products and best-sellers, and its upcoming launches and offers.",
-  brand_story: "Focus on the brand's story and facts: founding year and city, founders, how it started, its promise, milestones, stores and values.",
-  brand_products: "Focus on the brand's products: what they contain, how to use them, sizes, shades, prices, ratings and which products sell best.",
-  brand_launches: "Focus on what's new and next: upcoming collections and launch dates, what's in them, who gets early access, plus current offers, shipping and returns.",
-};
-// How many questions of each category a play needs (5 questions in "mix" = 3 brand, 1 industry, 1 general).
-function quotaFor(topic, count) {
-  if (topic === "industry") return { brand: 0, industry: count, general: 0 };
-  if (topic === "general") return { brand: 0, industry: 0, general: count };
-  if (topic !== "mix") return { brand: count, industry: 0, general: 0 };
-  const industry = Math.max(1, Math.round(count * 0.2));
-  const general = count >= 4 ? Math.max(1, Math.round(count * 0.2)) : 0;
-  return { brand: count - industry - general, industry, general };
-}
+// ---------- AI quiz generation (prompt and checks live in lib/quiz.js) ----------
+const PROMPT_VERSION = PROMPT_VERSIONS.includes(process.env.QUIZ_PROMPT_VERSION) ? process.env.QUIZ_PROMPT_VERSION : "v2";
 // Everything the model may use: brand profile + live catalog stats (so "best-seller" and "top-rated" questions match the shop).
 function brandBrief() {
   const products = db.products.map((p) => {
@@ -306,12 +292,6 @@ function brandBrief() {
   });
   return { brand: db.brand.name, industry: db.brand.industry, facts: db.brand.facts, products };
 }
-const DIFFICULTY_RULES = {
-  easy: "All questions easy: most shoppers would know the answer.",
-  medium: "All questions medium: needs some knowledge or careful reading.",
-  hard: "All questions hard: needs close knowledge, but must still have one clearly correct answer.",
-  mixed: "Mix difficulties: roughly 2 easy, 2 medium and 1 hard (scale proportionally).",
-};
 
 let client = null;
 function claude() {
@@ -324,31 +304,10 @@ async function generateQuiz({ topic, difficulty, count, avoid = [], contestId = 
   const anthropic = claude();
   const dayStart = new Date().setHours(0, 0, 0, 0);
   if (db.aiUsage.filter((a) => a.t >= dayStart).length >= AI_DAILY_LIMIT) fail(429, "The quiz is very popular today; please try again tomorrow.");
-  const quota = quotaFor(topic, count);
-  // Spares: +1 for each of the two largest categories in the quota.
-  const ask = { ...quota };
-  const big = Object.keys(ask).filter((k) => ask[k] > 0).sort((a, b) => ask[b] - ask[a]);
-  ask[big[0]] += 1; ask[big[1] || big[0]] += 1;
-  const system = [
-    `You write multiple-choice quiz questions for ${db.brand.name}'s shopping-rewards contest. Players earn contest points for correct answers, so every question must be accurate and fair. Each question has a category:`,
-    `- "brand": about ${db.brand.name} itself (its story, people, products, best-sellers, launches, collections, offers or policies). Use ONLY facts stated in the brand brief; never invent dates, names, ingredients, prices, shades, launches or claims. Wrong options must be clearly false according to the brief.`,
-    `- "industry": about the brand's industry (${db.brand.industry}), e.g. what common ingredients do, product types, how online shopping and delivery work. Only widely established facts; never about another specific company's prices, offers, launches or rumours.`,
-    `- "general": family-friendly general knowledge (science, geography, food, sport, culture). Only well-established facts that won't change.`,
-    "Rules: exactly 4 answer options per question, exactly one correct; no 'all/none of the above'; no trick wording; keep each question under 25 words and each option under 8 words; explanation is one short sentence (under 25 words) saying why the answer is right.",
-    "Players never see the brief: never write 'the brief', 'according to the brief' or 'in the data' in a question or explanation. Write as the brand would, e.g. 'GlowCart's best-selling product is…'.",
-    "Set each question's difficulty field honestly.",
-  ].join("\n");
-  const userMsg = [
-    `Brand brief (JSON):\n${JSON.stringify(brandBrief())}`,
-    // Ask for 2 spares (extra brand or category questions) so we can drop any duplicates of questions this player has already seen.
-    `Write exactly ${count + 2} questions, all different from each other: ${Object.entries(ask).filter(([, n]) => n > 0).map(([k, n]) => `${n} with category "${k}"`).join(", ")}.`,
-    quota.brand ? `For the brand questions: ${BRAND_FOCUS[topic] || BRAND_FOCUS.brand_mix}` : "",
-    DIFFICULTY_RULES[difficulty],
-    avoid.length ? `Do not repeat or closely paraphrase these questions the player has already seen:\n- ${avoid.join("\n- ")}` : "",
-  ].filter(Boolean).join("\n\n");
+  const { system, user: userMsg, quota } = buildQuizPrompt({ brief: brandBrief(), topic, difficulty, count, avoid, version: PROMPT_VERSION });
 
   const started = Date.now();
-  const record = { t: started, model: MODEL, purpose, contestId, topic, difficulty, count, ok: false };
+  const record = { t: started, model: MODEL, prompt: PROMPT_VERSION, purpose, contestId, topic, difficulty, count, ok: false };
   try {
     const response = await anthropic.messages.parse({
       model: MODEL,
@@ -368,22 +327,7 @@ async function generateQuiz({ topic, difficulty, count, avoid = [], contestId = 
     if (response.stop_reason === "max_tokens") fail(502, "The AI response was cut off. Please try again.");
     const parsed = response.parsed_output;
     if (!parsed) fail(502, "The AI returned questions in an unexpected format. Please try again.");
-    const seen = new Set(avoid.map(norm));
-    const valid = parsed.questions
-      .filter((q) => q.options.length === 4 && q.correct_index >= 0 && q.correct_index < 4 && new Set(q.options).size === 4)
-      .filter((q) => { const k = norm(q.question); if (seen.has(k)) return false; seen.add(k); return true; }) // no repeats
-      .filter((q) => quota[q.category] > 0); // brand-only topics keep only brand questions, etc.
-    // Fill each category up to its quota, then top up with any leftovers so a play always has `count` questions.
-    const picked = [], left = { ...quota };
-    for (const q of valid) if (left[q.category] > 0) { picked.push(q); left[q.category]--; }
-    for (const q of valid) if (picked.length < count && !picked.includes(q)) picked.push(q);
-    const questions = picked.slice(0, count)
-      .sort(() => Math.random() - 0.5) // mix the categories through the quiz
-      .map((q) => {
-        // Shuffle options server-side so the correct answer isn't always in the same position.
-        const order = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
-        return { question: q.question, options: order.map((i) => q.options[i]), correct: order.indexOf(q.correct_index), explanation: q.explanation, difficulty: q.difficulty, category: q.category };
-      });
+    const questions = pickQuestions(parsed, { quota, count, avoid, version: PROMPT_VERSION, difficulty });
     if (questions.length < count) fail(502, "The AI returned too few valid questions. Please try again.");
     record.ok = true;
     return questions;
@@ -505,7 +449,7 @@ const routes = {
       }),
       shop: db.shop,
       me: publicUser(me),
-      general: generalLeaderboard(),
+      general: generalLeaderboard(me),
     };
   },
 
@@ -529,6 +473,25 @@ const routes = {
     catch { fail(502, "We couldn't send the sign-in email right now. Please try again in a minute."); }
     // Local development only: hand the link back so you can test without an email service.
     return { ok: true, sent, ...(!sent && !IS_PROD ? { devLink: link } : {}) };
+  },
+
+  // Admin sign-in with email + password (Build 4), so a brand admin can launch contests without waiting for an email.
+  // Only emails in ADMIN_EMAILS can use it, the password is checked against ADMIN_PASSWORD_HASH (never stored in code),
+  // tries are limited, and every failure gets the same message so it doesn't reveal which emails are admins.
+  "POST /api/auth/admin-login": (_, b, ctx) => {
+    limit(`adminlogin:ip:${ctx.ip}`, 5, 15 * 60_000);
+    const email = auth.normalizeEmail(b.email);
+    if (email) limit(`adminlogin:email:${email}`, 5, 15 * 60_000);
+    const hash = (process.env.ADMIN_PASSWORD_HASH || "").trim();
+    const ok = Boolean(email && hash && ADMIN_EMAILS.has(email) && auth.verifyPassword(String(b.password || ""), hash));
+    if (!ok) { log("admin_login_failed", {}); save(); fail(401, "Wrong email or password"); }
+    const u = Object.values(db.users).find((x) => x.email === email) || newUser(email);
+    const session = auth.newToken();
+    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ADMIN_SESSION_TTL_MS };
+    log("signed_in", { user: u.key, how: "password" });
+    save();
+    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ADMIN_SESSION_TTL_MS }));
+    return { ok: true };
   },
 
   // Step 2: the link's page posts the token here; we swap it for a session cookie.
@@ -682,6 +645,28 @@ const routes = {
     return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - j.plays, me: publicUser(u) };
   },
 
+  // Daily check-in for the login streak. The player app calls it once when a signed-in player opens it.
+  // Streak points go to every joined live contest that scores the streak (like Rewards Shop actions).
+  "POST /api/checkin": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    u.streak ??= { day: 0, last: null, best: 0 };
+    const today = dayIST(), yesterday = dayIST(Date.now() - 86_400_000);
+    if (u.streak.last === today) return { already: true, day: u.streak.day, credited: [], me: publicUser(u) };
+    u.streak.day = u.streak.last === yesterday ? (u.streak.day % 7) + 1 : 1;
+    u.streak.last = today;
+    u.streak.best = Math.max(u.streak.best || 0, u.streak.day);
+    const mult = STREAK_MULTIPLIER[u.streak.day] || 0;
+    const credited = [];
+    if (mult) for (const id of activeJoins(u)) {
+      const c = contestById(id);
+      const pts = (c.scoring.streak || 0) * mult;
+      if (pts > 0) { credit(u, c, pts, `Login streak: day ${u.streak.day}`); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
+    }
+    log("checkin", { user: u.key, day: u.streak.day, credited: credited.length });
+    save();
+    return { already: false, day: u.streak.day, credited, me: publicUser(u) };
+  },
+
   "POST /api/redeem": (_, b, ctx) => {
     const u = requireUser(ctx);
     const item = db.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
@@ -698,14 +683,22 @@ const routes = {
   },
 };
 
-function generalLeaderboard() {
+// Player boards across all contests. Each one also says where the signed-in player stands, even outside the top 5.
+const PLAYER_BOARDS = {
+  mostPoints: (u) => u.stats.pointsEarned,
+  rewards: (u) => u.stats.coinsEarned - WELCOME_COINS, // coins won from contest prizes (the Rewards leaderboard)
+  mostQuizPlays: (u) => u.stats.quizPlays,
+  longestStreak: (u) => u.streak?.best || 0,
+};
+function generalLeaderboard(me = null) {
   const users = Object.values(db.users);
-  const top = (fn, n = 5) => users.map((u) => ({ name: u.name, value: fn(u) })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value).slice(0, n);
+  const ranked = (fn) => users.map((u) => ({ name: u.name, value: fn(u), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+  const top = (fn, n = 5) => ranked(fn).slice(0, n).map(({ user, ...r }) => ({ ...r, you: Boolean(me && user === me.key) }));
+  const mine = (fn) => { if (!me) return null; const all = ranked(fn); const i = all.findIndex((r) => r.user === me.key); return i < 0 ? { rank: null, value: fn(me), of: all.length } : { rank: i + 1, value: all[i].value, of: all.length }; };
   const prods = db.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: db.productStats[p.id] }));
   return {
-    mostPoints: top((u) => u.stats.pointsEarned),
-    mostQuizPlays: top((u) => u.stats.quizPlays),
-    mostCoinsEarned: top((u) => u.stats.coinsEarned - WELCOME_COINS),
+    ...Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, top(fn)])),
+    mine: me ? Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, mine(fn)])) : null,
     mostReviewedProducts: prods.map((p) => ({ name: p.name, value: p.s.reviews })).sort((a, b) => b.value - a.value),
     topRatedProducts: prods.map((p) => ({ name: p.name, value: Math.round(avg(p.s.ratings) * 10) / 10, count: p.s.ratings.length })).sort((a, b) => b.value - a.value),
   };

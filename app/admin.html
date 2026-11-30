@@ -47,7 +47,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 <aside>
  <div class="logo"><span>CX</span>Brand Admin</div>
  <div class="sub" id="brandsub">GlowCart</div>
- <div class="pill" style="margin-bottom:12px">Build 3 · admin sign-in required</div>
+ <div class="pill" style="margin-bottom:12px">Build 4 · admin sign-in required</div>
  <div class="nav">
   <button data-s="overview" class="on" onclick="go('overview')">📊 Overview</button>
   <button data-s="contests" onclick="go('contests')">🏅 Contests</button>
@@ -126,10 +126,22 @@ async function refresh() {
 }
 // Shown when the visitor isn't signed in, or is signed in without admin rights (the API answers 401/403).
 function showGate(msg) {
-  document.querySelector("main").innerHTML = `<div class="card" style="max-width:480px;margin:40px auto;text-align:center">
-   <h1>🔒 Brand admin</h1><p class="mut">${esc(msg)}</p>
-   <p class="mut">Sign in on the player app with an admin email (listed in <code>ADMIN_EMAILS</code>), then come back to <b>/admin</b>.</p>
-   <a class="btn" href="/" style="display:inline-block;text-decoration:none">Go to sign in</a></div>`;
+  // Admins sign in here with email + password (no email link needed). Players keep using the magic link on the player app.
+  document.querySelector("main").innerHTML = `<div class="card" style="max-width:420px;margin:40px auto">
+   <h1 style="text-align:center">🔒 Brand admin</h1>
+   ${/sign in/i.test(msg) ? "" : `<p class="mut" style="text-align:center">${esc(msg)}</p>`}
+   <form id="adminlogin" onsubmit="adminLogin(event)">
+    <label>Admin email<input id="al-email" type="email" autocomplete="username" required></label>
+    <label>Password<input id="al-pw" type="password" autocomplete="current-password" required></label>
+    <button class="btn" type="submit" style="width:100%;margin-top:12px">Sign in to admin</button>
+   </form>
+   <p class="mut" style="font-size:13px;text-align:center;margin-top:14px">Players sign in with an email link on the <a href="/">player app</a>.</p></div>`;
+}
+async function adminLogin(e) {
+  e.preventDefault();
+  const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "Signing in…";
+  try { await api("/api/auth/admin-login", { email: $("al-email").value, password: $("al-pw").value }); location.reload(); }
+  catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Sign in to admin"; }
 }
 function go(s) { document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on"); document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); refresh(); }
 
@@ -140,6 +152,7 @@ const EVENT_TEXT = {
   quiz_completed: (e) => `${e.user} finished a quiz: ${e.correct}/${e.total} → +${e.points} pts`, redeemed: (e) => `${e.user} redeemed an item for ${e.coins} coins`,
   prize_paid: (e) => `${e.user} won ${e.coins} coins (#${e.rank} in ${cname(e.contestId)})`, contest_launched: (e) => `Contest launched: ${cname(e.contestId)}`,
   contest_updated: (e) => `Contest updated: ${cname(e.contestId)}`, contest_ended: (e) => `Contest ended${e.how === "auto" ? " automatically at its end date" : ""}: ${cname(e.contestId)}`,
+  signed_in: (e) => `${e.user} signed in${e.how === "password" ? " (admin password)" : ""}`, checkin: (e) => `${e.user} checked in: day ${e.day} streak${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`, admin_login_failed: () => "Failed admin sign-in attempt",
   brand_updated: (e) => `Brand profile updated (${e.facts} facts)`, product_added: (e) => `Product added: ${e.item}`, product_updated: (e) => `Product updated: ${e.item}`, product_removed: (e) => `Product removed: ${e.item}`,
   shop_item_added: (e) => `Shop item added: ${e.item}`, shop_item_updated: (e) => `Shop item updated: ${e.item}`, shop_item_removed: (e) => `Shop item removed: ${e.item}`,
 };
@@ -192,7 +205,7 @@ function render() {
 
 // ---------- Contest form ----------
 function editContest(id) {
-  const c = id ? O.contests.find((x) => x.id === id) : { name: "", desc: "", entry: { type: "free", fee: 0 }, scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 10, quiz_perfect: 25 }, quiz: { enabled: true, topic: "mix", difficulty: "mixed", questions: 5, maxPlays: 5 }, prizes: [{ upTo: 1, coins: 1000, note: "" }, { upTo: 2, coins: 500, note: "" }, { upTo: 3, coins: 250, note: "" }] };
+  const c = id ? O.contests.find((x) => x.id === id) : { name: "", desc: "", entry: { type: "free", fee: 0 }, scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 10, quiz_perfect: 25, streak: 5 }, quiz: { enabled: true, topic: "mix", difficulty: "mixed", questions: 5, maxPlays: 5 }, prizes: [{ upTo: 1, coins: 1000, note: "" }, { upTo: 2, coins: 500, note: "" }, { upTo: 3, coins: 250, note: "" }] };
   editingContest = JSON.parse(JSON.stringify(c)); render(); window.scrollTo(0, 0);
 }
 function contestForm(c) {

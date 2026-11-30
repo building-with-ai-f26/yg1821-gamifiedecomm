@@ -80,6 +80,7 @@ tr.you td{color:var(--gold);font-weight:700}
  <h1>🏅 Contests</h1>
  <p class="mut">Join up to <b id="maxc">5</b> live contests at a time. Each contest has its own <b>points</b> leaderboard; top players win <b>coins</b> when it ends.</p>
  <div id="needreg" class="card" style="display:none"><div class="row"><span>Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="signIn()">Sign in</button></div></div>
+ <div id="streakcard"></div>
  <div class="grid" id="contestlist"></div>
 </section>
 
@@ -149,6 +150,19 @@ async function refresh() {
   ME = D.me ? D.me.key : null;
   if (ME && identified !== ME) { try { posthog.identify(ME, { name: D.me.name }); } catch (e) {} identified = ME; }
   render();
+  if (ME && checkedIn !== ME) { checkedIn = ME; checkIn(); }
+}
+// Login streak: one check-in per day, the first time a signed-in player opens the app.
+let checkedIn = null;
+async function checkIn() {
+  try {
+    const r = await api("/api/checkin", {});
+    if (r.already) return;
+    const pts = r.credited.reduce((s, c) => s + c.points, 0);
+    toast(pts ? `🔥 Day ${r.day} streak: +${pts} pts in ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : `🔥 Day ${r.day} login streak${[1, 3, 5, 7].includes(r.day) ? " (join a contest to earn streak points)" : ": come back tomorrow for the next bonus"}`);
+    try { posthog.capture("streak_checkin", { day: r.day, points: pts }); } catch (e) {}
+    await refresh(); // reload so leaderboards include today's streak
+  } catch (e) { /* streaks are a bonus; never block the app */ }
 }
 async function act(fn) { try { return await fn(); } catch (e) { toast(e.message, true); } }
 
@@ -279,7 +293,7 @@ function boardTable(rows, myKey) {
 function scoringRows(c) {
   const rows = Object.entries(D.actions).filter(([k]) => (c.scoring[k] || 0) > 0);
   if (!rows.length) return '<p class="mut">This contest has no point rules yet.</p>';
-  return rows.map(([k, label]) => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><span class="mut">${esc(label)}${k.startsWith("quiz") ? "" : ' <span class="pill">Rewards Shop → Earn</span>'}</span><span class="price">+${c.scoring[k]}</span></div>`).join("")
+  return rows.map(([k, label]) => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><span class="mut">${esc(label)}${k.startsWith("quiz") ? "" : k === "streak" ? ' <span class="pill">Open the app daily</span>' : ' <span class="pill">Rewards Shop → Earn</span>'}</span><span class="price">+${c.scoring[k]}</span></div>`).join("")
     + (c.quiz.enabled ? `<div class="row" style="padding:8px 0"><span class="mut">Quiz plays per player</span><span class="price">${c.quiz.maxPlays} max</span></div>` : "")
     + `<div class="row" style="padding:8px 0"><span class="mut">Live contests you can join at once</span><span class="price">${D.maxActiveContests} max</span></div>`;
 }
@@ -345,7 +359,20 @@ function render() {
   // General leaderboards
   const G = D.general;
   const list = (title, rows, unit) => `<div class="card"><b>${title}</b>${rows.length ? `<table>${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td class="price">${r.value}${unit}${r.count ? ` <small class="mut">(${r.count})</small>` : ""}</td></tr>`).join("")}</table>` : '<p class="mut">No data yet</p>'}</div>`;
-  $("generalboards").innerHTML = list("🏅 Most contest points", G.mostPoints, " pts") + list("🧠 Most quiz plays", G.mostQuizPlays, "") + list("🪙 Most coins won", G.mostCoinsEarned, "") + list("✍️ Most-reviewed products", G.mostReviewedProducts, "") + list("⭐ Top-rated products", G.topRatedProducts, "★");
+  // Player boards highlight you and show your own rank even when you're outside the top 5.
+  const mineRow = (k, unit) => { const m = G.mine?.[k]; if (!m || (G[k] || []).some((r) => r.you)) return ""; return `<tr class="you"><td>${m.rank ?? "—"}</td><td>You</td><td class="price">${m.value}${unit}</td></tr>`; };
+  const board = (k, title, unit, hint) => `<div class="card"><b>${title}</b><br><small class="mut">${hint}</small>${(G[k] || []).length || G.mine?.[k] ? `<table>${(G[k] || []).map((r, i) => `<tr class="${r.you ? "you" : ""}"><td>${["🥇", "🥈", "🥉"][i] || i + 1}</td><td>${esc(r.name)}${r.you ? " (You)" : ""}</td><td class="price">${fmt(r.value)}${unit}</td></tr>`).join("")}${mineRow(k, unit)}</table>` : '<p class="mut">No data yet</p>'}</div>`;
+  $("generalboards").innerHTML = board("mostPoints", "🏅 Most contest points", " pts", "All points earned across every contest")
+    + board("rewards", "🪙 Rewards leaderboard", " coins", "Coins won from contest prizes")
+    + board("longestStreak", "🔥 Longest login streak", " days", "Open the app on back-to-back days")
+    + board("mostQuizPlays", "🧠 Most quiz plays", "", "Quiz plays across all contests")
+    + list("✍️ Most-reviewed products", G.mostReviewedProducts, "") + list("⭐ Top-rated products", G.topRatedProducts, "★");
+
+  // Streak card on the Contests screen
+  const st = me?.streak;
+  $("streakcard").innerHTML = me ? `<div class="card"><div class="row"><span>🔥 <b>Day ${st?.day || 0}</b> login streak <small class="mut">· best ${st?.best || 0} days</small></span>
+    <span class="mut" style="font-size:13px">${[1, 2, 3, 4, 5, 6, 7].map((d) => `<span class="pill" style="${d <= (st?.day || 0) ? "background:var(--acc);color:#fff" : ""}">D${d}${{ 1: " +5", 3: " +10", 5: " +15", 7: " +25" }[d] || ""}</span>`).join(" ")}</span></div>
+    <small class="mut">Open the app every day. Days 1, 3, 5 and 7 add bonus points in each joined contest that scores streaks (values shown for a contest with streak = 5).</small></div>` : "";
 
   // Rewards shop
   $("shoptabs").innerHTML = [["earn", "⭐ Earn points"], ["redeem", "🪙 Redeem coins"]].map(([k, l]) => `<button class="${shopTab === k ? "on" : ""}" onclick="shopTab='${k}';render()">${l}</button>`).join("");
