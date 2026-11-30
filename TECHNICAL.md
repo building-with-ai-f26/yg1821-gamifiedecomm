@@ -1,0 +1,107 @@
+# Credexon League: technical documentation
+
+How the app is built, which outside services it uses, where every credential lives, and how to run, test and ship it. Keep this file current whenever a service, key, route or rule changes. **This repo is public: never put a key, password, connection string or personal email address in this file.** It records *where* each secret lives, never the value.
+
+Last updated: Nov 30, 2026 (Build 4).
+
+## 1. Architecture
+
+```
+Browser (player app /, admin /admin, sign-in page /auth/verify)
+   │  JSON over HTTPS, session cookie (crx_sid, HttpOnly)
+   ▼
+Node 22 server (server.js) on Render ── Anthropic API (quiz questions)
+   │                                 └─ Brevo API (sign-in emails)
+   ▼
+Neon Postgres (one JSONB row, table app_state)      PostHog (analytics, from the browser)
+```
+
+- **One server, no framework.** `server.js` serves the pages in `app/`, the JSON API, sign-in, the admin guard, rate limits, security headers, quiz generation, question pools, contest auto-end and all points/coins rules.
+- **The browser never talks to the database or the AI.** Only the server holds secrets.
+- **Storage:** with `DATABASE_URL` set, the whole app state is one JSONB row in Neon (`lib/store.js`, writes batched every 250 ms). Without it (local), the state is in `data/db.json`.
+
+| File | What it does |
+| --- | --- |
+| `server.js` | HTTP server, routes, game rules, admin API, quiz generation and pools |
+| `lib/quiz.js` | Quiz prompt (versions v1 and v2), output schema, category mix, question checks |
+| `lib/auth.js` | Magic-link tokens, session cookies, Brevo email, admin password hashing (scrypt) |
+| `lib/store.js` | Neon Postgres or local-file storage |
+| `lib/ratelimit.js` | In-memory rate limiter |
+| `app/index.html`, `app/admin.html`, `app/verify.html` | Player app, admin panel, sign-in confirmation page |
+| `evals/` | Quiz quality eval: rubric, 10 test inputs, results ([evals/README.md](evals/README.md)) |
+| `tests/app.test.mjs` | Automated game-rule tests (`npm test`) |
+| `tests/security-test.mjs` | Security test suite (local full, live safe-only) |
+| `scripts/hash-password.js` | Makes the admin password hash |
+| `scripts/usage-report.js` | AI calls, tokens, cost and latency report (`npm run usage`) |
+| `render.yaml` | Render blueprint: build/start commands and required environment variables |
+
+## 2. Third-party services and credentials
+
+| Service | Used for | Credential / setting | Where the real value lives | Public? | How to rotate or change |
+| --- | --- | --- | --- | --- | --- |
+| **Anthropic (Claude API)** | Writing quiz questions (Claude Haiku 5.5); grading the eval (Claude Sonnet 5.5) | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `EVAL_JUDGE_MODEL` | Render → Environment (live); local `.env` (laptop) | No: secret | Claude Console → API keys: create new key, paste in Render and `.env`, delete the old one. Monthly spend limit: Console → Settings → Limits |
+| **Neon** | Postgres database for the live site | `DATABASE_URL` (connection string with password) | **Render only.** Never on the laptop (see AGENTS.md rule) | No: secret | Neon → project → Roles → reset password, then update Render. Backup branch: `backup-2026-11-23` |
+| **Brevo** | Sending sign-in (magic link) emails | `BREVO_API_KEY`, `MAIL_FROM` | Render → Environment; leave `BREVO_API_KEY` empty locally (links show on screen) | Key: secret. Sender address: not secret | Brevo → SMTP & API → API keys. Sender must be verified under Senders, Domains & IPs; domain `credexon.com` added there (needs DNS records in Cloudflare) |
+| **Render** | Hosting the live app (free web service `credexon-league`, Virginia) | Dashboard login; environment variables | Render dashboard | — | Deploys are manual: Manual Deploy → Deploy latest commit |
+| **PostHog** | Pageviews, clicks, session replay, quiz/streak events | Project token `phc_…` (in `app/*.html`) | In the page source | **Yes**: project tokens are meant to be public | PostHog → Project settings |
+| **GitHub** | Code (`building-with-ai-f26/yg1821-gamifiedecomm`, public) and the Product Page (GitHub Pages from `/docs`) | Push access as `yg1821-droid` | `gh auth` on the laptop | — | Push only as `yg1821-droid`; the other account is read-only |
+| **Cloudflare** | DNS for `credexon.com` (Brevo sending records: brevo-code TXT, 2 DKIM CNAMEs, DMARC TXT) | Dashboard login | Cloudflare dashboard | — | DNS → Records. Keep the Google mail (MX) records untouched |
+| **Google Workspace** | Mailboxes on `credexon.com` (receives Brevo's sender verification code) | Mailbox login | Google | — | — |
+
+**App-only secrets and settings** (not tied to an outside service):
+
+| Setting | What it is | Where it lives |
+| --- | --- | --- |
+| `ADMIN_EMAILS` | Comma-separated emails allowed into `/admin` | Render; `.env` |
+| `ADMIN_PASSWORD_HASH` | scrypt hash of the admin password (never the password). Make it with `node scripts/hash-password.js` | Render; `.env` |
+| `APP_URL` | Public address used in sign-in links (`https://credexon-league.onrender.com` live) | Render; `.env` |
+| `AI_DAILY_LIMIT` | Max AI quiz generations per day (default 300) | Render (optional) |
+| `QUIZ_PROMPT_VERSION` | `v2` (default) or `v1` to roll the quiz prompt back | Render (optional) |
+| `NODE_ENV=production`, `TRUST_PROXY` | Production mode (secure cookies, HSTS, no dev sign-in links) | Render |
+
+Rules: `.env` is git-ignored and must never be committed; `.env.example` lists every variable with placeholder values. Never paste keys in chat, issues or commits.
+
+## 3. API reference
+
+All POSTs must be JSON (`Content-Type: application/json`) from the app's own origin (CSRF check). Who you are always comes from the session cookie, never the request body.
+
+**Public / player** (player routes need a signed-in session unless noted)
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/health` | `{ ok, storage }`: `file` locally, `postgres` live. No sign-in |
+| `GET /api/state` | Brand, contests with leaderboards, products, shop, general leaderboards; `me` and your own ranks when signed in. No sign-in needed |
+| `POST /api/auth/request` | Email a sign-in link (3 per email and 40 per connection per 15 min; junk 5) |
+| `POST /api/auth/verify` | Swap a one-time link token for a session cookie |
+| `POST /api/auth/admin-login` | Admin email + password → 12-hour session (5 tries per 15 min) |
+| `POST /api/auth/logout` | End the session |
+| `POST /api/profile` | Change display name (no copying other players' names) |
+| `POST /api/join` | Join a contest (max 5 live) |
+| `POST /api/action` | Rewards Shop Earn action (review, photo, rating, referral, purchase) |
+| `POST /api/checkin` | Daily login streak check-in |
+| `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server) |
+| `POST /api/redeem` | Spend coins in the Rewards Shop |
+
+**Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `POST contest` (create/edit), `POST contest/end`, `POST pool/refill`, `POST brand`, `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
+
+## 4. Game rules in code
+
+- **Points** belong to one contest; **coins** are the wallet. Earn actions credit every joined live contest whose `scoring[action] > 0`; quiz points go only to the contest played.
+- **Max 5 live contests** per player (`MAX_ACTIVE_CONTESTS`).
+- **Login streak:** consecutive days (India time). Day 1 = the contest's `scoring.streak` value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5/10/15/25, as in the Credexon scoring sheet); days 2/4/6 keep the streak; after day 7 it restarts.
+- **Quiz:** 5 questions, mix = 3 brand + 1 industry + 1 general; brand questions only from the brand facts and catalog; answers shuffled on the server; ready-made sets in `db.pools` (6 per contest, retired after 25 plays, cleared when brand facts or catalog change).
+- **Contest end:** `endContest()` pays coin prizes by rank to real players; runs automatically when `endsAt` passes.
+- **AI cost:** every AI call is logged in `db.aiUsage` (tokens, cost, time, prompt version); `AI_DAILY_LIMIT` caps generations per day.
+
+## 5. Run, test, ship
+
+```bash
+npm install
+cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
+npm start                   # http://localhost:3000 and /admin
+npm test                    # 14 game-rule tests on a throwaway database (no AI, no email)
+npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
+curl localhost:3000/api/health   # must say "storage":"file" before any local testing
+```
+
+Security suite and the shipping checklist (push as `yg1821-droid`, Manual Deploy on Render, cache-busted check, live security tests) are in [AGENTS.md](AGENTS.md). The security audit is in [SECURITY.md](SECURITY.md).

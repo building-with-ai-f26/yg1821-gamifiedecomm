@@ -6,7 +6,7 @@
 - **What this repo builds:** Credexon League, where brands run points contests for their shoppers. Players join up to 5 contests, earn **points** through product actions (reviews, ratings, referrals, purchases) and an **AI-generated quiz**, climb each contest's leaderboard, and win **coins** they spend in the Rewards Shop.
 - **Primary user & core workflow:** a shopper joins a contest, plays the quiz (5 AI questions, up to 5 plays), and climbs the leaderboard. See the living PRD in `docs/index.html`.
 - **Tech stack:** Node.js 22+ (no framework) · plain HTML/CSS/JS front end · Anthropic SDK (`@anthropic-ai/sdk`) with Claude Haiku 5.5 and structured outputs via `zod` · Neon Postgres via `pg` (local JSON file when `DATABASE_URL` is empty) · email magic-link sign-in via Brevo · hosted on Render · PostHog analytics · GitHub Pages for the public Product Page.
-- **Live app:** https://credexon-league.onrender.com · Security audit: [`SECURITY.md`](SECURITY.md)
+- **Live app:** https://credexon-league.onrender.com · Security audit: [`SECURITY.md`](SECURITY.md) · Technical docs, third-party services and where every credential lives: [`TECHNICAL.md`](TECHNICAL.md)
 
 ## 2. Commands
 - **Install dependencies:** `npm install`
@@ -15,14 +15,21 @@
 - **AI cost and token report:** `npm run usage`
 - **Reset demo data (local only):** stop the server and delete `data/db.json`, or use "Reset demo data" in the admin panel (disabled on the live site)
 - **Run security tests:** start a local copy with `BREVO_API_KEY=` (so no real emails go out), then `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<an ADMIN_EMAILS address> node tests/security-test.mjs` (add `--with-ai` for the quiz-ownership check; one AI call). Live site, safe checks only: `BASE_URL=https://credexon-league.onrender.com node tests/security-test.mjs --live`
-- **Run model evals:** planned for Build 4 (quiz accuracy eval; see `BACKLOG.md`)
+- **Run game-rule tests:** `npm test` (14 tests on a throwaway database; no AI calls, no emails)
+- **Run the quiz eval:** `npm run eval -- --prompt v2` (or `v1` for the Build 3 prompt); about $0.13 a run. Rubric and results: `evals/README.md`
+- **Make the admin password hash:** `node scripts/hash-password.js`, then put `ADMIN_PASSWORD_HASH=…` in `.env` and in Render (never the password itself)
 
 ## Project structure
 | Path | What it is |
 | --- | --- |
 | `server.js` | Server: serves `app/`, JSON API for players and admin, sign-in routes, admin guard, rate limits, security headers, AI quiz generation (Claude) and question pools, contest auto-end, points/coins rules, cost and token logging |
 | `lib/store.js` | Storage: one JSONB row in Neon Postgres when `DATABASE_URL` is set, `data/db.json` otherwise |
-| `lib/auth.js` | Magic-link and session helpers (hashed tokens, cookie settings, Brevo email) |
+| `lib/auth.js` | Magic-link and session helpers (hashed tokens, cookie settings, Brevo email), admin password hashing (scrypt) |
+| `lib/quiz.js` | Quiz prompt versions (v1, v2), output schema, category mix, question checks; shared by the server and the eval |
+| `evals/` | Quiz quality eval: rubric, 10 test inputs, saved before/after results |
+| `tests/app.test.mjs` | Automated game-rule tests (`npm test`) |
+| `scripts/hash-password.js` | Makes `ADMIN_PASSWORD_HASH` |
+| `TECHNICAL.md` | Architecture, API reference, third-party services and credentials inventory |
 | `lib/ratelimit.js` | In-memory fixed-window rate limiter |
 | `app/verify.html` | Page the sign-in email links to ("Sign me in" button) |
 | `render.yaml` | Render blueprint: build/start commands and which environment variables the live app needs |
@@ -41,9 +48,12 @@
 - A player can be in at most `MAX_ACTIVE_CONTESTS` (5) live contests. An Earn action credits every joined live contest whose `scoring[action] > 0`.
 - Quiz points go only to the contest the quiz was played in. A play is used only when questions were generated successfully.
 - The quiz answer key stays on the server; never send `correct` indexes to the browser before the player answers.
-- **Quiz mix:** the default topic `mix` gives 3 brand + 1 industry + 1 general-knowledge question per 5 (`quotaFor()` in `server.js`); admins can pick brand-only, industry-only or general-only. **Brand** questions may only use facts in `db.brand.facts` and the catalog (`brandBrief()`); industry and general questions must be well-established facts. Each question carries a `category` shown to the player.
+- **Quiz mix:** the default topic `mix` gives 3 brand + 1 industry + 1 general-knowledge question per 5 (`quotaFor()` in `lib/quiz.js`); admins can pick brand-only, industry-only or general-only. **Brand** questions may only use facts in `db.brand.facts` and the catalog (`brandBrief()`); industry and general questions must be well-established facts. Each question carries a `category` shown to the player.
 - **Question pools:** each contest keeps up to `POOL_TARGET` (6) ready-made quiz sets in `db.pools`, served to players who haven't seen any of their questions and refilled in the background. Changing a contest's quiz settings, brand facts or catalog clears the pool; keep it that way so no quiz uses outdated facts.
 - **Contest end:** live contests end and pay prizes automatically when `endsAt` passes (`autoEndContests()`); manual "End & pay" uses the same `endContest()`.
+- **Login streak:** `POST /api/checkin` once per day (India time); Day 1 = contest's `scoring.streak`, Day 3 ×2, Day 5 ×3, Day 7 ×5; credited like Earn actions to every joined live contest that scores it.
+- **Quiz prompt changes go through the eval:** change `lib/quiz.js`, run `npm run eval` before and after, and record the scores in `evals/README.md`. Keep `v1` so the old prompt can be re-run.
+- **Admin sign-in:** magic link or email + password (`/api/auth/admin-login`, only `ADMIN_EMAILS`, scrypt hash in `ADMIN_PASSWORD_HASH`, 5 tries per 15 min). Never store or log the password.
 - Every AI call is logged in `db.aiUsage` with tokens, cost and time; keep that when changing the AI code.
 - Model is set by `ANTHROPIC_MODEL` in `.env` (default `claude-haiku-5-5`); never hardcode keys.
 - **Identity comes only from the session cookie** (`ctx.user`). Never read who the player is from the request body or query string.
@@ -52,12 +62,14 @@
 
 ## Shipping
 The live app is on Render, deployed from the public GitHub repo URL (no auto-deploy).
-1. Run the security tests locally (see Commands) and click through the changed screens at http://localhost:3000.
+1. Run `npm test` and the security tests locally (see Commands) and click through the changed screens at http://localhost:3000.
 2. Commit with a clear message and push to `main` (as GitHub user `yg1821-droid`; the other account is read-only).
 3. In Render (dashboard.render.com → `credexon-league`), click **Manual Deploy → Deploy latest commit** and watch the log until **Live**.
 4. Open https://credexon-league.onrender.com with a cache-busting query (`?v=<anything>`), check what changed, and run the live security tests.
 5. If you changed environment variables, check Render's log line `Credexon League running (production, storage: postgres)` and the admin list it prints.
 6. Report what is live, which commit, and what you checked. If something broke, roll back with **Manual Deploy → Deploy a specific commit**.
+
+Keep [`TECHNICAL.md`](TECHNICAL.md) current: when a service, credential, environment variable or route is added or changed, update its tables in the same commit (names and locations only, never values).
 
 ## Ask me first
 - Anything that changes, deletes or resets data in the **production** Neon branch, or points a local copy at it.
@@ -72,6 +84,7 @@ The live app is on Render, deployed from the public GitHub repo URL (no auto-dep
 - **Verify pages with a cache-busting URL.** I once checked a page right after changing it and nearly reported the old cached copy as the new one.
 - **Don't narrow product scope beyond what was asked.** Asked for brand-relevant quiz questions, I made the quiz brand-only; the user wanted a mix of brand, industry and general knowledge. Ask before removing options.
 - **Run load and rate-limit tests so they can't block real users.** My live 30-call test used up the sign-in allowance for everyone on the same Wi-Fi, including the user. Junk test traffic now has its own limit; keep test traffic separate from real traffic.
+- **Send email only from a domain we control and have authenticated.** Sign-in emails were sent "from" an NYU address; company inboxes rejected them (DMARC, 550 5.7.26) and admins couldn't sign in. Senders must be on an authenticated domain in Brevo (DKIM + DMARC in Cloudflare), and a sign-in change isn't done until Brevo's log shows **Delivered**.
 - **Read the host's logs before guessing.** The live "Server error" was a mistyped Brevo key and a wrong `APP_URL` in Render, which the Render log showed in one line.
 - **Don't save permission changes you can't see the full effect of.** Render's GitHub page for the class organization showed only one of the repos it already had access to; saving could have removed classmates' access. Use the public repo URL instead.
 - **Don't say a sign-in or email works until the provider's log shows it delivered.** Brevo's transactional log shows sent, delivered, opened and clicked per recipient.

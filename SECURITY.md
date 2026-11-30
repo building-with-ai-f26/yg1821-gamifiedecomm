@@ -62,12 +62,23 @@ The five checks from class, the two extra ones, and what fits this app:
 
 **Test results:** full local suite **26 passed, 0 failed** (now also: "Non-admin can't edit the brand facts the quiz uses (403)" and "Second player's quiz comes from the pool"); live suite (safe checks, no sign-in) **11 passed, 0 failed**, including the rate limit answering 429 on 25 of 30 calls.
 
+## Build 4 changes (Nov 29–30)
+
+| Change | Security decision | Proof |
+| --- | --- | --- |
+| **Admin password sign-in** on `/admin`, so a brand admin can launch contests without waiting for an email | Only emails in `ADMIN_EMAILS`; the password is stored only as an **scrypt hash** in the `ADMIN_PASSWORD_HASH` environment variable (not in code or git); constant-time compare; **5 tries per 15 minutes** per connection and per email; the same "Wrong email or password" for every failure so it doesn't reveal which emails are admins; password sessions last 12 hours instead of 30 days; failed tries are logged. | `npm test`: "wrong password and non-admin email are refused", "admin password guessing is blocked after 5 tries (429)" |
+| **Sign-in emails bounced** (finding 11, Medium availability): mail "from" `yg1821@nyu.edu` was rejected by company inboxes because of NYU's DMARC policy (`550 5.7.26`), seen in Brevo's log on Nov 29. | Move the sender to `yash@credexon.com` on the `credexon.com` domain, authenticated in Brevo with DKIM and DMARC records in Cloudflare. | Brevo log must show **Delivered** (see below) |
+| **Login streak** (`POST /api/checkin`) | Signed-in only, identity from the session cookie, once per day per player, server decides the day. | `npm test` streak tests |
+| **Credentials inventory** | [`TECHNICAL.md`](TECHNICAL.md) lists every third-party service, which environment variable holds its credential and where the real value lives (never the value). | — |
+
+**Admin password risk:** a password is weaker than the email link if it is short or shared. Use a long, unique password and change it by running `node scripts/hash-password.js` and replacing `ADMIN_PASSWORD_HASH` in Render.
+
 ## What is left
 
 - **Sender address:** move sign-in emails from my NYU address to a sender Brevo can send as directly (Gmail now; `league@credexon.com` after verifying the domain) so they stop landing in spam.
 - **Anthropic spending cap:** confirm the monthly limit on the live key in the Anthropic Console (the app's own daily cap of 300 quizzes is already on).
 - **Rate limits live in memory** on one server, so they reset when Render restarts. That's fine for one free instance; a shared store (e.g. Redis) is needed before running several.
-- **Admin has no second factor:** anyone who controls an admin's inbox can sign in as admin. Next step: allow admin sign-ins only from a verified company domain, or add a second factor.
+- **Admin has no second factor:** anyone who controls an admin's inbox, or knows the admin password, can sign in as admin. Next step: allow admin sign-ins only from a verified company domain, or add a second factor.
 - **No automatic deploy from GitHub:** Render deploys from the public repo URL (I didn't change the class organization's GitHub permissions), so every deploy is a manual click.
 - **Backups:** I made a manual backup on Nov 23: a Neon branch `backup-2026-11-23`, a full copy of production that never expires (restore with Neon's "Reset from parent" or by pointing Render at it). There's no automatic scheduled backup yet; Neon's free plan also keeps a short restore window.
 - **Content-Security-Policy still allows inline scripts** (the pages use inline click handlers and the PostHog snippet). Moving them into files would allow a stricter policy.
