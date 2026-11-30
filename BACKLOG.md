@@ -13,7 +13,9 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 - [ ] **Analytics charts**: daily active players, quiz funnel, retention, per-contest trends (PostHog dashboards plus in-app charts).
 
 ## Security follow-ups (from SECURITY.md)
-- [ ] Send sign-in emails from a verified domain sender (e.g. `league@credexon.com`) instead of an NYU address, so they don't land in spam.
+- [x] Send sign-in emails from a Credexon sender instead of the NYU address: `yash@credexon.com` is verified in Brevo and live (Build 4).
+- [ ] Authenticate `credexon.com` in Brevo: add its 4 DNS records (brevo-code TXT, 2 DKIM CNAMEs, DMARC TXT, listed in Brevo → Domains) in the **Cloudflare account that runs credexon.com's DNS** (domain registered at GoDaddy; owner of the Cloudflare login still to be found). Until then Brevo shows the sender as `yash@…brevosend.com` and company inboxes may reject or spam the email.
+- [ ] Quiz difficulty honesty: R3 33/50 in the Build 4 eval; try a second AI pass that re-rates difficulty, average 3 eval runs per prompt.
 - [ ] Admin second factor, or admin sign-in only from a verified company domain.
 - [ ] Move inline scripts and click handlers into files so the Content-Security-Policy can drop `'unsafe-inline'`.
 - [ ] Shared rate-limit store (e.g. Redis) before running more than one server instance.
