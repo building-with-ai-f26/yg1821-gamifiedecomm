@@ -44,12 +44,65 @@ footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(
 </head><body><div class="wrap">
 
 <header>
- <div class="kicker">Credexon · Building with AI · Build 4</div>
+ <div class="kicker">Credexon · Building with AI · Build 5</div>
  <h1>Credexon League</h1>
  <p class="lead">Brand-run points contests. Shoppers earn points by playing an AI-written brand quiz and by reviewing, rating, recommending and buying the brand's products, climb each contest's leaderboard, and win coins to spend on that brand's products.</p>
- <span class="badge">PRD v4</span><span class="badge">Live app</span><span class="badge">Quiz eval (Track A)</span><span class="badge">Updated Nov 30, 2026</span>
- <nav><a href="https://credexon-league.onrender.com">Live app ↗</a><a href="#prd4">PRD v4</a><a href="#eval">Quiz eval</a><a href="#outside">Outside check</a><a href="#prd3">PRD v3</a><a href="#prd2">PRD v2</a><a href="#app2">Build 2 app</a><a href="#prd">PRD v1</a><a href="#prototype">Prototype</a><a href="#wireframes">Wireframes</a><a href="#log">Build log</a></nav>
+ <span class="badge">PRD v5</span><span class="badge">Live app</span><span class="badge">Live leaderboards</span><span class="badge">Updated Dec 5, 2026</span>
+ <nav><a href="https://credexon-league.onrender.com">Live app ↗</a><a href="#prd5">PRD v5</a><a href="#speed">Speed</a><a href="#ops">Deploy &amp; rollback</a><a href="#prd4">PRD v4</a><a href="#eval">Quiz eval</a><a href="#outside">Outside check</a><a href="#prd3">PRD v3</a><a href="#prd2">PRD v2</a><a href="#app2">Build 2 app</a><a href="#prd">PRD v1</a><a href="#prototype">Prototype</a><a href="#wireframes">Wireframes</a><a href="#log">Build log</a></nav>
 </header>
+
+<section id="prd5">
+<h2>PRD v5 <span class="badge">Build 5 · Dec 5–6, 2026</span></h2>
+<p>Build 5 makes the live app something a stranger can use on their own: fast with many players, leaderboards that move by themselves, rules explained inside the app, and a deploy I can undo in seconds. <a href="#speed">Speed evidence ↓</a> · <a href="#ops">Deploy, logs and rollback ↓</a></p>
+<p><a class="btn" href="https://credexon-league.onrender.com">Open the live app →</a> <a class="btn" style="background:#16161d" href="#video">Demo video ↓</a></p>
+
+<h3>What changed since PRD v4</h3>
+<table>
+<tr><th>Area</th><th>PRD v4</th><th>PRD v5</th></tr>
+<tr><td>Understanding the game</td><td>Testers couldn't follow points, contests and who wins without me explaining (<a href="#outside">Outside check</a>)</td><td>New <b>How to Play</b> page (quick start, points vs coins, a scoring table built from each live contest's own settings, quiz rules, daily bonus, who wins, Rewards Shop), a <b>Game modes</b> page (Season League, Trivia Cup, Sprint, VIP Cup, each with its live contests, entry, end date and prize) and an <b>About</b> page that says GlowCart is a demo and Credexon League is a plugin a brand adds to its store. A "New here?" banner points first-time players to How to Play</td></tr>
+<tr><td>Leaderboards</td><td>Refresh the page to see new scores; equal points in any order; sample "demo" players could rank above real players and the whole board was sent to every page</td><td><b>Live</b>: open pages get a change signal (Server-Sent Events) and reload their data within about a second. <b>Ties</b>: whoever reached the score first ranks higher. <b>Demo players</b> are marked, have no rank and never take a prize place. Each page gets the <b>top 20 plus your own row</b>, with no player ids or emails</td></tr>
+<tr><td>Speed with many players</td><td>Not measured</td><td>A speed test with up to 5,000 fake players (<code>npm run speed</code>). Leaderboards are cached and worked out again only after a change; replies are gzipped; activity and AI logs moved out of the saved state into their own table. <a href="#speed">Numbers ↓</a></td></tr>
+<tr><td>Cold starts</td><td>Render's free plan put the app to sleep after 15 idle minutes; the next visitor waited about 22 s</td><td>A free GitHub Actions job asks <code>/api/health</code> every 10 minutes, so testers meet a warm app (about 0.1 s)</td></tr>
+<tr><td>Rollback</td><td>Possible in Render but never tried</td><td>Tried on the live app: back to the Build 4 commit and forward again, about 18 s each way. Made safe first: Build 4 code expected the logs inside the saved state, so Build 5 keeps empty lists there and moves anything an older version writes back into the log table (tested on a throwaway Postgres: Build 4 → 5 → 4 → 5, nothing lost or doubled)</td></tr>
+<tr><td>Game rules</td><td>14 automated tests</td><td><b>20 tests</b> (<code>npm test</code>): added ties, demo players never winning, the top-20-plus-you board, no ids or emails on boards, and the live change signal carrying no player data</td></tr>
+</table>
+
+<h3>Core workflow (unchanged)</h3>
+<p>A shopper signs in, joins up to 5 contests, plays the AI quiz (5 questions, up to 5 plays) and earns points with product actions, climbs each contest's leaderboard and wins coins for the Rewards Shop. New in v5: the rules are in the app (How to Play, Game modes), and the leaderboard updates while you watch.</p>
+
+<h3>Biggest risk now</h3>
+<div class="card"><p style="margin:0"><b>Every save still writes all players.</b> The app state (players, contests, sessions) is one database row; at 5,000 players that is about 5.7 MB per save. Fine for a class pilot, not for a brand with tens of thousands of shoppers. Next step: one row per player, so a save writes only who changed. Quiz difficulty (the Build 4 risk) is still open: Build 5 went into usability and speed instead.</p></div>
+
+<h3 id="speed">Speed: before and after</h3>
+<p>Measured on my laptop with <code>npm run speed -- --players 5000</code> (a throwaway copy filled with fake players, 40 rounds each). The trend matters more than the exact numbers.</p>
+<table>
+<tr><th>5,000 players</th><th>Before (Build 4 code)</th><th>After (Build 5)</th></tr>
+<tr><td>Page data download (<code>/api/state</code>, gzip)</td><td>about 1 MB</td><td><b>4 KB</b></td></tr>
+<tr><td><code>/api/state</code> time</td><td>26–35 ms</td><td><b>about 9 ms</b> right after a change, <b>2.5 ms</b> cached</td></tr>
+<tr><td>Earn action (points to every joined contest)</td><td>48 ms</td><td><b>9 ms</b></td></tr>
+<tr><td>Data written per save</td><td>6.8 MB (state + 8,000 log lines)</td><td>5.7 MB (logs now one row per line in <code>app_log</code>)</td></tr>
+</table>
+<p><b>Live app (Dec 5, warm, 10 requests):</b> <code>/api/state</code> median 0.11 s, 3.7 KB downloaded; the page itself 0.11 s. The live database has a handful of real players, so most of that is the network.</p>
+<p><b>Data schema for performance:</b> state in one JSONB row (<code>app_state</code>), logs in <code>app_log (id, kind, data, created_at)</code> with an index on <code>(kind, id)</code> so the newest lines load with one indexed query; writes are batched every 250 ms and the log lines and state land in one transaction.</p>
+
+<h3 id="ops">Deploy, logs and rollback</h3>
+<p>Keys live only in Render's environment settings and my local <code>.env</code> (never committed; a scan of the git history finds only the placeholder in <code>.env.example</code>). The browser only gets the public PostHog project token. AI spending is capped twice: a hard <b>$25/month</b> limit in the Anthropic Console and <code>AI_DAILY_LIMIT</code> (300 quizzes a day) in the app. Security tests after the deploy: <b>22/22</b> on a local copy, <b>11/11</b> safe checks on the live site.</p>
+<table>
+<tr><th>Step (Dec 5, live app)</th><th>Result</th></tr>
+<tr><td>Deploy <code>ac5eed8</code> (Manual Deploy → latest commit)</td><td>Build and start 32 s; log shows <code>storage: postgres</code>; no errors</td></tr>
+<tr><td>Roll back to Build 4 (<code>046727e</code>, Rollback button)</td><td>Live in <b>15.5 s</b>; old pages served about 18 s after the click; same players and points</td></tr>
+<tr><td>Roll forward to Build 5 (<code>ac5eed8</code>)</td><td>Live in <b>15.9 s</b>; new pages served 18 s after the click; live updates and How to Play back</td></tr>
+</table>
+<div class="gallery">
+<figure><img class="shot" src="img/b5-render-build-log.jpg" alt="Render build log for commit ac5eed8"><figcaption>Build log: commit, Node 22, npm ci, deploy succeeded</figcaption></figure>
+<figure><img class="shot" src="img/b5-render-runtime-log.jpg" alt="Render runtime log after the deploy"><figcaption>Runtime log: server started on Postgres (the SSL notice is a warning from the database driver, not an error)</figcaption></figure>
+<figure><img class="shot" src="img/b5-rollback-live.jpg" alt="Render rollback to 046727e live in 15.5 seconds"><figcaption>Rollback to Build 4: live in 15.5 s</figcaption></figure>
+<figure><img class="shot" src="img/b5-rollforward-live.jpg" alt="Render roll forward to ac5eed8 in 15.9 seconds"><figcaption>Roll forward to Build 5: 15.9 s</figcaption></figure>
+</div>
+
+<h3 id="video">Demo video and unassisted run</h3>
+<p><b>Demo video (2 min):</b> <span class="fill">link added after recording</span>. <b>Unassisted run:</b> <span class="fill">a new player completes sign-in → join → quiz → leaderboard on the live app without help; PostHog evidence added after the run</span>.</p>
+</section>
 
 <section id="prd4">
 <h2>PRD v4 <span class="badge">Build 4 · Nov 29–30, 2026</span></h2>
@@ -425,6 +478,13 @@ npm start               # player app: localhost:3000 · brand admin: localhost:3
 <section id="log">
 <h2>Build log</h2>
 <table class="log">
+<tr><td>Build 5<br>Dec 5–6</td><td>
+ <p><b>What shipped:</b> live leaderboards (Server-Sent Events: the server sends a "something changed" signal and open pages reload their data), cached top-20 leaderboards plus your own row, fair ties (first to reach the score ranks higher), demo players that never win, gzip, activity and AI logs moved into their own Postgres table, a speed test (<code>npm run speed</code>), How to Play / Game modes / About pages and a "New here?" banner, a free keep-awake ping, and 6 new game-rule tests (20 in all). Deployed, logs checked, rolled back to Build 4 and forward again on the live app.</p>
+ <p><b>What I learned:</b> the slow part wasn't the database query, it was sending everything to everyone: every page load downloaded every player on every leaderboard (1 MB at 5,000 players). Sending the top 20 plus your own row cut that to 4 KB. Measuring first (the speed test) showed which fix mattered. And a rollback is only a safety net if the old code can read the new data: my first Build 5 version would have crashed Build 4 on rollback, which I only found by reading the old code before testing the rollback.</p>
+ <p><b>What broke / changed:</b> the rollback problem above (fixed before the live test, then tested on a throwaway Postgres and on the live app). Local Postgres for testing wouldn't start until I set a locale (<code>LC_ALL</code>). A test that signed in 22 players hit my own sign-in rate limit, so tests now create players directly. I chose Server-Sent Events over WebSockets: updates only go one way (server → page), it's built into Node and browsers, and it needs no new library.</p>
+ <p><b>Costs:</b> $0 new spending. No AI calls in Build 5 testing (tests and speed runs use no key). The keep-awake ping uses free GitHub Actions minutes, and one always-on free Render service fits in the 750 free hours a month. Agent usage covered by my Claude Pro subscription ($20/month).</p>
+ <p><b>Hours:</b> about 7 hours on Dec 5 (speed work, live leaderboards, help pages, deploy and rollback). Total so far: about 35 hours.</p>
+</td></tr>
 <tr><td>Build 4<br>Nov 29–30</td><td>
  <p><b>What shipped:</b> Track B user testing with Mayank and Vishal (<a href="#outside">Outside check</a>), plus pod feedback. Track A quiz eval: a 4-rule rubric, 10 test inputs (5 normal, 3 messy, 2 adversarial), a Claude grader and saved before/after results; the quiz prompt moved into <code>lib/quiz.js</code> so the eval tests exactly what players get, with a v2 prompt that treats brand facts as data and skips contradictions. Admin password sign-in on /admin. Sign-in emails now sent from yash@credexon.com. Login streaks with Day 1/3/5/7 bonus points, a Rewards leaderboard and a streak leaderboard that show your own rank. 14 automated tests for the game rules (<code>npm test</code>). A technical doc (<code>TECHNICAL.md</code>) listing every third-party service, which setting holds its credential and where it lives.</p>
  <p><b>What I learned:</b> an eval only helps if it can tell a real improvement from noise. My two prompt changes moved the score by 1–3 checks out of 200, less than the difference between two runs of the same prompt, so I couldn't claim they helped. Reading the failures was more useful than the score: 11 of 16 were one problem (dishonest difficulty), and accuracy and prompt-injection safety were already better than I expected from the cheapest model. From user testing: the quiz was the favourite part, but players couldn't follow points, contests and who wins without me explaining. The next build is about explaining the game, not the AI.</p>

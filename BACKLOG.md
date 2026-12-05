@@ -53,9 +53,9 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 ## From the Build 4 outside check (Mayank, Vishal, Shivam)
 - [x] Daily bonus for new players (Shivam), fixed Nov 30: check-in runs at sign-in, before a new player has joined a contest, so the Day 1 bonus is lost. Credit today's streak bonus when they join a contest, and show which days pay (1/3/5/7).
 - [ ] "Instant bonus" (Shivam expected one): decide with Credexon what it should be before building.
-- [ ] "How it works" panel on first visit: points belong to a contest, coins are the wallet, how leaderboards and prizes work.
+- [x] "How it works" for new players: How to Play, Game modes and About pages, and a "New here?" banner on first visit (Build 5).
 - [ ] Make Earn-action points obvious: a bigger "+N points" confirmation and the contest scores updating in view (testers missed the toast after a review).
-- [ ] Show players the admin-set rules on each contest: how points are scored, who wins and what each rank gets, and how Rewards Shop coupons work (pod feedback: Trenton, Michaela, Sebastien and Piyush).
+- [x] Show players the admin-set rules on each contest: how points are scored, who wins and what each rank gets, and how Rewards Shop coupons work (pod feedback: Trenton, Michaela, Sebastien and Piyush). Done in Build 5: How to Play builds its scoring table from each live contest's settings; Game modes lists entry, end date and prizes.
 - [ ] Explain the business model in the app: Credexon League is a plugin a brand adds to its own store (testers didn't know GlowCart and didn't see who it is for).
 
 ## Done
