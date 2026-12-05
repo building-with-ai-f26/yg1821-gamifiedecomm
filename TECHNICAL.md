@@ -72,6 +72,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | Route | What it does |
 | --- | --- |
 | `GET /api/health` | `{ ok, storage }`: `file` locally, `postgres` live. No sign-in |
+| `GET /api/live` | Live updates (Server-Sent Events): sends `change` after points or contests change, at most once a second, with no player data. 20 connections per IP, 500 in total. No sign-in |
 | `GET /api/state` | Brand, contests with leaderboards, products, shop, general leaderboards; `me` and your own ranks when signed in. No sign-in needed |
 | `POST /api/auth/request` | Email a sign-in link (3 per email and 40 per connection per 15 min; junk 5) |
 | `POST /api/auth/verify` | Swap a one-time link token for a session cookie |
@@ -101,7 +102,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 19 game-rule tests on a throwaway database (no AI, no email)
+npm test                    # 20 game-rule tests on a throwaway database (no AI, no email)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

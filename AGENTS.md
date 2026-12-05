@@ -15,7 +15,7 @@
 - **AI cost and token report:** `npm run usage`
 - **Reset demo data (local only):** stop the server and delete `data/db.json`, or use "Reset demo data" in the admin panel (disabled on the live site)
 - **Run security tests:** start a local copy with `BREVO_API_KEY=` (so no real emails go out), then `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<an ADMIN_EMAILS address> node tests/security-test.mjs` (add `--with-ai` for the quiz-ownership check; one AI call). Live site, safe checks only: `BASE_URL=https://credexon-league.onrender.com node tests/security-test.mjs --live`
-- **Run game-rule tests:** `npm test` (19 tests on a throwaway database; no AI calls, no emails)
+- **Run game-rule tests:** `npm test` (20 tests on a throwaway database; no AI calls, no emails)
 - **Run the speed test:** `npm run speed -- --players 5000` (throwaway database filled with fake players; prints save size, page-load and Earn-action times). Run it before and after changes to storage, leaderboards or `/api/state`
 - **Run the quiz eval:** `npm run eval -- --prompt v2` (or `v1` for the Build 3 prompt); about $0.13 a run. Rubric and results: `evals/README.md`
 - **Make the admin password hash:** `node scripts/hash-password.js`, then put `ADMIN_PASSWORD_HASH=…` in `.env` and in Render (never the password itself)
@@ -48,6 +48,7 @@
 ## Key rules of the app (keep these true when changing code)
 - **Contest ranking:** real players are ranked by points; on equal points whoever reached the score first ranks higher (`lastScoredAt`). Demo (seeded) players are shown but have no rank and never win: prizes go to real players by rank. Players get the top 20 rows plus their own (`publicBoard()`), never player ids or emails.
 - **Leaderboards are cached** and worked out again only after a save (`changes` counter in `save()`); every change must call `save()` or players will see stale ranks.
+- **Live updates:** open pages hold one Server-Sent Events connection (`GET /api/live`); `save()` triggers a "change" message (at most once a second, no player data) and pages reload `/api/state`. The page never reloads mid-quiz or while a text field has focus.
 - **Logs** (`db.events`, `db.aiUsage`) are written line by line with `keepLog()`; never put them back in the state row.
 - **Points** belong to one contest; **coins** are the wallet currency, paid as contest prizes and spent in the Rewards Shop.
 - A player can be in at most `MAX_ACTIVE_CONTESTS` (5) live contests. An Earn action credits every joined live contest whose `scoring[action] > 0`.

@@ -238,7 +238,33 @@ function keepLog(kind, row) {
 }
 // `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
 let changes = 0;
-function save() { changes++; store.save(db); }
+function save() { changes++; store.save(db); notifyLive(); }
+
+// ---------- Live updates (Build 5) ----------
+// Open pages keep one Server-Sent Events connection (GET /api/live). After a change the server sends "change"
+// (at most once a second) and pages reload /api/state, so leaderboards and points move without a refresh.
+// One-way and built into Node and browsers: no websocket library needed. The message carries no data about players.
+const liveClients = new Set();
+const LIVE_MAX = 500, LIVE_PER_IP = 20; // classmates on one Wi-Fi share an IP
+function openLive(req, res, ip) {
+  let fromIp = 0;
+  for (const c of liveClients) if (c.ip === ip) fromIp++;
+  if (liveClients.size >= LIVE_MAX || fromIp >= LIVE_PER_IP) { res.writeHead(429, { "Content-Type": "text/plain", "Retry-After": "30" }); return res.end("Too many live connections"); }
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+  res.write("retry: 5000\n\n");
+  const c = { res, ip };
+  liveClients.add(c);
+  req.on("close", () => liveClients.delete(c));
+}
+let liveTimer = null;
+function notifyLive() {
+  liveTimer ??= setTimeout(() => {
+    liveTimer = null;
+    for (const c of liveClients) c.res.write(`event: change\ndata: ${changes}\n\n`);
+  }, 1000);
+}
+// A comment line every 25 s keeps proxies from closing quiet connections.
+setInterval(() => { for (const c of liveClients) c.res.write(": ping\n\n"); }, 25_000).unref();
 await load();
 
 const quizzes = new Map(); // quizId -> live quiz incl. answer key (kept server-side so players can't see answers)
@@ -1019,6 +1045,11 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
   securityHeaders(res);
   const url = new URL(req.url, `http://${req.headers.host}`);
+  if (req.method === "GET" && url.pathname === "/api/live") {
+    const ip = clientIp(req);
+    try { limit(`api:ip:${ip}`, 300, 60_000); } catch { res.writeHead(429); return res.end(); }
+    return openLive(req, res, ip);
+  }
   if (url.pathname.startsWith("/api/")) {
     const handler = routes[`${req.method} ${url.pathname}`];
     res.setHeader("Content-Type", "application/json");

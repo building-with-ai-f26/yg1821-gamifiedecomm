@@ -24,6 +24,9 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:22px 0 10px}.mut{color
 table{width:100%;border-collapse:collapse}td,th{padding:9px 6px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--mut);font-weight:500;font-size:12px}
 tr.you td{color:var(--gold);font-weight:700}
 tr.demo td{opacity:.6}
+.live{font-size:11px;color:var(--mut);margin:-6px 0 10px;display:flex;align-items:center;gap:6px}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--mut);display:inline-block}
+.live i.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
 .tabs{display:flex;gap:6px;margin:14px 0 12px;flex-wrap:wrap}.tabs button{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:20px;padding:7px 15px;cursor:pointer}.tabs button.on{background:var(--gold);color:#241700;border-color:var(--gold)}
 .item .img,.prod .img{height:96px;border-radius:10px;background:#11132a;display:flex;align-items:center;justify-content:center;font-size:44px;margin-bottom:10px}
 .price{color:var(--gold);font-weight:800}
@@ -61,6 +64,7 @@ tr.demo td{opacity:.6}
 <div class="app">
 <aside>
  <div class="logo"><span>CX</span><span id="brandname" style="background:none;padding:0">GlowCart</span> League</div>
+ <div class="live" title="Leaderboards update live"><i id="livedot"></i>Live leaderboards</div>
  <div class="me"><b id="uname">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && D.me ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
  <div class="nav">
   <div class="sec">Contests</div>
@@ -153,6 +157,26 @@ async function refresh() {
   render();
   if (ME && checkedIn !== ME) { checkedIn = ME; checkIn(); }
 }
+// Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
+// Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
+let liveWaiting = false, liveTimer = null;
+const busy = () => QZ || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+function liveRefresh() {
+  if (busy()) { liveWaiting = true; return; }
+  liveWaiting = false;
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => refresh().catch(() => {}), 200 + Math.random() * 800); // spread the reloads out
+}
+function startLive() {
+  if (!window.EventSource) return;
+  const es = new EventSource("/api/live");
+  es.addEventListener("change", liveRefresh);
+  es.onopen = () => $("livedot")?.classList.add("on");
+  es.onerror = () => $("livedot")?.classList.remove("on"); // the browser reconnects by itself
+  const later = () => { if (liveWaiting) setTimeout(liveRefresh, 50); };
+  document.addEventListener("visibilitychange", later);
+  document.addEventListener("focusout", later);
+}
 // Login streak: one check-in per day, the first time a signed-in player opens the app.
 let checkedIn = null;
 async function checkIn() {
@@ -235,7 +259,7 @@ async function redeem(itemId) {
 // ---------- Quiz ----------
 let QZ = null;
 function quizModal(html) { $("quizcard").innerHTML = html; $("quizmodal").style.display = "flex"; }
-function closeQuiz() { $("quizmodal").style.display = "none"; QZ = null; refresh(); }
+function closeQuiz() { $("quizmodal").style.display = "none"; QZ = null; liveWaiting = false; refresh(); }
 async function startQuiz(id) {
   const c = C(id);
   quizModal(`<h2 style="margin-top:0">🧠 ${esc(c.name)} quiz</h2><div class="spinner"></div><p class="mut" style="text-align:center">Claude is writing your questions…<br><small>Topic: ${esc(D.topics[c.quiz.topic])} · ${esc(c.quiz.difficulty)}</small></p>`);
@@ -412,5 +436,6 @@ function render() {
 }
 
 refresh().catch((e) => toast("Can't reach the server: " + e.message, true));
+startLive();
 </script>
 </body></html>

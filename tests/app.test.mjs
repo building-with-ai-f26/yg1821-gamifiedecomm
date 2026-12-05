@@ -243,6 +243,20 @@ test("contest leaderboards send the top 20 plus your own row, with no player ids
   const json = JSON.stringify((await call("/api/state")).data.contests);
   assert.ok(!/"user"|u_[0-9a-f]{16}|@/.test(json), "no player ids or emails in public contest data");
 });
+test("live updates: an open page is told when points change, with no player data", async () => {
+  const ac = new AbortController();
+  const res = await fetch(BASE + "/api/live", { signal: ac.signal });
+  assert.equal(res.headers.get("content-type"), "text/event-stream");
+  const reader = res.body.getReader();
+  let text = "";
+  const got = (async () => { while (!text.includes("event: change")) { const { value, done } = await reader.read(); if (done) break; text += new TextDecoder().decode(value); } })();
+  const product = (await call("/api/state")).data.products[1].id;
+  await call("/api/action", { type: "purchase", productId: product }, alice);
+  await Promise.race([got, new Promise((_, no) => setTimeout(() => no(new Error("no change event within 3 s")), 3000))]);
+  ac.abort();
+  assert.match(text, /event: change\ndata: \d+/);
+  assert.ok(!/@|u_|points/.test(text), "the message carries no player data");
+});
 test("leaderboards show rewards and streaks, and your own rank", async () => {
   const g = (await call("/api/state", null, bob)).data.general;
   assert.ok(Array.isArray(g.rewards) && Array.isArray(g.longestStreak));
