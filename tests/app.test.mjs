@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hashPassword, verifyPassword } from "../lib/auth.js";
+import { hashPassword, verifyPassword, hashToken, SESSION_COOKIE } from "../lib/auth.js";
 import { quotaFor, pickQuestions } from "../lib/quiz.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -56,7 +56,8 @@ async function launch(admin, name, extra = {}) {
   return (await call("/api/state", null, admin)).data.contests.find((c) => c.name === name).id;
 }
 
-let admin, alice, bob, quizId;
+let admin, alice, bob, quizId, demoId, bigId;
+const bigCookies = [];
 const Q = (n) => ({ question: `Test question ${n}?`, options: ["RIGHT", `wrong a${n}`, `wrong b${n}`, `wrong c${n}`], correct: 0, explanation: "test", difficulty: "easy", category: "general" });
 
 before(async () => {
@@ -66,8 +67,19 @@ before(async () => {
   bob = await player("bob@test.local");
   // A quiz contest, then stop the server and put two ready-made question sets in its pool (so no AI call is needed).
   quizId = await launch(admin, "Quiz Test", { scoring: { quiz_correct: 10, quiz_perfect: 5 }, quiz: { enabled: true, topic: "general", difficulty: "easy", questions: 3, maxPlays: 2 } });
+  // A contest with one demo player far ahead (demo players are seeded; admins can't add them).
+  demoId = await launch(admin, "Demo Test", { scoring: { purchase: 10 } });
+  bigId = await launch(admin, "Big Board", { scoring: { purchase: 10 } });
   await stop();
   const db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+  db.contests.find((c) => c.id === demoId).seedPlayers = [{ name: "Demo Big", points: 1000, seeded: true }];
+  // 22 players already in "Big Board" (made here, because 22 sign-ins would hit the sign-in rate limit).
+  for (let i = 0; i < 22; i++) {
+    const key = `u_big${String(i).padStart(11, "0")}`, token = `big-session-${i}`;
+    db.users[key] = { ...JSON.parse(JSON.stringify(Object.values(db.users)[0])), key, email: `big${i}@test.local`, name: `big${i}`, joined: { [bigId]: { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() } }, done: {} };
+    db.sessions[hashToken(token)] = { user: key, exp: Date.now() + 86_400_000 };
+    bigCookies.push(`${SESSION_COOKIE}=${token}`);
+  }
   db.pools[quizId] = { key: "general|easy|3", sets: [{ questions: [Q(1), Q(2), Q(3)], uses: 0, t: 0 }, { questions: [Q(4), Q(5), Q(6)], uses: 0, t: 0 }] };
   // Bob opened the app yesterday on day 2 of his streak, so today is day 3.
   const bobUser = Object.values(db.users).find((u) => u.email === "bob@test.local");
@@ -194,6 +206,42 @@ test("login streak: back-to-back days count up, day 3 pays double", async () => 
   const r = await call("/api/checkin", {}, bob);
   assert.equal(r.data.day, 3);
   assert.equal(r.data.credited.find((c) => c.contestId === id)?.points, 10);
+});
+// ----- Contest leaderboard rules (Build 5) -----
+const board = async (id, cookie) => (await call("/api/state", null, cookie)).data.contests.find((c) => c.id === id);
+test("contest ties: on equal points, whoever reached the score first ranks higher", async () => {
+  const id = await launch(admin, "Tie Test", { scoring: { purchase: 10 } });
+  const jay = await player("jay@test.local"), ivy = await player("ivy@test.local"); // jay signed up and joined first
+  for (const c of [jay, ivy]) await call("/api/join", { contestId: id }, c);
+  const product = (await call("/api/state")).data.products[0].id;
+  await call("/api/action", { type: "purchase", productId: product }, ivy); // ivy reaches 10 first
+  await new Promise((r) => setTimeout(r, 5));
+  await call("/api/action", { type: "purchase", productId: product }, jay);
+  assert.deepEqual([(await me(ivy)).joined[id].rank, (await me(jay)).joined[id].rank], [1, 2]);
+});
+test("demo players have no rank and never take a prize from a real player", async () => {
+  const kim = await player("kim@test.local");
+  await call("/api/join", { contestId: demoId }, kim);
+  const product = (await call("/api/state")).data.products[0].id;
+  await call("/api/action", { type: "purchase", productId: product }, kim); // 10 points vs the demo player's 1000
+  const c = await board(demoId, kim);
+  assert.deepEqual(c.leaderboard.map((r) => [r.name, r.rank, r.demo]), [["Demo Big", null, true], ["kim", 1, false]]);
+  assert.equal(c.leaderboard[1].prize.coins, 300);
+  assert.equal(c.players, 1, "player count is real players only");
+  const before = (await me(kim)).coins;
+  await call("/api/admin/contest/end", { id: demoId }, admin);
+  assert.equal((await me(kim)).coins, before + 300, "first real player gets the 1st prize");
+});
+test("contest leaderboards send the top 20 plus your own row, with no player ids or emails", async () => {
+  const id = bigId, cookies = bigCookies;
+  const product = (await call("/api/state")).data.products[0].id;
+  for (let i = 0; i < 21; i++) assert.equal((await call("/api/action", { type: "purchase", productId: product }, cookies[i])).status, 200); // the 22nd stays on 0
+  const c = await board(id, cookies[21]);
+  assert.equal(c.players, 22);
+  assert.equal(c.leaderboard.length, 21, "top 20 + your own row");
+  assert.deepEqual([c.leaderboard[20].you, c.leaderboard[20].gap, c.leaderboard[20].rank], [true, true, 22]);
+  const json = JSON.stringify((await call("/api/state")).data.contests);
+  assert.ok(!/"user"|u_[0-9a-f]{16}|@/.test(json), "no player ids or emails in public contest data");
 });
 test("leaderboards show rewards and streaks, and your own rank", async () => {
   const g = (await call("/api/state", null, bob)).data.general;

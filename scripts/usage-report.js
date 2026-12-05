@@ -9,7 +9,11 @@ if (!fs.existsSync(file)) {
   console.log("No data yet: start the app (npm start) and play a quiz first.");
   process.exit(0);
 }
-const { aiUsage = [], events = [] } = JSON.parse(fs.readFileSync(file, "utf8"));
+// Build 5: log lines live in data/db.json.log.jsonl (older copies kept them inside db.json).
+const state = JSON.parse(fs.readFileSync(file, "utf8"));
+const lines = fs.existsSync(file + ".log.jsonl") ? fs.readFileSync(file + ".log.jsonl", "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+const aiUsage = [...(state.aiUsage || []), ...lines.filter((l) => l.kind === "aiUsage").map((l) => l.data)];
+const events = [...(state.events || []), ...lines.filter((l) => l.kind === "events").map((l) => l.data)];
 const ok = aiUsage.filter((a) => a.ok);
 const sum = (arr, k) => arr.reduce((s, a) => s + (a[k] || 0), 0);
 const money = (n) => "$" + n.toFixed(5);

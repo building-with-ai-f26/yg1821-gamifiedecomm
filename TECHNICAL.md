@@ -13,19 +13,21 @@ Browser (player app /, admin /admin, sign-in page /auth/verify)
 Node 22 server (server.js) on Render ── Anthropic API (quiz questions)
    │                                 └─ Brevo API (sign-in emails)
    ▼
-Neon Postgres (one JSONB row, table app_state)      PostHog (analytics, from the browser)
+Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, from the browser)
 ```
 
 - **One server, no framework.** `server.js` serves the pages in `app/`, the JSON API, sign-in, the admin guard, rate limits, security headers, quiz generation, question pools, contest auto-end and all points/coins rules.
 - **The browser never talks to the database or the AI.** Only the server holds secrets.
-- **Storage:** with `DATABASE_URL` set, the whole app state is one JSONB row in Neon (`lib/store.js`, writes batched every 250 ms). Without it (local), the state is in `data/db.json`.
+- **Storage:** with `DATABASE_URL` set, the app state is one JSONB row in Neon (table `app_state`) and the two logs (activity events, AI calls) are one row per line in table `app_log` (indexed by kind), so a save never re-sends old log lines (`lib/store.js`, writes batched every 250 ms). The server keeps the newest 5,000 lines of each log in memory for the admin panel; all-time AI totals are kept in the state (`aiTotals`). Without `DATABASE_URL` (local), the state is in `data/db.json` and log lines in `data/db.json.log.jsonl`.
+- **Speed (Build 5):** contest and general leaderboards are cached until the next change; players get the top 20 rows plus their own; replies over 1 KB are gzipped. `npm run speed` measures it (results on the Product Page).
 
 | File | What it does |
 | --- | --- |
 | `server.js` | HTTP server, routes, game rules, admin API, quiz generation and pools |
 | `lib/quiz.js` | Quiz prompt (versions v1 and v2), output schema, category mix, question checks |
 | `lib/auth.js` | Magic-link tokens, session cookies, Brevo email, admin password hashing (scrypt) |
-| `lib/store.js` | Neon Postgres or local-file storage |
+| `lib/store.js` | Neon Postgres or local-file storage (state row + log lines) |
+| `scripts/speed-test.mjs` | Speed test with thousands of fake players (`npm run speed`) |
 | `lib/ratelimit.js` | In-memory rate limiter |
 | `app/index.html`, `app/admin.html`, `app/verify.html` | Player app, admin panel, sign-in confirmation page |
 | `evals/` | Quiz quality eval: rubric, 10 test inputs, results ([evals/README.md](evals/README.md)) |
@@ -99,7 +101,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 16 game-rule tests on a throwaway database (no AI, no email)
+npm test                    # 19 game-rule tests on a throwaway database (no AI, no email)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

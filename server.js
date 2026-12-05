@@ -7,11 +7,12 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
-import { createStore } from "./lib/store.js";
+import { createStore, LOG_KINDS } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
 
@@ -191,7 +192,7 @@ const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABA
 let db;
 async function load() {
   db = await store.load();
-  if (!db) { db = seed(); save(); return; }
+  if (!db) { db = seed(); await loadLogs(); save(); return; }
   // Upgrade older demo data: brand profile + brand-only quiz topics.
   if (!Array.isArray(db.brand?.facts)) db.brand = seedBrand();
   // v3: the default quiz became a brand + industry + general mix.
@@ -213,9 +214,31 @@ async function load() {
     db.version = 5;
   }
   db.version = Math.max(db.version || 0, 5);
+  await loadLogs();
   save();
 }
-function save() { store.save(db); }
+// v6 (Build 5): the activity and AI-call logs live outside the state record (see lib/store.js).
+// Keep the newest LOG_KEEP lines of each in memory for the admin panel; older lines stay in the database.
+const LOG_KEEP = 5000;
+async function loadLogs() {
+  for (const kind of LOG_KINDS) {
+    const old = Array.isArray(db[kind]) ? db[kind] : [];
+    // One-time move: an older state record still carries its log inside; copy it line by line once.
+    if (old.length && !(await store.loadLog(kind, 1)).length) for (const row of old) store.append(kind, row);
+    db[kind] = old.length ? old.slice(-LOG_KEEP) : await store.loadLog(kind, LOG_KEEP);
+  }
+  // All-time AI totals, kept in the state so the admin cost panel stays right after old lines leave memory.
+  db.aiTotals ??= db.aiUsage.reduce((t, a) => ({ calls: t.calls + 1, ok: t.ok + (a.ok ? 1 : 0), costUSD: t.costUSD + (a.ok ? a.costUSD || 0 : 0), okMs: t.okMs + (a.ok ? a.ms || 0 : 0) }), { calls: 0, ok: 0, costUSD: 0, okMs: 0 });
+  db.version = Math.max(db.version, 6);
+}
+function keepLog(kind, row) {
+  db[kind].push(row);
+  if (db[kind].length > LOG_KEEP) db[kind].splice(0, db[kind].length - LOG_KEEP);
+  store.append(kind, row);
+}
+// `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
+let changes = 0;
+function save() { changes++; store.save(db); }
 await load();
 
 const quizzes = new Map(); // quizId -> live quiz incl. answer key (kept server-side so players can't see answers)
@@ -242,19 +265,43 @@ function newUser(email) {
   return db.users[key];
 }
 function log(type, data = {}) {
-  db.events.push({ t: Date.now(), type, ...data });
-  if (db.events.length > 5000) db.events.splice(0, db.events.length - 5000);
+  keepLog("events", { t: Date.now(), type, ...data });
 }
 function activeJoins(u) {
   return Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id && c.status === "live"));
 }
+// Contest leaderboard (Build 5 rules):
+// - Real players are ranked 1, 2, 3… by points. On equal points, whoever reached that score first ranks higher.
+// - Demo players (seeded so a new contest isn't empty) are shown in points order but have no rank and never win:
+//   prizes go to real players by their rank, so a demo player can never take a prize place from a real one.
+// Worked out once per change and reused (see `changes` in save()), instead of on every request.
+const boardCache = new Map(); // contestId -> { v, rows, rankOf }
 function standings(c) {
+  const hit = boardCache.get(c.id);
+  if (hit && hit.v === changes) return hit.rows;
   const real = Object.values(db.users)
     .filter((u) => u.joined[c.id])
-    .map((u) => ({ name: u.name, points: u.joined[c.id].points, user: u.key }));
-  return [...c.seedPlayers.map((p) => ({ name: p.name, points: p.points })), ...real]
-    .sort((a, b) => b.points - a.points)
-    .map((p, i) => ({ ...p, rank: i + 1, prize: prizeFor(c, i + 1) }));
+    .map((u) => { const j = u.joined[c.id]; return { name: u.name, points: j.points, user: u.key, at: j.lastScoredAt ?? j.joinedAt ?? 0 }; })
+    .sort((a, b) => b.points - a.points || a.at - b.at)
+    .map(({ at, ...p }, i) => ({ ...p, rank: i + 1, prize: prizeFor(c, i + 1) }));
+  const demo = c.seedPlayers.map((p) => ({ name: p.name, points: p.points, demo: true, rank: null, prize: null }));
+  // Merge for display: by points, and a real player goes above a demo player on equal points.
+  const rows = [];
+  let d = [...demo].sort((a, b) => b.points - a.points), i = 0, k = 0;
+  while (i < real.length || k < d.length) rows.push(k >= d.length || (i < real.length && real[i].points >= d[k].points) ? real[i++] : d[k++]);
+  boardCache.set(c.id, { v: changes, rows, rankOf: new Map(real.map((p) => [p.user, p.rank])) });
+  return rows;
+}
+const rankIn = (c, u) => { standings(c); return boardCache.get(c.id).rankOf.get(u.key) ?? null; };
+const realPlayers = (c) => { standings(c); return boardCache.get(c.id).rankOf.size; };
+// What players see: the top 20 rows, plus your own row if you're further down. No player ids are sent.
+const BOARD_TOP = 20;
+function publicBoard(c, me) {
+  const rows = standings(c);
+  const view = (p) => ({ rank: p.rank, name: p.name, points: p.points, prize: p.prize, demo: Boolean(p.demo), you: Boolean(me && p.user === me.key) });
+  const top = rows.slice(0, BOARD_TOP).map(view);
+  const mine = me && !top.some((r) => r.you) ? rows.find((p) => p.user === me.key) : null;
+  return mine ? [...top, { ...view(mine), gap: true }] : top;
 }
 function prizeFor(c, rank) {
   const p = c.prizes.find((x) => rank <= x.upTo);
@@ -262,6 +309,7 @@ function prizeFor(c, rank) {
 }
 function credit(u, c, points, reason) {
   u.joined[c.id].points += points;
+  u.joined[c.id].lastScoredAt = Date.now(); // tie-break: on equal points, who got there first ranks higher
   u.stats.pointsEarned += points;
   log("points", { user: u.key, contestId: c.id, points, reason });
 }
@@ -269,7 +317,7 @@ function publicUser(u) {
   if (!u) return null;
   const joined = Object.fromEntries(Object.entries(u.joined).map(([id, j]) => {
     const c = db.contests.find((x) => x.id === id);
-    const rank = c ? standings(c).findIndex((p) => p.user === u.key) + 1 : null;
+    const rank = c ? rankIn(c, u) : null;
     return [id, { ...j, rank }];
   }));
   // Only ever sent to the player themself (via their own session).
@@ -345,7 +393,9 @@ async function generateQuiz({ topic, difficulty, count, avoid = [], contestId = 
     console.error("[quiz] generation failed:", err?.status ?? "", err?.message ?? err);
     throw new HttpError(502, msg);
   } finally {
-    db.aiUsage.push(record);
+    keepLog("aiUsage", record);
+    const t = db.aiTotals;
+    t.calls++; if (record.ok) { t.ok++; t.costUSD += record.costUSD || 0; t.okMs += record.ms || 0; }
     save();
   }
 }
@@ -441,7 +491,7 @@ const routes = {
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
       contests: db.contests.map((c) => ({
-        ...c, seedPlayers: undefined, players: standings(c).length, leaderboard: standings(c),
+        ...c, seedPlayers: undefined, players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: db.products.map((p) => {
         const s = db.productStats[p.id];
@@ -698,9 +748,15 @@ const PLAYER_BOARDS = {
   mostQuizPlays: (u) => u.stats.quizPlays,
   longestStreak: (u) => u.streak?.best || 0,
 };
+// Each board's full ranking is worked out once per change (like contest leaderboards) and reused.
+let generalCache = { v: -1, boards: new Map() };
 function generalLeaderboard(me = null) {
   const users = Object.values(db.users);
-  const ranked = (fn) => users.map((u) => ({ name: u.name, value: fn(u), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+  if (generalCache.v !== changes) generalCache = { v: changes, boards: new Map() };
+  const ranked = (fn) => {
+    if (!generalCache.boards.has(fn)) generalCache.boards.set(fn, users.map((u) => ({ name: u.name, value: fn(u), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value));
+    return generalCache.boards.get(fn);
+  };
   const top = (fn, n = 5) => ranked(fn).slice(0, n).map(({ user, ...r }) => ({ ...r, you: Boolean(me && user === me.key) }));
   const mine = (fn) => { if (!me) return null; const all = ranked(fn); const i = all.findIndex((r) => r.user === me.key); return i < 0 ? { rank: null, value: fn(me), of: all.length } : { rank: i + 1, value: all[i].value, of: all.length }; };
   const prods = db.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: db.productStats[p.id] }));
@@ -721,7 +777,6 @@ Object.assign(routes, {
     const ev = db.events;
     const count = (t) => ev.filter((e) => e.type === t).length;
     const ai = db.aiUsage;
-    const okAi = ai.filter((a) => a.ok);
     const quizDone = ev.filter((e) => e.type === "quiz_completed");
     const lastSeen = {};
     for (const e of ev) if (e.user) lastSeen[e.user] = e.t;
@@ -759,10 +814,11 @@ Object.assign(routes, {
       products: routes["GET /api/state"]({}, {}, {}).products,
       shop: db.shop,
       ai: {
-        calls: ai.length, ok: okAi.length, failed: ai.length - okAi.length,
-        totalCostUSD: okAi.reduce((s, a) => s + (a.costUSD || 0), 0),
-        avgCostUSD: okAi.length ? okAi.reduce((s, a) => s + (a.costUSD || 0), 0) / okAi.length : null,
-        avgMs: okAi.length ? Math.round(avg(okAi.map((a) => a.ms))) : null,
+        // All-time totals (db.aiTotals); the in-memory log only holds the newest calls.
+        calls: db.aiTotals.calls, ok: db.aiTotals.ok, failed: db.aiTotals.calls - db.aiTotals.ok,
+        totalCostUSD: db.aiTotals.costUSD,
+        avgCostUSD: db.aiTotals.ok ? db.aiTotals.costUSD / db.aiTotals.ok : null,
+        avgMs: db.aiTotals.ok ? Math.round(db.aiTotals.okMs / db.aiTotals.ok) : null,
         recent: ai.slice(-10).reverse(),
       },
       recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
@@ -926,6 +982,16 @@ function securityHeaders(res) {
   if (IS_PROD) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
 }
 
+// Build 5: compress bigger replies (pages, /api/state) when the browser accepts gzip: about 5× smaller downloads.
+function send(req, res, status, body, headers = {}) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  if (buf.length > 1024 && /\bgzip\b/.test(req.headers["accept-encoding"] || "")) {
+    res.writeHead(status, { ...headers, "Content-Encoding": "gzip", Vary: "Accept-Encoding" });
+    return res.end(zlib.gzipSync(buf, { level: 6 }));
+  }
+  res.writeHead(status, headers); res.end(buf);
+}
+
 function clientIp(req) {
   if (TRUST_PROXY && req.headers["x-forwarded-for"]) return String(req.headers["x-forwarded-for"]).split(",")[0].trim();
   return req.socket.remoteAddress || "unknown";
@@ -975,7 +1041,7 @@ const server = http.createServer(async (req, res) => {
       const body = req.method === "POST" ? await readBody(req) : {};
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
-      res.writeHead(200); res.end(JSON.stringify(out));
+      send(req, res, 200, JSON.stringify(out));
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error(err);
@@ -991,8 +1057,7 @@ const server = http.createServer(async (req, res) => {
   if (!full.startsWith(APP_DIR + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(full, (err, data) => {
     if (err) { res.writeHead(404); return res.end("Not found"); }
-    res.writeHead(200, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": "no-cache" });
-    res.end(data);
+    send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": "no-cache" });
   });
 });
 

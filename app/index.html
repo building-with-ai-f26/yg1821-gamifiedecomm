@@ -23,6 +23,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:22px 0 10px}.mut{color
 .btn.ghost{background:var(--line);color:var(--txt)}.btn.acc{background:var(--acc);color:#fff}.btn:disabled{opacity:.5;cursor:default}
 table{width:100%;border-collapse:collapse}td,th{padding:9px 6px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--mut);font-weight:500;font-size:12px}
 tr.you td{color:var(--gold);font-weight:700}
+tr.demo td{opacity:.6}
 .tabs{display:flex;gap:6px;margin:14px 0 12px;flex-wrap:wrap}.tabs button{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:20px;padding:7px 15px;cursor:pointer}.tabs button.on{background:var(--gold);color:#241700;border-color:var(--gold)}
 .item .img,.prod .img{height:96px;border-radius:10px;background:#11132a;display:flex;align-items:center;justify-content:center;font-size:44px;margin-bottom:10px}
 .price{color:var(--gold);font-weight:800}
@@ -287,8 +288,13 @@ async function finishQuiz() {
 }
 
 // ---------- Rendering ----------
-function boardTable(rows, myKey) {
-  return `<table><tr><th>Rank</th><th>Player</th><th>Points</th><th>Prize</th></tr>${rows.map((r) => `<tr class="${myKey && r.user === myKey ? "you" : ""}"><td>${["🥇", "🥈", "🥉"][r.rank - 1] || r.rank}</td><td>${esc(r.name)}${myKey && r.user === myKey ? " (You)" : ""}</td><td>${fmt(r.points)}</td><td class="mut">${r.prize ? `${fmt(r.prize.coins)} coins ${esc(r.prize.note)}` : "—"}</td></tr>`).join("")}</table>`;
+// Server sends the top 20 (plus your row if lower). Demo players show where scores sit but have no rank and win nothing.
+function boardTable(rows) {
+  if (!rows.length) return '<p class="mut">No players yet. Join and be the first on the board!</p>';
+  const row = (r) => `${r.gap ? '<tr><td colspan="4" class="mut" style="text-align:center">…</td></tr>' : ""}<tr class="${r.you ? "you" : r.demo ? "demo" : ""}"><td>${r.demo ? '<span class="pill">Demo</span>' : ["🥇", "🥈", "🥉"][r.rank - 1] || r.rank}</td><td>${esc(r.name)}${r.you ? " (You)" : ""}</td><td>${fmt(r.points)}</td><td class="mut">${r.prize ? `${fmt(r.prize.coins)} coins ${esc(r.prize.note)}` : "—"}</td></tr>`;
+  const hasDemo = rows.some((r) => r.demo);
+  return `<table><tr><th>Rank</th><th>Player</th><th>Points</th><th>Prize</th></tr>${rows.map(row).join("")}</table>`
+    + (hasDemo ? '<p class="mut" style="font-size:12px;margin:8px 0 0">Demo players show sample scores. They have no rank and never win prizes: prizes go to real players by rank. On equal points, whoever got there first ranks higher.</p>' : "");
 }
 function scoringRows(c) {
   const rows = Object.entries(D.actions).filter(([k]) => (c.scoring[k] || 0) > 0);
@@ -338,7 +344,7 @@ function render() {
     $("d-tabs").innerHTML = tabs.map(([k, l]) => `<button class="${detailTab === k ? "on" : ""}" onclick="detailTab='${k}';render()">${l}</button>`).join("");
     let body = "";
     if (detailTab === "prizes") body = `<div class="card">${c.prizes.map((p, i) => { const from = i ? c.prizes[i - 1].upTo + 1 : 1; return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${from === p.upTo ? ["🥇 1st", "🥈 2nd", "🥉 3rd"][p.upTo - 1] || `#${p.upTo}` : `#${from}–${p.upTo}`}</span><span class="price">${fmt(p.coins)} coins ${esc(p.note || "")}</span></div>`; }).join("")}<p class="note">Prizes are paid in coins when the contest ends. Spend coins in the Rewards Shop.</p></div>`;
-    if (detailTab === "leaderboard") body = `<div class="card">${boardTable(c.leaderboard, ME)}</div>`;
+    if (detailTab === "leaderboard") body = `<div class="card">${boardTable(c.leaderboard)}</div>`;
     if (detailTab === "scoring") body = `<div class="card">${scoringRows(c)}</div>`;
     if (detailTab === "howto") body = `<div class="card"><ol class="howto">
       <li><b>Join</b> the contest (you can be in up to ${D.maxActiveContests} live contests at once).</li>
