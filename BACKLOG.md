@@ -56,7 +56,7 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 - [x] "How it works" for new players: How to Play, Game modes and About pages, and a "New here?" banner on first visit (Build 5).
 - [ ] Make Earn-action points obvious: a bigger "+N points" confirmation and the contest scores updating in view (testers missed the toast after a review).
 - [x] Show players the admin-set rules on each contest: how points are scored, who wins and what each rank gets, and how Rewards Shop coupons work (pod feedback: Trenton, Michaela, Sebastien and Piyush). Done in Build 5: How to Play builds its scoring table from each live contest's settings; Game modes lists entry, end date and prizes.
-- [ ] Explain the business model in the app: Credexon League is a plugin a brand adds to its own store (testers didn't know GlowCart and didn't see who it is for).
+- [x] Explain the business model in the app: Credexon League is a plugin a brand adds to its own store (testers didn't know GlowCart and didn't see who it is for). Done in Build 5: the About page says so.
 
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.
