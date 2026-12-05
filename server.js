@@ -221,14 +221,20 @@ async function load() {
 // Keep the newest LOG_KEEP lines of each in memory for the admin panel; older lines stay in the database.
 const LOG_KEEP = 5000;
 async function loadLogs() {
+  const addAi = (t, a) => ({ calls: t.calls + 1, ok: t.ok + (a.ok ? 1 : 0), costUSD: t.costUSD + (a.ok ? a.costUSD || 0 : 0), okMs: t.okMs + (a.ok ? a.ms || 0 : 0) });
+  const moved = {};
   for (const kind of LOG_KINDS) {
+    // Lines still inside the state record (data from before Build 5, or written by an older version during a
+    // rollback) move to the log table/file; the next save stores the state with empty lists, so they move once.
     const old = Array.isArray(db[kind]) ? db[kind] : [];
-    // One-time move: an older state record still carries its log inside; copy it line by line once.
-    if (old.length && !(await store.loadLog(kind, 1)).length) for (const row of old) store.append(kind, row);
-    db[kind] = old.length ? old.slice(-LOG_KEEP) : await store.loadLog(kind, LOG_KEEP);
+    const kept = await store.loadLog(kind, LOG_KEEP);
+    for (const row of old) store.append(kind, row);
+    db[kind] = [...kept, ...old].slice(-LOG_KEEP);
+    moved[kind] = old;
   }
   // All-time AI totals, kept in the state so the admin cost panel stays right after old lines leave memory.
-  db.aiTotals ??= db.aiUsage.reduce((t, a) => ({ calls: t.calls + 1, ok: t.ok + (a.ok ? 1 : 0), costUSD: t.costUSD + (a.ok ? a.costUSD || 0 : 0), okMs: t.okMs + (a.ok ? a.ms || 0 : 0) }), { calls: 0, ok: 0, costUSD: 0, okMs: 0 });
+  if (db.aiTotals) db.aiTotals = moved.aiUsage.reduce(addAi, db.aiTotals);
+  else db.aiTotals = db.aiUsage.reduce(addAi, { calls: 0, ok: 0, costUSD: 0, okMs: 0 });
   db.version = Math.max(db.version, 6);
 }
 function keepLog(kind, row) {
