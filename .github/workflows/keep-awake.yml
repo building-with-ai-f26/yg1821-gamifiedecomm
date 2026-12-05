@@ -1,0 +1,17 @@
+# Keeps the live app awake (Build 5).
+# Render's free plan stops the app after 15 minutes with no visits; the next visitor then waits about 20 seconds.
+# This asks /api/health every 10 minutes so the app stays warm. Free: GitHub Actions minutes are free for public repos.
+# GitHub may run scheduled jobs a few minutes late; that is fine.
+name: Keep live app awake
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping /api/health
+        run: curl -fsS --max-time 60 https://credexon-league.onrender.com/api/health
