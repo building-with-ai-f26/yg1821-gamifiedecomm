@@ -43,7 +43,7 @@ Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, f
 | --- | --- | --- | --- | --- | --- |
 | **Anthropic (Claude API)** | Writing quiz questions (Claude Haiku 5.5); grading the eval (Claude Sonnet 5.5) | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `EVAL_JUDGE_MODEL` | Render → Environment (live); local `.env` (laptop) | No: secret | Claude Console → API keys: create new key, paste in Render and `.env`, delete the old one. Hard monthly spend limit **$25** (organization limit): Console → Spend limits |
 | **Neon** | Postgres database for the live site | `DATABASE_URL` (connection string with password) | **Render only.** Never on the laptop (see AGENTS.md rule) | No: secret | Neon → project → Roles → reset password, then update Render. Backup branch: `backup-2026-11-23` |
-| **Brevo** | Sending sign-in (magic link) emails | `BREVO_API_KEY`, `MAIL_FROM` | Render → Environment; leave `BREVO_API_KEY` empty locally (links show on screen) | Key: secret. Sender address: not secret | Brevo → SMTP & API → API keys. Sender must be verified under Senders, Domains & IPs; domain `credexon.com` added there (needs DNS records in Cloudflare) |
+| **Brevo** | Sending sign-in emails (4-digit code + backup link) | `BREVO_API_KEY`, `MAIL_FROM` | Render → Environment; leave `BREVO_API_KEY` empty locally (codes and links show on screen) | Key: secret. Sender address: not secret | Brevo → SMTP & API → API keys. Sender must be verified under Senders, Domains & IPs; domain `credexon.com` added there (needs DNS records in Cloudflare) |
 | **Render** | Hosting the live app (free web service `credexon-league`, Virginia) | Dashboard login; environment variables | Render dashboard | — | Deploys are manual: Manual Deploy → Deploy latest commit |
 | **PostHog** | Pageviews, clicks, session replay, quiz/streak events | Project token `phc_…` (in `app/*.html`) | In the page source | **Yes**: project tokens are meant to be public | PostHog → Project settings |
 | **GitHub** | Code (`building-with-ai-f26/yg1821-gamifiedecomm`, public) and the Product Page (GitHub Pages from `/docs`) | Push access as `yg1821-droid` | `gh auth` on the laptop | — | Push only as `yg1821-droid`; the other account is read-only |
@@ -75,7 +75,8 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `GET /api/health` | `{ ok, storage }`: `file` locally, `postgres` live. No sign-in |
 | `GET /api/live` | Live updates (Server-Sent Events): sends `change` after points or contests change, at most once a second, with no player data. 20 connections per IP, 500 in total. No sign-in |
 | `GET /api/state` | Brand, contests with leaderboards, products, shop, general leaderboards; `me` and your own ranks when signed in. No sign-in needed |
-| `POST /api/auth/request` | Email a sign-in link (3 per email and 40 per connection per 15 min; junk 5) |
+| `POST /api/auth/request` | Email a 4-digit sign-in code plus a backup sign-in link (3 per email and 40 per connection per 15 min; junk 5) |
+| `POST /api/auth/code` | Swap the emailed 4-digit code for a player session cookie (code lasts 10 min, works once, void after 5 wrong tries; 30 tries per connection per 15 min) |
 | `POST /api/auth/verify` | Swap a one-time link token for a session cookie (an admin link opened from /admin sets the admin cookie instead) |
 | `POST /api/auth/admin-login` | Admin email + password → 12-hour admin session in its own cookie `crx_admin`, so the player account open in the same browser stays signed in (5 tries per 15 min) |
 | `POST /api/auth/logout` | End the player session; `{ admin: true }` ends the admin session only |

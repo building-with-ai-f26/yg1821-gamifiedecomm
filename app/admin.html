@@ -207,7 +207,7 @@ async function refresh() {
 }
 // Shown when the visitor isn't signed in, or is signed in without admin rights (the API answers 401/403).
 function showGate(msg) {
-  // Admins sign in here with email + password (no email link needed). Players keep using the magic link on the player app.
+  // Admins sign in here with email + password (no email link needed). Players sign in with a 4-digit email code on the player app.
   document.querySelector("main").innerHTML = `<div class="card" style="max-width:420px;margin:40px auto">
    <h1 style="text-align:center">🔒 Brand admin</h1>
    ${/sign in/i.test(msg) ? "" : `<p class="mut" style="text-align:center">${esc(msg)}</p>`}
@@ -216,7 +216,7 @@ function showGate(msg) {
     <label>Password<input id="al-pw" type="password" autocomplete="current-password" required></label>
     <button class="btn" type="submit" style="width:100%;margin-top:12px">Sign in to admin</button>
    </form>
-   <p class="mut" style="font-size:13px;text-align:center;margin-top:14px">Players sign in with an email link on the <a href="/">player app</a>.</p></div>`;
+   <p class="mut" style="font-size:13px;text-align:center;margin-top:14px">Players sign in with a 4-digit email code on the <a href="/">player app</a>.</p></div>`;
 }
 async function adminLogin(e) {
   e.preventDefault();

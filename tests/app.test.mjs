@@ -330,6 +330,34 @@ test("winners are saved on the contest when it ends", async () => {
 });
 
 // ----- Ads (simulated) and My Profile history -----
+test("sign-in code: right code signs in once; wrong codes lock it after 5 tries; one email's code can't sign in another", async () => {
+  // Right code signs in, and works only once (the emailed link is used up too).
+  let r = await call("/api/auth/request", { email: "coder@test.local" });
+  assert.match(r.data.devCode, /^\d{4}$/);
+  const ok = await call("/api/auth/code", { email: "coder@test.local", code: r.data.devCode });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal((await me(ok.cookie)).name, "coder");
+  assert.equal((await call("/api/auth/code", { email: "coder@test.local", code: r.data.devCode })).status, 400);
+  const token = new URL(r.data.devLink).searchParams.get("token");
+  assert.equal((await call("/api/auth/verify", { token })).status, 400);
+
+  // Someone else's code doesn't work for this email.
+  const a = await call("/api/auth/request", { email: "codea@test.local" });
+  const b = await call("/api/auth/request", { email: "codeb@test.local" });
+  if (a.data.devCode !== b.data.devCode) assert.equal((await call("/api/auth/code", { email: "codeb@test.local", code: a.data.devCode })).status, 400);
+
+  // 5 wrong tries and even the right code stops working.
+  r = await call("/api/auth/request", { email: "guess@test.local" });
+  const wrong = String((Number(r.data.devCode) + 1) % 10000).padStart(4, "0");
+  for (let i = 1; i <= 5; i++) {
+    const w = await call("/api/auth/code", { email: "guess@test.local", code: wrong });
+    assert.equal(w.status, 400);
+    assert.match(w.data.error, i < 5 ? new RegExp(`${5 - i} tr`) : /Too many wrong tries/);
+  }
+  assert.equal((await call("/api/auth/code", { email: "guess@test.local", code: r.data.devCode })).status, 400);
+  assert.equal((await call("/api/auth/code", { email: "guess@test.local", code: "12a4" })).status, 400);
+});
+
 test("ads: points only after watching to the end, tracked per campaign; admin-only launch with https links", async () => {
   const viewer = await player("viewer@test.local");
   const O = (await call("/api/admin/overview", null, admin)).data;

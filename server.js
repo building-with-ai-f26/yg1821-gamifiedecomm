@@ -200,6 +200,7 @@ function seed() {
     pools: {},
     users: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
+    loginCodes: {}, // email -> { hash: sha256(email:code), exp, tries } (one live code per email)
     sessions: {}, // sha256(session) -> { user, exp }
     events: [],
     aiUsage: [],
@@ -225,6 +226,7 @@ async function load() {
   for (const c of db.contests) if (!TOPICS[c.quiz.topic]) c.quiz.topic = DEFAULT_TOPIC;
   // v4: sign-in. Older name-only demo players stay on leaderboards but can't sign in.
   db.loginTokens ??= {};
+  db.loginCodes ??= {};
   db.sessions ??= {};
   db.pools ??= {}; // contestId -> ready-made quiz sets (see "Question pools")
   // v5 (Build 4): login streaks. Existing contests score the streak (5 = sheet values), except quiz-only contests.
@@ -585,7 +587,7 @@ const routes = {
     };
   },
 
-  // Step 1 of sign-in: email a one-time link. Same reply whether or not the email has an account.
+  // Step 1 of sign-in: email a 4-digit code plus a one-time link. Same reply whether or not the email has an account.
   "POST /api/auth/request": async (_, b, ctx) => {
     // Classmates on one Wi-Fi share a public IP, so real sign-ins get a generous per-connection allowance,
     // while invalid/junk requests (bots, scripts) get a strict one. Each email is limited separately too.
@@ -595,16 +597,47 @@ const routes = {
     limit(`login:email:${email}`, 3, 15 * 60_000);
     // Housekeeping: forget expired links and sessions.
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.exp < Date.now()) delete db.loginTokens[k];
+    for (const [k, v] of Object.entries(db.loginCodes)) if (v.exp < Date.now()) delete db.loginCodes[k];
     for (const [k, v] of Object.entries(db.sessions)) if (v.exp < Date.now()) delete db.sessions[k];
     const token = auth.newToken();
     db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS };
+    const code = auth.newCode(); // a new request replaces the email's old code (and its wrong-try count)
+    db.loginCodes[email] = { hash: auth.hashCode(email, code), exp: Date.now() + auth.LOGIN_CODE_TTL_MS, tries: 0 };
     save();
     const link = `${APP_URL}/auth/verify?token=${token}`;
     let sent;
-    try { ({ sent } = await auth.sendMagicLink({ to: email, link, brand: db.brand.name })); }
+    try { ({ sent } = await auth.sendMagicLink({ to: email, link, code, brand: db.brand.name })); }
     catch { fail(502, "We couldn't send the sign-in email right now. Please try again in a minute."); }
-    // Local development only: hand the link back so you can test without an email service.
-    return { ok: true, sent, ...(!sent && !IS_PROD ? { devLink: link } : {}) };
+    // Local development only: hand the code and link back so you can test without an email service.
+    return { ok: true, sent, ...(!sent && !IS_PROD ? { devLink: link, devCode: code } : {}) };
+  },
+
+  // Step 2 (code): the player types the 4-digit code from the email. 5 wrong tries and the code is void;
+  // with 3 code requests per email per 15 minutes, a guesser gets at most ~15 of 10,000 codes per 15 minutes.
+  "POST /api/auth/code": (_, b, ctx) => {
+    limit(`code:ip:${ctx.ip}`, 30, 15 * 60_000);
+    const email = auth.normalizeEmail(b.email);
+    const code = String(b.code ?? "").trim();
+    if (!email || !/^\d{4}$/.test(code)) fail(400, "Enter the 4-digit code from the email");
+    const entry = db.loginCodes[email];
+    if (!entry || entry.exp < Date.now()) { delete db.loginCodes[email]; save(); fail(400, "This code has expired. Request a new one."); }
+    if (!auth.sameHash(entry.hash, auth.hashCode(email, code))) {
+      entry.tries++;
+      const left = auth.CODE_TRIES - entry.tries;
+      if (left <= 0) delete db.loginCodes[email];
+      log("signin_code_wrong", {});
+      save();
+      fail(400, left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Too many wrong tries. Request a new code.");
+    }
+    delete db.loginCodes[email]; // one-time use
+    for (const [k, v] of Object.entries(db.loginTokens)) if (v.email === email) delete db.loginTokens[k]; // the emailed link is used up too
+    const u = Object.values(db.users).find((x) => x.email === email) || newUser(email);
+    const session = auth.newToken();
+    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS };
+    log("signed_in", { user: u.key, how: "code" });
+    save();
+    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
+    return { ok: true };
   },
 
   // Admin sign-in with email + password (Build 4), so a brand admin can launch contests without waiting for an email.
@@ -632,6 +665,7 @@ const routes = {
     const h = auth.hashToken(b.token);
     const t = db.loginTokens[h];
     delete db.loginTokens[h]; // one-time use
+    if (t) delete db.loginCodes[t.email]; // the emailed code is used up too
     if (!t || t.exp < Date.now()) { save(); fail(400, "This sign-in link has expired or was already used. Request a new one."); }
     const u = Object.values(db.users).find((x) => x.email === t.email) || newUser(t.email);
     // An admin's link opened from /admin signs in to the admin panel only (its own cookie), leaving any player account in this browser alone.

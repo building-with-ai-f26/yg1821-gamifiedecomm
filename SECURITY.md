@@ -5,7 +5,7 @@
 
 ## My kind of app
 
-**People sign in, and it saves data.** Shoppers sign in with an **email magic link** (no passwords). Each contest keeps a points leaderboard; coins pay out as prizes and are spent in the Rewards Shop. A brand admin panel (`/admin`) can launch contests and see player data. The app calls the Claude API to write quiz questions.
+**People sign in, and it saves data.** Shoppers sign in with a **4-digit code emailed to them** (the same email has a backup sign-in link; no passwords). Each contest keeps a points leaderboard; coins pay out as prizes and are spent in the Rewards Shop. A brand admin panel (`/admin`) can launch contests and see player data. The app calls the Claude API to write quiz questions.
 
 | Part | Where it runs | What it holds |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ The five checks from class, the two extra ones, and what fits this app:
 
 | # | Fix | Proof (test) |
 | --- | --- | --- |
-| 1 | **Email magic-link sign-in.** The server decides who you are from a random session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on the live site), never from the request body. Sign-in links work once, expire after 15 minutes, and need a tap on a confirmation page so email scanners can't use them up. Only SHA-256 hashes of link and session tokens are stored. | "B naming A in a request still only affects B" · "Sign-in link works only once" · "Signed-out session can't be reused" |
+| 1 | **Email magic-link sign-in.** The server decides who you are from a random session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on the live site), never from the request body. Sign-in links work once, expire after 15 minutes, and need a tap on a confirmation page so email scanners can't use them up. Only SHA-256 hashes of link and session tokens are stored. **4-digit codes (Build 5):** only 10,000 exist, so a code lasts 10 minutes, works once, is stored only as a hash tied to its email, and is void after 5 wrong tries; with 3 code emails per address per 15 minutes a guesser gets at most about 15 guesses (0.15%) per 15 minutes. Using the code also uses up the link, and the other way round. | `npm test` "sign-in code…" · "B naming A in a request still only affects B" · "Sign-in link works only once" · "Signed-out session can't be reused" |
 | 1 | **Admin lock.** `/api/admin/*` needs a signed-in email listed in `ADMIN_EMAILS`: 401 when signed out, 403 for other players. "Reset demo data" is disabled on the live site. | "Admin API refused without sign-in (401)" · "Non-admin player refused (403)" · screenshot `docs/img/security-admin-refused.jpg` |
 | 2 | **Quiz ownership check.** Only the player who started a quiz can answer or finish it; the answer key never reaches the browser. | "B can't answer A's quiz (403)" · "Quiz sent to browser without answer key" |
 | 3 | **Separate limits for junk and real sign-ins.** Invalid requests: 5 per 15 min per connection. Real sign-ins: 40 per 15 min per connection plus 3 per 15 min per email. Quizzes: 10 per 10 min per player, 100 per 10 min per connection, 300 AI generations per day in total. | "Rate limit refuses most of 30 rapid calls (429)": 5 allowed, 25 refused · "A real sign-in from the same connection still works after the junk burst" |

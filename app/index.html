@@ -280,26 +280,52 @@ setInterval(() => document.querySelectorAll(".cd").forEach((e) => { e.textConten
 function joinLabel(c) { return c.entry.type === "free" ? "Join free" : c.entry.type === "coins" ? `Enter for ${c.entry.fee} coins` : (D.me && D.me.hasVipPass ? "Enter with VIP pass" : "🔒 Needs VIP pass"); }
 
 // ---------- Actions ----------
-// ---------- Sign-in (email magic link) ----------
+// ---------- Sign-in (4-digit email code, with the emailed link as a backup) ----------
+const SI_INPUT = "width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#11132a;color:var(--txt);font:inherit";
 function signIn() {
-  quizModal(`<h2 style="margin-top:0">Sign in</h2><p class="mut">We'll email you a one-time sign-in link. No password needed.</p>
-   <form onsubmit="sendLink(event)"><input id="si-email" type="email" required maxlength="254" placeholder="you@example.com" autocomplete="email" style="width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#11132a;color:var(--txt);font:inherit">
-   <button class="btn" style="width:100%;margin-top:10px" id="si-btn">Email me a sign-in link</button></form>
+  quizModal(`<h2 style="margin-top:0">Sign in</h2><p class="mut">We'll email you a 4-digit code. No password needed.</p>
+   <form onsubmit="sendLink(event)"><input id="si-email" type="email" required maxlength="254" placeholder="you@example.com" autocomplete="email" style="${SI_INPUT}">
+   <button class="btn" style="width:100%;margin-top:10px" id="si-btn">Email me a code</button></form>
    <div id="si-msg" class="note" style="font-size:14px"></div>
    <button class="btn ghost sm" onclick="closeQuiz()">Close</button>`);
   setTimeout(() => $("si-email") && $("si-email").focus(), 50);
 }
+let siEmail = "";
 async function sendLink(ev) {
-  ev.preventDefault();
-  const email = $("si-email").value.trim();
-  $("si-btn").disabled = true;
+  ev && ev.preventDefault();
+  const email = siEmail = ($("si-email") ? $("si-email").value : siEmail).trim();
+  if ($("si-btn")) $("si-btn").disabled = true;
   try {
     const r = await api("/api/auth/request", { email });
-    track("signin_link_requested");
-    $("si-msg").innerHTML = r.devLink
-      ? `Local development (no email service): <a href="${esc(r.devLink)}" style="color:var(--gold)">open your sign-in link</a>`
-      : `✉️ Check <b>${esc(email)}</b> for your sign-in link. It works once and expires in 15 minutes.`;
-  } catch (e) { $("si-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; $("si-btn").disabled = false; }
+    track("signin_code_requested");
+    codeStep(email, r);
+  } catch (e) { $("si-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; if ($("si-btn")) $("si-btn").disabled = false; }
+}
+function codeStep(email, r) {
+  quizModal(`<h2 style="margin-top:0">Enter your code</h2>
+   <p class="mut">We sent a 4-digit code to <b>${esc(email)}</b>. It expires in 10 minutes.</p>
+   <form onsubmit="checkCode(event)"><input id="si-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4}" maxlength="4" required placeholder="••••"
+     oninput="this.value=this.value.replace(/\\D/g,'').slice(0,4); if(this.value.length===4) checkCode()"
+     style="${SI_INPUT};font-size:30px;letter-spacing:14px;text-align:center;font-weight:700">
+   <button class="btn" style="width:100%;margin-top:10px" id="si-cbtn">Sign in</button></form>
+   <div id="si-msg" class="note" style="font-size:14px">${r.devCode ? `Local development (no email service): your code is <b style="color:var(--gold)">${esc(r.devCode)}</b>` : "You can also tap the link in the same email."}</div>
+   <button class="btn ghost sm" onclick="sendLink()">Send a new code</button> <button class="btn ghost sm" onclick="signIn()">Change email</button> <button class="btn ghost sm" onclick="closeQuiz()">Close</button>`);
+  setTimeout(() => $("si-code") && $("si-code").focus(), 50);
+}
+let codeBusy = false;
+async function checkCode(ev) {
+  ev && ev.preventDefault();
+  const code = $("si-code").value.trim();
+  if (codeBusy || !/^\d{4}$/.test(code)) return;
+  codeBusy = true; $("si-cbtn").disabled = true;
+  try {
+    await api("/api/auth/code", { email: siEmail, code });
+    track("signed_in_with_code");
+    closeQuiz(); toast("Signed in"); await refresh();
+  } catch (e) {
+    $("si-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`;
+    $("si-code").value = ""; $("si-code").focus(); $("si-cbtn").disabled = false;
+  } finally { codeBusy = false; }
 }
 async function signOut() {
   await act(async () => { await api("/api/auth/logout", {}); try { posthog.reset(); } catch (e) {} identified = null; toast("Signed out"); await refresh(); });
@@ -648,8 +674,8 @@ function renderHelp() {
   $("howtobody").innerHTML = `
   <div class="card"><h2 style="margin-top:0">See it in 6 screens</h2><p class="mut" style="margin-top:0">Simple drawings of the real screens. The purple outline is what you tap.</p><div class="wfs">
     <figure><div class="phone"><div class="bar"><b>${brand} League</b><span>Sign in</span></div>
-      <div class="wb">Your email<br><b>you@example.com</b></div><span class="wbtn hi">Send me a sign-in link</span>
-      <div class="wb">📧 Open the email, tap <b>Sign me in</b>. No password.</div>
+      <div class="wb">Your email<br><b>you@example.com</b></div><span class="wbtn">Email me a code</span>
+      <div class="wb hi">Code from the email<br><b style="letter-spacing:6px">4 8 2 1</b></div><div class="wb">No password, no switching tabs.</div>
       <div class="wtoast">🪙 +500 welcome coins</div></div>
       <figcaption><span class="n">1</span><b>Sign in with your email</b>New players start with 500 coins.</figcaption></figure>
 

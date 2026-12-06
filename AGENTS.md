@@ -5,17 +5,17 @@
 ## 1. Project Overview
 - **What this repo builds:** Credexon League, where brands run points contests for their shoppers. Players join up to 5 contests, earn **points** through product actions (reviews, ratings, referrals, purchases) and an **AI-generated quiz**, climb each contest's leaderboard, and win **coins** they spend in the Rewards Shop.
 - **Primary user & core workflow:** a shopper joins a contest, plays the quiz (5 AI questions, up to 5 plays), and climbs the leaderboard. See the living PRD in `docs/index.html`.
-- **Tech stack:** Node.js 22+ (no framework) · plain HTML/CSS/JS front end · Anthropic SDK (`@anthropic-ai/sdk`) with Claude Haiku 5.5 and structured outputs via `zod` · Neon Postgres via `pg` (local JSON file when `DATABASE_URL` is empty) · email magic-link sign-in via Brevo · hosted on Render · PostHog analytics · GitHub Pages for the public Product Page.
+- **Tech stack:** Node.js 22+ (no framework) · plain HTML/CSS/JS front end · Anthropic SDK (`@anthropic-ai/sdk`) with Claude Haiku 5.5 and structured outputs via `zod` · Neon Postgres via `pg` (local JSON file when `DATABASE_URL` is empty) · email sign-in (4-digit code + backup link) via Brevo · hosted on Render · PostHog analytics · GitHub Pages for the public Product Page.
 - **Live app:** https://credexon-league.onrender.com · Security audit: [`SECURITY.md`](SECURITY.md) · Technical docs, third-party services and where every credential lives: [`TECHNICAL.md`](TECHNICAL.md)
 
 ## 2. Commands
 - **Install dependencies:** `npm install`
-- **Set up secrets:** `cp .env.example .env`, then fill it in (never commit `.env`). Locally, leave `BREVO_API_KEY` empty and sign-in links appear on screen; leave `DATABASE_URL` empty so the app uses `data/db.json`. Never put the production connection string on this laptop (it lives only in Render).
+- **Set up secrets:** `cp .env.example .env`, then fill it in (never commit `.env`). Locally, leave `BREVO_API_KEY` empty and sign-in codes and links appear on screen; leave `DATABASE_URL` empty so the app uses `data/db.json`. Never put the production connection string on this laptop (it lives only in Render).
 - **Run locally:** `npm start` (or `npm run dev` to auto-restart on changes) → player app http://localhost:3000, brand admin http://localhost:3000/admin
 - **AI cost and token report:** `npm run usage`
 - **Reset demo data (local only):** stop the server and delete `data/db.json`, or use "Reset demo data" in the admin panel (disabled on the live site)
 - **Run security tests:** start a local copy with `BREVO_API_KEY=` (so no real emails go out), then `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<an ADMIN_EMAILS address> node tests/security-test.mjs` (add `--with-ai` for the quiz-ownership check; one AI call). Live site, safe checks only: `BASE_URL=https://credexon-league.onrender.com node tests/security-test.mjs --live`
-- **Run game-rule tests:** `npm test` (24 tests on a throwaway database; no AI calls, no emails)
+- **Run game-rule tests:** `npm test` (25 tests on a throwaway database; no AI calls, no emails)
 - **Run the speed test:** `npm run speed -- --players 5000` (throwaway database filled with fake players; prints save size, page-load and Earn-action times). Run it before and after changes to storage, leaderboards or `/api/state`
 - **Run the quiz eval:** `npm run eval -- --prompt v2` (or `v1` for the Build 3 prompt); about $0.13 a run. Rubric and results: `evals/README.md`
 - **Make the admin password hash:** `node scripts/hash-password.js`, then put `ADMIN_PASSWORD_HASH=…` in `.env` and in Render (never the password itself)
@@ -65,7 +65,7 @@
 - Model is set by `ANTHROPIC_MODEL` in `.env` (default `claude-haiku-5-5`); never hardcode keys.
 - **Identity comes only from the session cookie** (`ctx.user`). Never read who the player is from the request body or query string.
 - Every `/api/admin/*` route is guarded in the HTTP handler (signed in + email in `ADMIN_EMAILS`); new admin routes must keep the `/api/admin/` prefix.
-- Never send emails, sign-in links or session tokens to the browser, PostHog or logs (except the local-dev sign-in link when `BREVO_API_KEY` is empty).
+- Never send emails, sign-in links or session tokens to the browser, PostHog or logs (except the local-dev sign-in code and link when `BREVO_API_KEY` is empty).
 
 ## Shipping
 The live app is on Render, deployed from the public GitHub repo URL (no auto-deploy).
