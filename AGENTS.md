@@ -15,7 +15,7 @@
 - **AI cost and token report:** `npm run usage`
 - **Reset demo data (local only):** stop the server and delete `data/db.json`, or use "Reset demo data" in the admin panel (disabled on the live site)
 - **Run security tests:** start a local copy with `BREVO_API_KEY=` (so no real emails go out), then `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<an ADMIN_EMAILS address> node tests/security-test.mjs` (add `--with-ai` for the quiz-ownership check; one AI call). Live site, safe checks only: `BASE_URL=https://credexon-league.onrender.com node tests/security-test.mjs --live`
-- **Run game-rule tests:** `npm test` (20 tests on a throwaway database; no AI calls, no emails)
+- **Run game-rule tests:** `npm test` (23 tests on a throwaway database; no AI calls, no emails)
 - **Run the speed test:** `npm run speed -- --players 5000` (throwaway database filled with fake players; prints save size, page-load and Earn-action times). Run it before and after changes to storage, leaderboards or `/api/state`
 - **Run the quiz eval:** `npm run eval -- --prompt v2` (or `v1` for the Build 3 prompt); about $0.13 a run. Rubric and results: `evals/README.md`
 - **Make the admin password hash:** `node scripts/hash-password.js`, then put `ADMIN_PASSWORD_HASH=…` in `.env` and in Render (never the password itself)
@@ -38,7 +38,7 @@
 | `tests/security-test.mjs` | Security test suite (second account, admin lock, CSRF, headers, rate limit) |
 | `SECURITY.md` | Security audit: what was checked, found, fixed and left |
 | `app/index.html` | Player app: contests, contest tabs, quiz player, Rewards Shop (Earn/Redeem), leaderboards, wallet |
-| `app/admin.html` | Brand admin panel (sign-in + `ADMIN_EMAILS` required): analytics, launch/edit/end contests, quiz settings and question pools, brand facts and product catalog editors, shop items, player list, AI cost |
+| `app/admin.html` | Brand admin panel (sign-in + `ADMIN_EMAILS` required): analytics, Reports (coins, coupons, earn actions, winners), launch/edit/end contests, quiz settings and question pools, brand facts and product catalog editors, shop items, player list, AI cost |
 | `data/db.json` | Local demo database, created on first run (git-ignored) |
 | `scripts/usage-report.js` | Prints AI calls, tokens, cost per quiz and latency from the local log |
 | `docs/` | Public Product Page (`index.html`) and the Build 1 static prototype (`prototype.html`) on GitHub Pages |
@@ -56,10 +56,10 @@
 - The quiz answer key stays on the server; never send `correct` indexes to the browser before the player answers.
 - **Quiz mix:** the default topic `mix` gives 3 brand + 1 industry + 1 general-knowledge question per 5 (`quotaFor()` in `lib/quiz.js`); admins can pick brand-only, industry-only or general-only. **Brand** questions may only use facts in `db.brand.facts` and the catalog (`brandBrief()`); industry and general questions must be well-established facts. Each question carries a `category` shown to the player.
 - **Question pools:** each contest keeps up to `POOL_TARGET` (6) ready-made quiz sets in `db.pools`, served to players who haven't seen any of their questions and refilled in the background. Changing a contest's quiz settings, brand facts or catalog clears the pool; keep it that way so no quiz uses outdated facts.
-- **Contest end:** live contests end and pay prizes automatically when `endsAt` passes (`autoEndContests()`); manual "End & pay" uses the same `endContest()`.
+- **Contest end:** live contests end and pay prizes automatically when `endsAt` passes (`autoEndContests()`); manual "End & pay" uses the same `endContest()`, which saves the paid winners on the contest. While a contest is live its board says "Current standings"; prizes are paid only at the end.
 - **Login streak:** `POST /api/checkin` once per day (India time); Day 1 = contest's `scoring.streak`, Day 3 ×2, Day 5 ×3, Day 7 ×5; credited like Earn actions to every joined live contest that scores it. A contest joined later the same day also gets that day's bonus (check-in runs at sign-in, often before a new player has joined anything).
 - **Quiz prompt changes go through the eval:** change `lib/quiz.js`, run `npm run eval` before and after, and record the scores in `evals/README.md`. Keep `v1` so the old prompt can be re-run.
-- **Admin sign-in:** magic link or email + password (`/api/auth/admin-login`, only `ADMIN_EMAILS`, scrypt hash in `ADMIN_PASSWORD_HASH`, 5 tries per 15 min). Never store or log the password.
+- **Admin sign-in:** magic link or email + password (`/api/auth/admin-login`, only `ADMIN_EMAILS`, scrypt hash in `ADMIN_PASSWORD_HASH`, 5 tries per 15 min). Admin sessions use their own cookie (`crx_admin`), so signing in to /admin never replaces the player account in the same browser. Never store or log the password.
 - Every AI call is logged in `db.aiUsage` with tokens, cost and time; keep that when changing the AI code.
 - Model is set by `ANTHROPIC_MODEL` in `.env` (default `claude-haiku-5-5`); never hardcode keys.
 - **Identity comes only from the session cookie** (`ctx.user`). Never read who the player is from the request body or query string.

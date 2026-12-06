@@ -47,16 +47,17 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 <aside>
  <div class="logo"><span>CX</span>Brand Admin</div>
  <div class="sub" id="brandsub">GlowCart</div>
- <div class="pill" style="margin-bottom:12px">Build 4 · admin sign-in required</div>
+ <div class="pill" style="margin-bottom:12px">Build 5 · admin sign-in required</div>
  <div class="nav">
   <button data-s="overview" class="on" onclick="go('overview')">📊 Overview</button>
   <button data-s="contests" onclick="go('contests')">🏅 Contests</button>
   <button data-s="shop" onclick="go('shop')">🎁 Rewards Shop</button>
+  <button data-s="reports" onclick="go('reports')">📈 Reports</button>
   <button data-s="players" onclick="go('players')">👥 Players</button>
   <button data-s="products" onclick="go('products')">🛍️ Brand & products</button>
   <button data-s="ai" onclick="go('ai')">🧠 AI quiz & cost</button>
  </div>
- <div class="side-foot"><a href="/">← Player app</a><br><br>Signed-in brand admins only.<br><br><button class="btn danger" onclick="resetDemo()" title="Works locally only; disabled on the live site">Reset demo data</button></div>
+ <div class="side-foot"><a href="/">← Player app</a> · <a href="#" onclick="adminSignOut(event)">Sign out</a><br><br>Signed-in brand admins only.<br><br><button class="btn danger" onclick="resetDemo()" title="Works locally only; disabled on the live site">Reset demo data</button></div>
 </aside>
 <main>
 
@@ -77,6 +78,17 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div class="row"><div><h1>🎁 Rewards Shop</h1><p class="mut">Products and perks shoppers can redeem with coins.</p></div><button class="btn" onclick="editItem()">+ Add item</button></div>
  <div id="itemform"></div>
  <div class="card" id="shoptable"></div>
+</section>
+
+<section class="screen" id="s-reports">
+ <h1>📈 Reports</h1><p class="mut">Coins in and out, every Rewards Shop coupon, and which actions earned points in each contest.</p>
+ <h2>Coins economy</h2><div class="kpis" id="rp-coins"></div>
+ <div class="card" id="rp-days"></div>
+ <h2>Earn actions</h2><div class="kpis" id="rp-actions"></div>
+ <div class="card" id="rp-earn"></div>
+ <h2>Winners</h2><div class="card" id="rp-winners"></div>
+ <div class="row"><h2>Coupons</h2><span class="mut" id="rp-coupon-totals"></span></div>
+ <div class="card" id="rp-coupons"></div>
 </section>
 
 <section class="screen" id="s-players">
@@ -120,8 +132,14 @@ async function api(path, body) {
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
 }
+async function adminSignOut(e) { e.preventDefault(); await api("/api/auth/logout", { admin: true }).catch(() => {}); location.reload(); }
+let R = null; // Reports data, loaded only when the Reports screen is open
 async function refresh() {
-  try { O = await api("/api/admin/overview"); render(); }
+  try {
+    O = await api("/api/admin/overview");
+    if ($("s-reports").classList.contains("on")) R = await api("/api/admin/reports");
+    render();
+  }
   catch (e) { showGate(e.message); }
 }
 // Shown when the visitor isn't signed in, or is signed in without admin rights (the API answers 401/403).
@@ -158,14 +176,40 @@ const EVENT_TEXT = {
 };
 const cname = (id) => (O.contests.find((c) => c.id === id) || {}).name || id;
 
+const KIND_LABEL = { quiz: "🧠 Quiz", streak: "🔥 Login streak", review: "✍️ Text review", photo: "📷 Photo review", rating: "⭐ Star rating", referral: "👥 Referral", purchase: "🛒 Coupon purchase", other: "Other" };
+function renderReports() {
+  if (!R) { $("rp-coins").innerHTML = '<p class="mut">Loading…</p>'; return; }
+  const C = R.coins, k = (l, v, sub) => `<div class="kpi"><small>${l}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  $("rp-coins").innerHTML = k("Coins given", fmt(C.given), `welcome ${fmt(C.welcome)} · prizes ${fmt(C.prizes)}`)
+    + k("Coins spent", fmt(C.spent), `shop ${fmt(C.shop)} · entry fees ${fmt(C.entryFees)}`)
+    + k("Coins in wallets", fmt(C.inWallets), "not yet spent") + k("Coupons issued", fmt(R.couponTotals.issued)) + k("Coupons used", fmt(R.couponTotals.used));
+  $("rp-days").innerHTML = R.days.length ? `<table><tr><th>Day (India time)</th><th>Coins given</th><th>Coins spent</th></tr>${R.days.map((d) => `<tr><td>${esc(d.day)}</td><td>${fmt(d.given)}</td><td>${fmt(d.spent)}</td></tr>`).join("")}</table><small class="mut">Last 14 days with activity.</small>` : '<p class="mut">No coin activity yet.</p>';
+  const A = R.actions;
+  $("rp-actions").innerHTML = k("Text reviews", fmt(A.reviews)) + k("Star ratings", fmt(A.ratings)) + k("Photo reviews", fmt(A.photos)) + k("Referrals", fmt(A.referrals))
+    + k("Coupon purchases", fmt(A.purchases)) + k("Quiz plays", fmt(A.quizPlays)) + k("Players with a streak", fmt(A.playersWithStreak));
+  const kinds = R.kinds.filter((x) => R.earn.some((c) => c.tally[x]));
+  if (R.earn.some((c) => c.tally.other)) kinds.push("other");
+  $("rp-earn").innerHTML = kinds.length ? `<table><tr><th>Contest</th>${kinds.map((x) => `<th>${KIND_LABEL[x] || esc(x)}</th>`).join("")}<th>Total points</th></tr>${R.earn.map((c) => {
+    const total = Object.values(c.tally).reduce((s, t) => s + t.points, 0);
+    return `<tr><td><b>${esc(c.name)}</b> <span class="pill ${c.status}">${c.status}</span></td>${kinds.map((x) => { const t = c.tally[x]; return `<td>${t ? `${fmt(t.points)} pts<br><small class="mut">${fmt(t.count)}×</small>` : '<span class="mut">—</span>'}</td>`; }).join("")}<td><b>${fmt(total)}</b></td></tr>`; }).join("")}</table><small class="mut">Points given in each contest by action (count = times credited). One review in 3 joined contests counts once in each.</small>` : '<p class="mut">No points earned yet.</p>';
+  $("rp-winners").innerHTML = R.winners.length ? `<table><tr><th>Contest</th><th>Ended</th><th>Winners paid</th></tr>${R.winners.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td>${c.endedAt ? when(c.endedAt) : "—"}</td><td>${c.winners.length ? c.winners.map((w) => `#${w.rank} ${esc(w.name)}: ${fmt(w.coins)} coins ${esc(w.note || "")}`).join("<br>") : '<span class="mut">No real players won</span>'}</td></tr>`).join("")}</table>` : '<p class="mut">No contest has ended yet.</p>';
+  $("rp-coupon-totals").textContent = `${R.couponTotals.issued} issued · ${R.couponTotals.used} used`;
+  $("rp-coupons").innerHTML = R.coupons.length ? `<table><tr><th>Code</th><th>Item</th><th>Coins</th><th>Player</th><th>Issued</th><th>Status</th><th></th></tr>${R.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${esc(c.item)}</td><td>${c.cost == null ? "—" : fmt(c.cost)}</td><td>${esc(c.player)}<br><small class="mut">${esc(c.email)}</small></td><td>${when(c.t)}</td><td>${c.status === "used" ? `<span class="pill live">used</span><br><small class="mut">${c.usedAt ? when(c.usedAt) : ""}</small>` : '<span class="pill">issued</span>'}</td><td><button class="btn ghost" style="padding:5px 9px" onclick="setCoupon('${esc(c.code)}','${c.status === "used" ? "issued" : "used"}')">${c.status === "used" ? "Undo" : "Mark used"}</button></td></tr>`).join("")}</table>` : '<p class="mut">No coupons yet. Players get one when they redeem coins in the Rewards Shop.</p>';
+}
+async function setCoupon(code, status) {
+  try { await api("/api/admin/coupon", { code, status }); toast(status === "used" ? "Coupon marked used" : "Coupon set back to issued"); await refresh(); }
+  catch (e) { toast(e.message, true); }
+}
+
 function render() {
+  renderReports();
   const T = O.totals;
   const kpi = (l, v) => `<div class="kpi"><small>${l}</small><b>${v}</b></div>`;
   $("kpis").innerHTML = kpi("Registered players", fmt(T.users)) + kpi("Live contests", fmt(T.liveContests)) + kpi("Contest joins", fmt(T.joins)) + kpi("Quiz plays", fmt(T.quizPlays))
     + kpi("Avg quiz score", T.avgQuizScore == null ? "—" : T.avgQuizScore + "%") + kpi("Points awarded", fmt(T.pointsAwarded)) + kpi("Coins paid out", fmt(T.coinsPaidOut))
     + kpi("Coins redeemed", fmt(T.coinsRedeemed)) + kpi("Reviews written", fmt(T.reviews)) + kpi("AI cost so far", usd(O.ai.totalCostUSD));
 
-  $("ov-contests").innerHTML = `<table><tr><th>Contest</th><th>Status</th><th>Real players</th><th>Quiz plays</th><th>Points awarded</th><th>Coins paid</th><th>Top real player</th></tr>${O.contests.map((c) => `<tr><td><b>${esc(c.name)}</b><br><small class="mut">${esc(c.tag)}</small></td><td><span class="pill ${c.status}">${c.status}</span></td><td>${c.realPlayers}</td><td>${c.quizPlays}</td><td>${fmt(c.pointsAwarded)}</td><td>${fmt(c.coinsPaid)}</td><td>${c.bestRealPlayer ? `${esc(c.bestRealPlayer.name)} · #${c.bestRealPlayer.rank} · ${fmt(c.bestRealPlayer.points)} pts` : "—"}</td></tr>`).join("")}</table>`;
+  $("ov-contests").innerHTML = `<table><tr><th>Contest</th><th>Status</th><th>Real players</th><th>Quiz plays</th><th>Points awarded</th><th>Coins paid</th><th>Leader / winners</th></tr>${O.contests.map((c) => `<tr><td><b>${esc(c.name)}</b><br><small class="mut">${esc(c.tag)}</small></td><td><span class="pill ${c.status}">${c.status}</span></td><td>${c.realPlayers}</td><td>${c.quizPlays}</td><td>${fmt(c.pointsAwarded)}</td><td>${fmt(c.coinsPaid)}</td><td>${c.status === "ended" ? (c.winners?.length ? c.winners.map((w) => `🏆 #${w.rank} ${esc(w.name)} · ${fmt(w.coins)} coins`).join("<br>") : '<span class="mut">No real players won</span>') : c.bestRealPlayer ? `${esc(c.bestRealPlayer.name)} · #${c.bestRealPlayer.rank} · ${fmt(c.bestRealPlayer.points)} pts <small class="mut">(leading now)</small>` : "—"}</td></tr>`).join("")}</table>`;
   $("ov-events").innerHTML = O.recentEvents.length ? `<table>${O.recentEvents.map((e) => `<tr><td class="mut" style="white-space:nowrap">${ago(e.t)}</td><td>${esc((EVENT_TEXT[e.type] || ((x) => x.type))(e))}</td></tr>`).join("")}</table>` : '<p class="mut">No activity yet. Open the player app and register to see events here.</p>';
 
   // Contests

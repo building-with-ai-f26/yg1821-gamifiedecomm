@@ -157,7 +157,7 @@ test("quiz points go only to the contest the quiz was played in", async () => {
 // ----- Prize payout -----
 test("ending a contest pays coin prizes by rank and only once", async () => {
   const id = await launch(admin, "Payout Test", { scoring: { rating: 3 } });
-  const dave = await player("dave@test.local"), erin = await player("erin@test.local");
+  const dave = await player("winner@test.local"), erin = await player("erin@test.local");
   for (const c of [dave, erin]) await call("/api/join", { contestId: id }, c);
   const product = (await call("/api/state")).data.products[2].id;
   await call("/api/action", { type: "rating", productId: product, stars: 5 }, dave); // dave 3 pts, erin 0
@@ -281,4 +281,50 @@ test("quiz checks drop questions that mention the brief, repeat, or have duplica
   const q = (question, extra = {}) => ({ question, options: ["a", "b", "c", "d"], correct_index: 0, explanation: "x", difficulty: "easy", category: "general", ...extra });
   const out = pickQuestions({ questions: [q("According to the brief, what?"), q("Same?"), q("same?"), q("Dupes?", { options: ["a", "a", "b", "c"] }), q("Fine one?"), q("Another?")] }, { quota: { brand: 0, industry: 0, general: 3 }, count: 3 });
   assert.deepEqual(out.map((x) => x.question).sort(), ["Another?", "Fine one?", "Same?"]);
+});
+
+// ----- Build 5 follow-ups (bug sheet): separate admin sign-in, saved winners, admin Reports -----
+test("admin sign-in doesn't replace the player account open in the same browser", async () => {
+  const both = `${alice}; ${admin}`;
+  assert.equal((await me(both)).email, "alice@test.local");
+  assert.equal((await call("/api/admin/overview", null, both)).status, 200);
+  assert.equal((await call("/api/admin/overview", null, alice)).status, 403);
+});
+
+test("Reports: points per action per contest, coins spent, and coupons marked used", async () => {
+  const carol = await player("reports@test.local");
+  const id = await launch(admin, "Report Test", { scoring: { review: 10, rating: 3, streak: 5 } });
+  const j = await call("/api/join", { contestId: id }, carol);
+  assert.equal(j.status, 200, JSON.stringify(j.data));
+  const { products, shop } = (await call("/api/state", null, carol)).data;
+  assert.equal((await call("/api/action", { type: "rating", productId: products.at(-1).id, stars: 5 }, carol)).status, 200);
+  const item = shop.filter((x) => x.stock > 0).sort((a, b) => a.cost - b.cost)[0];
+  const red = await call("/api/redeem", { itemId: item.id }, carol);
+  assert.equal(red.status, 200, JSON.stringify(red.data));
+
+  let R = (await call("/api/admin/reports", null, admin)).data;
+  assert.deepEqual(R.earn.find((c) => c.id === id).tally.rating, { count: 1, points: 3 });
+  assert.ok(R.coins.shop >= item.cost && R.coins.welcome >= 500);
+  const k = R.coupons.find((c) => c.code === red.data.code);
+  assert.equal(k.status, "issued");
+  assert.equal(k.cost, item.cost);
+  assert.equal((await call("/api/admin/reports", null, carol)).status, 403); // players can't read reports
+  assert.equal((await call("/api/admin/coupon", { code: red.data.code, status: "used" }, admin)).status, 200);
+  R = (await call("/api/admin/reports", null, admin)).data;
+  assert.equal(R.coupons.find((c) => c.code === red.data.code).status, "used");
+  assert.equal((await me(carol)).coupons.find((c) => c.code === red.data.code).status, "used");
+  // The tally is admin-only: players' contest data doesn't carry it.
+  assert.equal((await call("/api/state", null, carol)).data.contests.find((c) => c.id === id).tally, undefined);
+});
+
+test("winners are saved on the contest when it ends", async () => {
+  const dave = await player("winner@test.local");
+  const id = await launch(admin, "Winners Test");
+  await call("/api/join", { contestId: id }, dave);
+  const { products } = (await call("/api/state", null, dave)).data;
+  await call("/api/action", { type: "rating", productId: products[0].id, stars: 4 }, dave);
+  assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
+  const R = (await call("/api/admin/reports", null, admin)).data;
+  const w = R.winners.find((c) => c.name === "Winners Test").winners;
+  assert.deepEqual(w.map(({ name, rank, coins }) => ({ name, rank, coins })), [{ name: "winner", rank: 1, coins: 300 }]);
 });

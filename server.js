@@ -215,6 +215,24 @@ async function load() {
   }
   db.version = Math.max(db.version || 0, 5);
   await loadLogs();
+  // v7 (Build 5): per-contest tallies of points by kind, and winners saved on ended contests (admin Reports).
+  // Older contests are filled in once from the activity log the server still holds.
+  if (db.version < 7) {
+    const kindOf = (reason = "") => reason.startsWith("Login streak") ? "streak" : reason.startsWith("Quiz") ? "quiz"
+      : Object.keys(ACTIONS).find((k) => reason.startsWith(ACTIONS[k] + ":")) || "other";
+    for (const c of db.contests) {
+      if (!c.tally) {
+        c.tally = {};
+        for (const e of db.events) if (e.type === "points" && e.contestId === c.id) {
+          const t = (c.tally[kindOf(e.reason)] ??= { count: 0, points: 0 });
+          t.count++; t.points += e.points;
+        }
+      }
+      if (c.status === "ended" && !c.winners) c.winners = db.events.filter((e) => e.type === "prize_paid" && e.contestId === c.id)
+        .map((e) => ({ name: db.users[e.user]?.name || "Player", rank: e.rank, coins: e.coins, note: "" }));
+    }
+    db.version = 7;
+  }
   save();
 }
 // v6 (Build 5): the activity and AI-call logs live outside the state record (see lib/store.js).
@@ -339,8 +357,12 @@ function prizeFor(c, rank) {
   const p = c.prizes.find((x) => rank <= x.upTo);
   return p ? { coins: p.coins, note: p.note || "" } : null;
 }
-function credit(u, c, points, reason) {
+// kind: the Earn action type (review, rating, purchase, …), "quiz" or "streak"; counted per contest for admin Reports.
+function credit(u, c, points, reason, kind) {
   u.joined[c.id].points += points;
+  c.tally ??= {};
+  const t = (c.tally[kind] ??= { count: 0, points: 0 });
+  t.count++; t.points += points;
   u.joined[c.id].lastScoredAt = Date.now(); // tie-break: on equal points, who got there first ranks higher
   u.stats.pointsEarned += points;
   log("points", { user: u.key, contestId: c.id, points, reason });
@@ -494,8 +516,9 @@ function endContest(c, how = "manual") {
     u.coins += p.prize.coins; u.stats.coinsEarned += p.prize.coins;
     u.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${p.prize.note ? " " + p.prize.note : ""}`, coins: p.prize.coins });
     log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins: p.prize.coins });
-    paid.push({ name: u.name, rank: p.rank, coins: p.prize.coins });
+    paid.push({ name: u.name, rank: p.rank, coins: p.prize.coins, note: p.prize.note || "" });
   }
+  c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
   c.status = "ended";
   c.endedAt = Date.now();
   delete db.pools[c.id];
@@ -523,7 +546,7 @@ const routes = {
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
       contests: db.contests.map((c) => ({
-        ...c, seedPlayers: undefined, players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
+        ...c, seedPlayers: undefined, tally: undefined, players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: db.products.map((p) => {
         const s = db.productStats[p.id];
@@ -572,7 +595,7 @@ const routes = {
     db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ADMIN_SESSION_TTL_MS };
     log("signed_in", { user: u.key, how: "password" });
     save();
-    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ADMIN_SESSION_TTL_MS }));
+    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ADMIN_SESSION_TTL_MS, name: auth.ADMIN_COOKIE }));
     return { ok: true };
   },
 
@@ -584,17 +607,22 @@ const routes = {
     delete db.loginTokens[h]; // one-time use
     if (!t || t.exp < Date.now()) { save(); fail(400, "This sign-in link has expired or was already used. Request a new one."); }
     const u = Object.values(db.users).find((x) => x.email === t.email) || newUser(t.email);
+    // An admin's link opened from /admin signs in to the admin panel only (its own cookie), leaving any player account in this browser alone.
+    const toAdmin = isAdmin(u) && b.next === "/admin";
+    const ttl = toAdmin ? ADMIN_SESSION_TTL_MS : auth.SESSION_TTL_MS;
     const session = auth.newToken();
-    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS };
-    log("signed_in", { user: u.key });
+    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ttl };
+    log("signed_in", { user: u.key, ...(toAdmin ? { how: "admin link" } : {}) });
     save();
-    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
-    return { ok: true, next: isAdmin(u) && b.next === "/admin" ? "/admin" : "/" };
+    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ttl, name: toAdmin ? auth.ADMIN_COOKIE : auth.SESSION_COOKIE }));
+    return { ok: true, next: toAdmin ? "/admin" : "/" };
   },
 
+  // { admin: true } signs out of the admin panel only; otherwise out of the player app only.
   "POST /api/auth/logout": (_, b, ctx) => {
-    if (ctx.sessionHash) { delete db.sessions[ctx.sessionHash]; save(); }
-    ctx.setCookie(auth.sessionCookie("", { secure: IS_PROD, maxAgeMs: 0 }));
+    const hash = b.admin ? ctx.admin.sessionHash : ctx.sessionHash;
+    if (hash) { delete db.sessions[hash]; save(); }
+    ctx.setCookie(auth.sessionCookie("", { secure: IS_PROD, maxAgeMs: 0, name: b.admin ? auth.ADMIN_COOKIE : auth.SESSION_COOKIE }));
     return { ok: true };
   },
 
@@ -630,7 +658,7 @@ const routes = {
     const mult = u.streak?.last === dayIST() ? STREAK_MULTIPLIER[u.streak.day] || 0 : 0;
     if (mult && (c.scoring.streak || 0) > 0) {
       streakBonus = c.scoring.streak * mult;
-      credit(u, c, streakBonus, `Login streak: day ${u.streak.day}`);
+      credit(u, c, streakBonus, `Login streak: day ${u.streak.day}`, "streak");
     }
     log("joined", { user: u.key, contestId: c.id, fee: c.entry.type === "coins" ? c.entry.fee : 0, streakBonus });
     save();
@@ -664,7 +692,7 @@ const routes = {
     for (const id of activeJoins(u)) {
       const c = contestById(id);
       const pts = c.scoring[type] || 0;
-      if (pts > 0) { credit(u, c, pts, `${ACTIONS[type]}: ${p.name}`); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
+      if (pts > 0) { credit(u, c, pts, `${ACTIONS[type]}: ${p.name}`, type); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
     log("action", { user: u.key, action: type, productId: p.id, credited: credited.length });
     save();
@@ -726,7 +754,7 @@ const routes = {
     const total = qz.questions.length;
     const perfect = correct === total;
     const points = correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0);
-    if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`);
+    if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`, "quiz");
     u.stats.quizCorrect += correct;
     j.bestQuiz = Math.max(j.bestQuiz ?? 0, correct);
     log("quiz_completed", { user: u.key, contestId: c.id, correct, total, points });
@@ -750,7 +778,7 @@ const routes = {
     if (mult) for (const id of activeJoins(u)) {
       const c = contestById(id);
       const pts = (c.scoring.streak || 0) * mult;
-      if (pts > 0) { credit(u, c, pts, `Login streak: day ${u.streak.day}`); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
+      if (pts > 0) { credit(u, c, pts, `Login streak: day ${u.streak.day}`, "streak"); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
     log("checkin", { user: u.key, day: u.streak.day, credited: credited.length });
     save();
@@ -764,7 +792,7 @@ const routes = {
     if (u.coins < item.cost) fail(400, `Need ${item.cost - u.coins} more coins`);
     u.coins -= item.cost; u.stats.coinsSpent += item.cost; item.stock--;
     const code = "CRX-" + crypto.randomBytes(3).toString("hex").toUpperCase();
-    u.coupons.unshift({ code, name: item.name, t: Date.now() });
+    u.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued" });
     if (item.grantsPass) u.hasVipPass = true;
     u.history.unshift({ t: Date.now(), what: `Redeemed: ${item.name}`, coins: -item.cost });
     log("redeemed", { user: u.key, itemId: item.id, coins: item.cost });
@@ -971,6 +999,66 @@ Object.assign(routes, {
     return { ok: true };
   },
 
+  // Mark a Rewards Shop coupon as used at the store's checkout (or back to issued if marked by mistake).
+  "POST /api/admin/coupon": (_, b) => {
+    const code = String(b.code || "");
+    const status = b.status === "issued" ? "issued" : "used";
+    for (const u of Object.values(db.users)) {
+      const k = u.coupons.find((x) => x.code === code);
+      if (!k) continue;
+      k.status = status;
+      k.usedAt = status === "used" ? Date.now() : null;
+      log("coupon_" + status, { user: u.key, code });
+      save();
+      return { ok: true };
+    }
+    fail(404, "Coupon not found");
+  },
+
+  // Reports: the coins economy, every coupon with its status, and points given per Earn action per contest.
+  // Worked out from what each player record keeps (wallet history, coupons) and per-contest tallies, so nothing
+  // depends on how much of the activity log is in memory.
+  "GET /api/admin/reports": () => {
+    const users = Object.values(db.users);
+    const kindOf = (h) => h.what === "Welcome bonus" ? "welcome" : h.what.startsWith("Prize") ? "prizes"
+      : h.what.startsWith("Redeemed") ? "shop" : h.what.startsWith("Entry fee") ? "entryFees" : h.coins > 0 ? "otherIn" : "otherOut";
+    const coins = { welcome: 0, prizes: 0, otherIn: 0, shop: 0, entryFees: 0, otherOut: 0, inWallets: 0 };
+    const days = {};
+    for (const u of users) {
+      coins.inWallets += u.coins;
+      for (const h of u.history || []) {
+        const k = kindOf(h);
+        coins[k] += Math.abs(h.coins);
+        const d = (days[dayIST(h.t)] ??= { given: 0, spent: 0 });
+        if (h.coins > 0) d.given += h.coins; else d.spent -= h.coins;
+      }
+    }
+    const shopCost = Object.fromEntries(db.shop.map((x) => [x.name, x.cost]));
+    const coupons = users.flatMap((u) => (u.coupons || []).map((k) => ({
+      code: k.code, item: k.name, cost: k.cost ?? shopCost[k.name] ?? null, t: k.t, status: k.status || "issued", usedAt: k.usedAt || null,
+      player: u.name, email: u.email || "",
+    }))).sort((a, b) => b.t - a.t);
+    const kinds = ["quiz", "streak", ...Object.keys(ACTIONS).filter((k) => !["quiz_correct", "quiz_perfect", "streak"].includes(k))];
+    const earn = db.contests.map((c) => ({ id: c.id, name: c.name, status: c.status, tally: c.tally || {} }));
+    return {
+      coins: { ...coins, given: coins.welcome + coins.prizes + coins.otherIn, spent: coins.shop + coins.entryFees + coins.otherOut },
+      days: Object.entries(days).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 14).map(([day, v]) => ({ day, ...v })),
+      coupons,
+      couponTotals: { issued: coupons.length, used: coupons.filter((k) => k.status === "used").length },
+      kinds, earn,
+      actions: {
+        reviews: users.reduce((s, u) => s + (u.stats.reviews || 0), 0),
+        ratings: users.reduce((s, u) => s + (u.stats.ratings || 0), 0),
+        photos: users.reduce((s, u) => s + Object.keys(u.done || {}).filter((k) => k.startsWith("photo:")).length, 0),
+        referrals: users.reduce((s, u) => s + (u.stats.referrals || 0), 0),
+        purchases: users.reduce((s, u) => s + (u.stats.purchases || 0), 0),
+        quizPlays: users.reduce((s, u) => s + (u.stats.quizPlays || 0), 0),
+        playersWithStreak: users.filter((u) => u.streak?.last).length,
+      },
+      winners: db.contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: c.winners || [] })),
+    };
+  },
+
   // Let the brand preview what the AI writes for a topic/difficulty before launching.
   "POST /api/admin/quiz-preview": async (_, b, ctx) => {
     limit(`preview:${ctx.user.key}`, 10, 60 * 60_000);
@@ -1030,8 +1118,8 @@ function clientIp(req) {
 }
 
 // Who is calling: looks up the session cookie (hashed) and drops expired sessions.
-function sessionUser(req) {
-  const token = auth.parseCookies(req.headers.cookie)[auth.SESSION_COOKIE];
+function sessionUser(req, cookie = auth.SESSION_COOKIE) {
+  const token = auth.parseCookies(req.headers.cookie)[cookie];
   if (!token) return {};
   const h = auth.hashToken(token);
   const s = db.sessions[h];
@@ -1062,7 +1150,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (!handler) { res.writeHead(404); return res.end(JSON.stringify({ error: "Not found" })); }
     const cookies = [];
-    const ctx = { ip: clientIp(req), ...sessionUser(req), setCookie: (c) => cookies.push(c) };
+    const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c) };
     try {
       limit(`api:ip:${ctx.ip}`, 300, 60_000); // general cap per visitor
       if (req.method === "POST") {
@@ -1072,6 +1160,8 @@ const server = http.createServer(async (req, res) => {
         if (origin && new URL(origin).host !== req.headers.host) fail(403, "Cross-site request blocked");
       }
       if (url.pathname.startsWith("/api/admin/")) {
+        // The admin cookie wins; a player session of an admin email also works (sign-in link opened as a player).
+        if (ctx.admin.user && isAdmin(ctx.admin.user)) ctx.user = ctx.admin.user;
         if (!ctx.user) fail(401, "Sign in to use the admin panel");
         if (!isAdmin(ctx.user)) fail(403, "This account isn't a brand admin");
       }

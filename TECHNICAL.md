@@ -8,7 +8,7 @@ Last updated: Nov 30, 2026 (Build 4).
 
 ```
 Browser (player app /, admin /admin, sign-in page /auth/verify)
-   │  JSON over HTTPS, session cookie (crx_sid, HttpOnly)
+   │  JSON over HTTPS, session cookies (crx_sid for players, crx_admin for the admin panel; HttpOnly)
    ▼
 Node 22 server (server.js) on Render ── Anthropic API (quiz questions)
    │                                 └─ Brevo API (sign-in emails)
@@ -76,9 +76,9 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `GET /api/live` | Live updates (Server-Sent Events): sends `change` after points or contests change, at most once a second, with no player data. 20 connections per IP, 500 in total. No sign-in |
 | `GET /api/state` | Brand, contests with leaderboards, products, shop, general leaderboards; `me` and your own ranks when signed in. No sign-in needed |
 | `POST /api/auth/request` | Email a sign-in link (3 per email and 40 per connection per 15 min; junk 5) |
-| `POST /api/auth/verify` | Swap a one-time link token for a session cookie |
-| `POST /api/auth/admin-login` | Admin email + password → 12-hour session (5 tries per 15 min) |
-| `POST /api/auth/logout` | End the session |
+| `POST /api/auth/verify` | Swap a one-time link token for a session cookie (an admin link opened from /admin sets the admin cookie instead) |
+| `POST /api/auth/admin-login` | Admin email + password → 12-hour admin session in its own cookie `crx_admin`, so the player account open in the same browser stays signed in (5 tries per 15 min) |
+| `POST /api/auth/logout` | End the player session; `{ admin: true }` ends the admin session only |
 | `POST /api/profile` | Change display name (no copying other players' names) |
 | `POST /api/join` | Join a contest (max 5 live); adds today's streak bonus if the player already checked in today on a bonus day |
 | `POST /api/action` | Rewards Shop Earn action (review, photo, rating, referral, purchase) |
@@ -86,7 +86,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server) |
 | `POST /api/redeem` | Spend coins in the Rewards Shop |
 
-**Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `POST contest` (create/edit), `POST contest/end`, `POST pool/refill`, `POST brand`, `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
+**Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `GET reports` (coins economy, coupons with status, points per Earn action per contest, winners), `POST coupon` (mark a coupon used/issued), `POST contest` (create/edit), `POST contest/end`, `POST pool/refill`, `POST brand`, `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
 
 ## 4. Game rules in code
 
@@ -94,7 +94,8 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 - **Max 5 live contests** per player (`MAX_ACTIVE_CONTESTS`).
 - **Login streak:** consecutive days (India time). Day 1 = the contest's `scoring.streak` value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5/10/15/25, as in the Credexon scoring sheet); a contest joined later the same day also gets that day's bonus; days 2/4/6 keep the streak; after day 7 it restarts.
 - **Quiz:** 5 questions, mix = 3 brand + 1 industry + 1 general; brand questions only from the brand facts and catalog; answers shuffled on the server; ready-made sets in `db.pools` (6 per contest, retired after 25 plays, cleared when brand facts or catalog change).
-- **Contest end:** `endContest()` pays coin prizes by rank to real players; runs automatically when `endsAt` passes.
+- **Contest end:** `endContest()` pays coin prizes by rank to real players and saves them on the contest (`winners`); runs automatically when `endsAt` passes.
+- **Reports:** `credit()` counts points per contest by kind (`tally`: quiz, streak and each Earn action); coins and coupons are read from each player's wallet history and coupons, so Reports don't depend on the in-memory activity log.
 - **AI cost:** every AI call is logged in `db.aiUsage` (tokens, cost, time, prompt version); `AI_DAILY_LIMIT` caps generations per day.
 
 ## 5. Run, test, ship

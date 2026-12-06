@@ -53,6 +53,25 @@ tr.demo td{opacity:.6}
 .step b{display:block;margin-bottom:4px}.step p{margin:0;color:var(--mut);font-size:13px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:760px){.two{grid-template-columns:1fr}}
 .big{font-size:28px}.tw{overflow-x:auto}
+/* How to Play wireframes: simplified drawings of the real screens, the highlighted part is what you tap */
+.wfs{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+.wfs figure{margin:0}
+.phone{border:2px solid #3a3e6e;border-radius:18px;background:#0b0d1d;padding:10px 9px 12px;font-size:11px;line-height:1.35;min-height:250px;position:relative}
+.phone .bar{display:flex;justify-content:space-between;align-items:center;border-bottom:1px dashed #33375f;padding-bottom:6px;margin-bottom:8px;color:var(--mut);font-size:10px}
+.phone .bar b{color:var(--txt);font-size:11px}
+.wb{border:1.5px dashed #3a3e6e;border-radius:8px;padding:6px 7px;margin:6px 0;color:var(--mut)}
+.wb b{color:var(--txt)}
+.wb.hi{border:2px solid var(--acc);box-shadow:0 0 0 3px rgba(124,92,255,.25);color:var(--txt)}
+.wbtn{display:inline-block;border-radius:6px;padding:3px 8px;background:#2b2f57;color:var(--txt);font-weight:700;font-size:10.5px}
+.wbtn.hi{background:var(--acc);color:#fff;box-shadow:0 0 0 3px rgba(124,92,255,.3)}
+.wopt{border:1px solid #33375f;border-radius:6px;padding:4px 6px;margin:4px 0}.wopt.ok{border-color:var(--ok);color:var(--ok)}
+.wtoast{position:absolute;left:10px;right:10px;bottom:10px;background:var(--ok);color:#052a1b;border-radius:8px;padding:5px 7px;font-weight:700;font-size:10.5px;text-align:center}
+.wrow{display:flex;justify-content:space-between;padding:3px 4px;border-bottom:1px dashed #23264a}.wrow.you{background:rgba(124,92,255,.18);border-radius:5px;color:var(--txt);font-weight:700}
+.wtag{display:inline-block;border-radius:10px;padding:1px 7px;font-size:9.5px;font-weight:700;background:#24284d;color:var(--gold)}
+.wfs figcaption{margin-top:8px;font-size:13px;color:var(--mut)}.wfs figcaption b{color:var(--txt);display:block;font-size:14px}
+.wfs .n{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;align-items:center;justify-content:center;font-weight:800;font-size:12px;margin-right:6px}
+.mini{border:1.5px dashed #3a3e6e;border-radius:10px;padding:8px 10px;margin:8px 0 10px;font-size:12px;color:var(--mut)}
+.mini .icons{font-size:16px;letter-spacing:3px}
 .banner{background:linear-gradient(135deg,#2a1f6b,#4b2a8a);border:1px solid var(--acc);border-radius:14px;padding:14px 16px;margin-bottom:12px}
 .faq summary{cursor:pointer;font-weight:700;padding:8px 0}.faq p{margin:0 0 10px;color:var(--mut)}
 .consent{font-size:11px;color:var(--mut);margin-top:16px}
@@ -229,7 +248,15 @@ function go(s) {
 const C = (id) => D.contests.find((c) => c.id === id);
 const J = (id) => D.me && D.me.joined[id];
 const liveJoined = () => D.me ? Object.keys(D.me.joined).filter((id) => C(id) && C(id).status === "live").length : 0;
-function timeLeft(c) { if (c.status !== "live") return "Ended"; const ms = c.endsAt - Date.now(); if (ms <= 0) return "Ending"; const d = Math.floor(ms / 864e5), h = Math.floor((ms % 864e5) / 36e5); return `${d}d ${String(h).padStart(2, "0")}h`; }
+// Contest countdown: a <span> that a 1-second ticker keeps current (no re-render, so it never disturbs a quiz or a text field).
+function countdownText(endsAt) {
+  const ms = endsAt - Date.now(); if (ms <= 0) return "Ending";
+  const d = Math.floor(ms / 864e5), h = Math.floor((ms % 864e5) / 36e5), m = Math.floor((ms % 36e5) / 6e4), sec = Math.floor((ms % 6e4) / 1e3);
+  const p = (n) => String(n).padStart(2, "0");
+  return d ? `${d}d ${p(h)}h ${p(m)}m` : `${p(h)}:${p(m)}:${p(sec)}`;
+}
+function timeLeft(c) { return c.status !== "live" ? "Ended" : `<span class="cd" data-ends="${Number(c.endsAt)}">${countdownText(c.endsAt)}</span>`; }
+setInterval(() => document.querySelectorAll(".cd").forEach((e) => { e.textContent = countdownText(Number(e.dataset.ends)); }), 1000);
 function joinLabel(c) { return c.entry.type === "free" ? "Join free" : c.entry.type === "coins" ? `Enter for ${c.entry.fee} coins` : (D.me && D.me.hasVipPass ? "Enter with VIP pass" : "🔒 Needs VIP pass"); }
 
 // ---------- Actions ----------
@@ -343,11 +370,11 @@ async function finishQuiz() {
 
 // ---------- Rendering ----------
 // Server sends the top 20 (plus your row if lower). Demo players show where scores sit but have no rank and win nothing.
-function boardTable(rows) {
+function boardTable(rows, live = true) {
   if (!rows.length) return '<p class="mut">No players yet. Join and be the first on the board!</p>';
   const row = (r) => `${r.gap ? '<tr><td colspan="4" class="mut" style="text-align:center">…</td></tr>' : ""}<tr class="${r.you ? "you" : r.demo ? "demo" : ""}"><td>${r.demo ? '<span class="pill">Demo</span>' : ["🥇", "🥈", "🥉"][r.rank - 1] || r.rank}</td><td>${esc(r.name)}${r.you ? " (You)" : ""}</td><td>${fmt(r.points)}</td><td class="mut">${r.prize ? `${fmt(r.prize.coins)} coins ${esc(r.prize.note)}` : "—"}</td></tr>`;
   const hasDemo = rows.some((r) => r.demo);
-  return `<table><tr><th>Rank</th><th>Player</th><th>Points</th><th>Prize</th></tr>${rows.map(row).join("")}</table>`
+  return `<table><tr><th>Rank</th><th>Player</th><th>Points</th><th>${live ? "Prize if it ended now" : "Prize won"}</th></tr>${rows.map(row).join("")}</table>`
     + (hasDemo ? '<p class="mut" style="font-size:12px;margin:8px 0 0">Demo players show sample scores. They have no rank and never win prizes: prizes go to real players by rank. On equal points, whoever got there first ranks higher.</p>' : "");
 }
 function scoringRows(c) {
@@ -399,7 +426,9 @@ function render() {
     $("d-tabs").innerHTML = tabs.map(([k, l]) => `<button class="${detailTab === k ? "on" : ""}" onclick="detailTab='${k}';render()">${l}</button>`).join("");
     let body = "";
     if (detailTab === "prizes") body = `<div class="card">${c.prizes.map((p, i) => { const from = i ? c.prizes[i - 1].upTo + 1 : 1; return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${from === p.upTo ? ["🥇 1st", "🥈 2nd", "🥉 3rd"][p.upTo - 1] || `#${p.upTo}` : `#${from}–${p.upTo}`}</span><span class="price">${fmt(p.coins)} coins ${esc(p.note || "")}</span></div>`; }).join("")}<p class="note">Prizes are paid in coins when the contest ends. Spend coins in the Rewards Shop.</p></div>`;
-    if (detailTab === "leaderboard") body = `<div class="card">${boardTable(c.leaderboard)}</div>`;
+    if (detailTab === "leaderboard") body = `<div class="card">${c.status === "live"
+      ? `<p class="mut" style="margin-top:0">📊 <b>Current standings</b>: ranks change until the contest ends in ${timeLeft(c)}. Prizes are paid only then, to the final top ranks.</p>`
+      : `<p style="margin-top:0">🏁 <b>Final results</b>: this contest ended ${new Date(c.endedAt || c.endsAt).toLocaleDateString()} and prizes were paid in coins.</p>`}${boardTable(c.leaderboard, c.status === "live")}</div>`;
     if (detailTab === "scoring") body = `<div class="card">${scoringRows(c)}</div>`;
     if (detailTab === "howto") body = `<div class="card"><ol class="howto">
       <li><b>Join</b> the contest (you can be in up to ${D.maxActiveContests} live contests at once).</li>
@@ -464,7 +493,7 @@ function render() {
   // Wallet & coupons
   $("wbal").textContent = fmt(me ? me.coins : 0); $("wearn").textContent = "+" + fmt(me ? me.stats.coinsEarned : 0); $("wspent").textContent = "−" + fmt(me ? me.stats.coinsSpent : 0);
   $("hist").innerHTML = me && me.history.length ? `<table><tr><th>Activity</th><th>Coins</th></tr>${me.history.map((h) => `<tr><td>${esc(h.what)}</td><td class="${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : ""}${fmt(h.coins)}</td></tr>`).join("")}</table>` : '<span class="mut">No activity yet</span>';
-  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td><td class="up">Active</td></tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop to get a coupon.</span>';
+  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop to get a coupon.</span>';
 }
 
 // ---------- Help pages: How to Play, Game modes, About (Build 5) ----------
@@ -490,13 +519,50 @@ function renderHelp() {
   const scoreTable = `<div class="tw"><table><tr><th>Action</th><th>Where</th>${live.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr>
     ${Object.entries(D.actions).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
   const quizC = live.filter((c) => c.quiz.enabled);
+  // Real names and numbers for the wireframes, so the drawings match what the player will see.
+  const c0 = live[0], c1 = live[1], q0 = quizC[0], p0 = D.products[0];
+  const s0 = [...D.shop].sort((a, b) => a.cost - b.cost)[0];
+  const revC = live.filter((c) => (c.scoring.review || 0) > 0), revPts = revC[0]?.scoring.review, revN = revC.length;
 
   $("howtobody").innerHTML = `
-  <div class="card"><h2 style="margin-top:0">Quick start</h2><div class="steps">
-    <div class="step"><span class="n">1</span><b>Sign in</b><p>Enter your email and tap the link we send. No password. You start with 🪙 500 welcome coins.</p></div>
-    <div class="step"><span class="n">2</span><b>Join contests</b><p>Pick up to ${D.maxActiveContests} live contests. Each has its own leaderboard, length and prizes.</p></div>
-    <div class="step"><span class="n">3</span><b>Earn points</b><p>Play the AI trivia quiz, review and rate products, refer friends and open the app daily.</p></div>
-    <div class="step"><span class="n">4</span><b>Win coins</b><p>When a contest ends, top real players win coins automatically. Spend them in the Rewards Shop.</p></div>
+  <div class="card"><h2 style="margin-top:0">See it in 6 screens</h2><p class="mut" style="margin-top:0">Simple drawings of the real screens. The purple outline is what you tap.</p><div class="wfs">
+    <figure><div class="phone"><div class="bar"><b>${brand} League</b><span>Sign in</span></div>
+      <div class="wb">Your email<br><b>you@example.com</b></div><span class="wbtn hi">Send me a sign-in link</span>
+      <div class="wb">📧 Open the email, tap <b>Sign me in</b>. No password.</div>
+      <div class="wtoast">🪙 +500 welcome coins</div></div>
+      <figcaption><span class="n">1</span><b>Sign in with your email</b>New players start with 500 coins.</figcaption></figure>
+
+    <figure><div class="phone"><div class="bar"><b>🏅 Contests</b><span>● Live</span></div>
+      <div class="wb hi"><span class="wtag">${c0 ? esc(c0.tag || "") : "FREE ENTRY"}</span><br><b>${c0 ? esc(c0.name) : "Season League"}</b><br>⏳ ${c0 ? timeLeft(c0) : "7d 00h"} left<br>🏆 1st: ${c0 ? fmt(c0.prizes[0].coins) : "1,000"} coins<br><span class="wbtn hi" style="margin-top:5px">Join free</span></div>
+      <div class="wb"><b>${c1 ? esc(c1.name) : "Trivia Cup"}</b><br>🧠 AI quiz · ${c1 ? timeLeft(c1) : "4d"} left</div></div>
+      <figcaption><span class="n">2</span><b>Join up to ${D.maxActiveContests} contests</b>Each has its own leaderboard, end date and prizes.</figcaption></figure>
+
+    <figure><div class="phone"><div class="bar"><b>🎁 Rewards Shop</b><span><u>Earn</u> · Redeem</span></div>
+      <div class="wb"><b>${p0 ? esc(p0.emoji + " " + p0.name) : "Serum"}</b></div>
+      <div class="wb hi">✍️ Write a review (30+ words)<br><span class="wbtn hi" style="margin-top:4px">Submit</span></div>
+      <div class="wb">⭐⭐⭐⭐⭐ Rate it · 🛒 Buy with coupon · 👥 Refer</div>
+      <div class="wtoast">+${revPts || 10} pts in ${revN || 2} contest${(revN || 2) > 1 ? "s" : ""}</div></div>
+      <figcaption><span class="n">3</span><b>Earn points with products</b>One review scores in every joined contest that counts reviews.</figcaption></figure>
+
+    <figure><div class="phone"><div class="bar"><b>🧠 Quiz</b><span>Question 2 of 5</span></div>
+      <span class="wtag">BRAND</span><div style="margin:5px 0;color:var(--txt)"><b>Which ${brand} product is the best-seller?</b></div>
+      <div class="wopt">A. Option</div><div class="wopt ok">✓ B. Right answer</div><div class="wopt">C. Option</div><div class="wopt">D. Option</div>
+      <div class="wb" style="font-size:10px">Why: a one-line explanation</div>
+      <div class="wtoast">Correct! +${q0 ? q0.scoring.quiz_correct || 0 : 10} pts</div></div>
+      <figcaption><span class="n">4</span><b>Play the AI trivia quiz</b>5 questions: brand, industry and general knowledge. No timer.</figcaption></figure>
+
+    <figure><div class="phone"><div class="bar"><b>📊 Leaderboard</b><span style="color:var(--ok)">● Live</span></div>
+      <div class="wrow"><span>🥇 Priya</span><span>140</span></div><div class="wrow"><span>🥈 Arjun</span><span>125</span></div>
+      <div class="wrow you"><span>🥉 You ⬆</span><span>120</span></div><div class="wrow"><span>4 Meera</span><span>95</span></div>
+      <div class="wrow" style="opacity:.55"><span><span class="wtag">Demo</span> Sample</span><span>90</span></div>
+      <div class="wb" style="font-size:10px">Current standings. Prizes are paid when the contest ends.</div></div>
+      <figcaption><span class="n">5</span><b>Climb the leaderboard, live</b>Your row moves up as you score; ties go to whoever got there first.</figcaption></figure>
+
+    <figure><div class="phone"><div class="bar"><b>👛 Wallet</b><span>🪙 1,500</span></div>
+      <div class="wb">🏆 Prize: #1 in ${c0 ? esc(c0.name) : "Season League"} <b style="color:var(--ok)">+1,000</b></div>
+      <div class="wb hi">🎁 ${s0 ? esc(s0.emoji + " " + s0.name) : "Reward"} · ${s0 ? fmt(s0.cost) : 300} coins<br><span class="wbtn hi" style="margin-top:4px">Redeem</span></div>
+      <div class="wb">🎟️ Coupon <b>CRX-7F3A2B</b><br>Use it at checkout</div></div>
+      <figcaption><span class="n">6</span><b>Win coins, spend them</b>Top players win coins when a contest ends; redeem them for rewards.</figcaption></figure>
   </div></div>
 
   <div class="two">
@@ -541,9 +607,15 @@ function renderHelp() {
   </div>`;
 
   $("modesbody").innerHTML = `<div class="grid">${Object.entries(MODES).map(([k, m]) => { const cs = live.filter((c) => modeOf(c) === k);
-    return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${m.how}</p>
+    // A mini drawing of the mode: how you get in, what scores, how long it runs (from its first live contest).
+    const ex = cs[0], ICON = { quiz_correct: "🧠", review: "✍️", photo: "📷", rating: "⭐", referral: "👥", purchase: "🛒", streak: "🔥" };
+    const scores = ex ? Object.keys(ICON).filter((k) => (ex.scoring[k] || 0) > 0) : [];
+    const mini = ex ? `<div class="mini"><div class="row"><span class="wtag">${esc(entryText(ex))}</span><span>⏳ ${timeLeft(ex)} left</span></div>
+      <div style="margin-top:6px">Scores: <span class="icons">${scores.map((k) => `<span title="${esc(D.actions[k] || k)}">${ICON[k]}</span>`).join("") || "—"}</span></div>
+      <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${fmt(p.coins)}`; }).join(" · ")} coins</div></div>` : "";
+    return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${m.how}</p>${mini}
       ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${fmt(c.prizes[0].coins)} coins${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
-   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><div class="steps">
+   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review · 📷 photo review · ⭐ star rating · 👥 referral · 🛒 coupon purchase · 🔥 daily streak</p><div class="steps">
     <div class="step"><b>🧠 AI trivia quiz</b><p>5 fresh questions per play: brand, industry and general knowledge.</p></div>
     <div class="step"><b>⭐ Product actions</b><p>Reviews, photos, ratings, referrals and purchases in the Rewards Shop.</p></div>
     <div class="step"><b>🔥 Daily streak</b><p>Bonus points on days 1, 3, 5 and 7 for showing up.</p></div>
