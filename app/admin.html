@@ -52,6 +52,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
   <button data-s="overview" class="on" onclick="go('overview')">📊 Overview</button>
   <button data-s="contests" onclick="go('contests')">🏅 Contests</button>
   <button data-s="shop" onclick="go('shop')">🎁 Rewards Shop</button>
+  <button data-s="ads" onclick="go('ads')">📺 Ads</button>
   <button data-s="reports" onclick="go('reports')">📈 Reports</button>
   <button data-s="players" onclick="go('players')">👥 Players</button>
   <button data-s="products" onclick="go('products')">🛍️ Brand & products</button>
@@ -78,6 +79,14 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div class="row"><div><h1>🎁 Rewards Shop</h1><p class="mut">Products and perks shoppers can redeem with coins.</p></div><button class="btn" onclick="editItem()">+ Add item</button></div>
  <div id="itemform"></div>
  <div class="card" id="shoptable"></div>
+</section>
+
+<section class="screen" id="s-ads">
+ <div class="row"><div><h1>📺 Ads</h1><p class="mut">Run ads inside the game. Players watch an ad to the end in Rewards Shop → Earn and get points in contests that score "Watch a sponsored ad" (set per contest). Up to <span id="adcap">5</span> ads per player per day.</p></div><button class="btn" onclick="editAd()">+ Launch ad campaign</button></div>
+ <div class="kpis" id="adkpis"></div>
+ <div id="adform"></div>
+ <div class="card" id="adtable"></div>
+ <p class="note">Ad network campaigns are <b>simulated</b>: no real ad network is connected yet, so revenue is an estimate (completed views × the eCPM you enter ÷ 1,000). Your own ads earn no network revenue; they promote your products. Images and videos are linked by https address (file upload to a storage service comes with the plug-in version).</p>
 </section>
 
 <section class="screen" id="s-reports">
@@ -132,6 +141,60 @@ async function api(path, body) {
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
 }
+// ---------- Ads (Build 5, simulated network + brand's own ads) ----------
+let editingAd = null;
+const pct = (x) => x == null ? "—" : Math.round(x * 100) + "%";
+function renderAds() {
+  const A = O.ads || [], sum = (k) => A.reduce((s, a) => s + a.stats[k], 0);
+  $("adcap").textContent = O.adDailyCap;
+  const kpi = (l, v) => `<div class="kpi"><small>${l}</small><b>${v}</b></div>`;
+  $("adkpis").innerHTML = kpi("Live campaigns", A.filter((a) => a.status === "active").length) + kpi("Impressions", fmt(sum("impressions"))) + kpi("Plays", fmt(sum("plays")))
+    + kpi("Completed views", fmt(sum("completions"))) + kpi("Clicks", fmt(sum("clicks"))) + kpi("Est. network revenue", "$" + A.reduce((s, a) => s + a.estRevenueUSD, 0).toFixed(2));
+  $("adform").innerHTML = editingAd ? adForm(editingAd) : "";
+  $("adtable").innerHTML = A.length ? `<table><tr><th>Campaign</th><th>Source</th><th>Impressions</th><th>Plays</th><th>Completed</th><th>Clicks (CTR)</th><th>Est. revenue</th><th></th></tr>${A.map((a) => `<tr>
+    <td><b>${esc(a.creative.emoji)} ${esc(a.name)}</b> <span class="pill ${a.status === "active" ? "live" : "ended"}">${a.status}</span><br><small class="mut">${esc(a.creative.type)} · ${a.seconds}s · "${esc(a.creative.headline)}"</small></td>
+    <td>${a.source === "network" ? `Ad network<br><small class="mut">${esc(a.network)} · eCPM $${a.ecpm}</small>` : "Own ad"}</td>
+    <td>${fmt(a.stats.impressions)}</td><td>${fmt(a.stats.plays)}</td><td>${fmt(a.stats.completions)}<br><small class="mut">${pct(a.completionRate)} of plays</small></td>
+    <td>${fmt(a.stats.clicks)}<br><small class="mut">${pct(a.ctr)}</small></td><td>${a.source === "network" ? "$" + a.estRevenueUSD.toFixed(3) : '<span class="mut">—</span>'}</td>
+    <td style="white-space:nowrap"><button class="btn ghost" onclick="editAd('${a.id}')">Edit</button> <button class="btn ${a.status === "active" ? "danger" : ""}" onclick="setAdStatus('${a.id}','${a.status === "active" ? "paused" : "active"}')">${a.status === "active" ? "Pause" : "Resume"}</button></td></tr>`).join("")}</table>` : '<p class="mut">No ad campaigns yet.</p>';
+}
+function editAd(id) {
+  editingAd = id ? JSON.parse(JSON.stringify(O.ads.find((a) => a.id === id))) : { name: "", source: "own", seconds: 15, ecpm: 8, creative: { type: "card", emoji: "✨", headline: "", body: "", cta: "Shop now", url: "https://", media: "", color: "#7c5cff" } };
+  render(); window.scrollTo(0, 0);
+}
+// Keeps what the admin typed when the form redraws (changing Source or Format redraws it).
+function keepAdForm() {
+  if (!editingAd) return;
+  const v = (id) => ($(id) || {}).value, c = editingAd.creative;
+  for (const [k, id] of [["name", "a-name"], ["seconds", "a-sec"], ["ecpm", "a-ecpm"]]) if (v(id) != null) editingAd[k] = v(id);
+  for (const [k, id] of [["emoji", "a-emoji"], ["color", "a-color"], ["media", "a-media"], ["headline", "a-head"], ["body", "a-body"], ["cta", "a-cta"], ["url", "a-url"]]) if (v(id) != null) c[k] = v(id);
+}
+function adForm(a) {
+  const c = a.creative;
+  return `<div class="card"><form onsubmit="saveAd(event)"><h2 style="margin-top:0">${a.id ? "Edit campaign" : "Launch an ad campaign"}</h2><div class="grid">
+   <label>Campaign name<input id="a-name" required value="${esc(a.name)}" placeholder="e.g. Spring collection launch"></label>
+   <label>Source<select id="a-source" onchange="keepAdForm();editingAd.source=this.value;render()"><option value="own" ${a.source === "own" ? "selected" : ""}>My own ad</option><option value="network" ${a.source === "network" ? "selected" : ""}>Partner ad network (simulated)</option></select></label>
+   <label>Length (seconds)<input id="a-sec" type="number" min="5" max="30" value="${a.seconds}"></label>
+   ${a.source === "network" ? `<label>eCPM (USD per 1,000 completed views)<input id="a-ecpm" type="number" min="0" max="50" step="0.5" value="${a.ecpm}"></label>` : ""}
+   <label>Format<select id="a-type" onchange="keepAdForm();editingAd.creative.type=this.value;render()">${[["card", "Brand card (built here)"], ["image", "Image (https link)"], ["video", "Video, MP4 (https link)"]].map(([v, l]) => `<option value="${v}" ${c.type === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+   ${c.type === "card" ? `<label>Emoji<input id="a-emoji" maxlength="4" value="${esc(c.emoji)}"></label><label>Background colour<input id="a-color" type="color" value="${esc(c.color)}"></label>` : `<label>Image or video link<input id="a-media" required value="${esc(c.media)}" placeholder="https://…"></label>`}
+   <label>Headline<input id="a-head" required maxlength="60" value="${esc(c.headline)}"></label>
+   <label>Text<input id="a-body" maxlength="160" value="${esc(c.body)}"></label>
+   <label>Button label<input id="a-cta" maxlength="24" value="${esc(c.cta)}"></label>
+   <label>Button link (https)<input id="a-url" value="${esc(c.url)}" placeholder="https://your-store.com/product"></label></div>
+   <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">${a.id ? "Save" : "Launch campaign"}</button><button type="button" class="btn ghost" onclick="editingAd=null;render()">Cancel</button></div></form></div>`;
+}
+async function saveAd(ev) {
+  ev.preventDefault();
+  keepAdForm();
+  const a = editingAd, c = a.creative;
+  const body = { id: a.id, name: a.name, source: a.source, seconds: a.seconds, ecpm: a.ecpm,
+    creative: { type: c.type, emoji: c.emoji, color: c.color, media: c.media, headline: c.headline, body: c.body, cta: c.cta, url: c.url === "https://" ? "" : c.url } };
+  try { await api("/api/admin/ad", body); toast(body.id ? "Campaign saved" : "Ad campaign launched: players can watch it now"); editingAd = null; refresh(); } catch (e) { toast(e.message, true); }
+}
+async function setAdStatus(id, status) {
+  try { await api("/api/admin/ad/status", { id, status }); toast(status === "paused" ? "Campaign paused" : "Campaign live again"); refresh(); } catch (e) { toast(e.message, true); }
+}
 async function adminSignOut(e) { e.preventDefault(); await api("/api/auth/logout", { admin: true }).catch(() => {}); location.reload(); }
 let R = null; // Reports data, loaded only when the Reports screen is open
 async function refresh() {
@@ -173,10 +236,13 @@ const EVENT_TEXT = {
   signed_in: (e) => `${e.user} signed in${e.how === "password" ? " (admin password)" : ""}`, checkin: (e) => `${e.user} checked in: day ${e.day} streak${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`, admin_login_failed: () => "Failed admin sign-in attempt",
   brand_updated: (e) => `Brand profile updated (${e.facts} facts)`, product_added: (e) => `Product added: ${e.item}`, product_updated: (e) => `Product updated: ${e.item}`, product_removed: (e) => `Product removed: ${e.item}`,
   shop_item_added: (e) => `Shop item added: ${e.item}`, shop_item_updated: (e) => `Shop item updated: ${e.item}`, shop_item_removed: (e) => `Shop item removed: ${e.item}`,
+  ad_served: (e) => `${e.user} was shown an ad`, ad_clicked: (e) => `${e.user} clicked an ad`, ad_completed: (e) => `${e.user} watched an ad to the end${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`,
+  ad_launched: (e) => `Ad campaign launched: ${e.name}`, ad_updated: (e) => `Ad campaign updated: ${e.name}`, ad_paused: (e) => `Ad campaign paused: ${e.name}`, ad_active: (e) => `Ad campaign resumed: ${e.name}`,
+  coupon_used: (e) => `Coupon ${e.code} marked used`, coupon_issued: (e) => `Coupon ${e.code} set back to issued`,
 };
 const cname = (id) => (O.contests.find((c) => c.id === id) || {}).name || id;
 
-const KIND_LABEL = { quiz: "🧠 Quiz", streak: "🔥 Login streak", review: "✍️ Text review", photo: "📷 Photo review", rating: "⭐ Star rating", referral: "👥 Referral", purchase: "🛒 Coupon purchase", other: "Other" };
+const KIND_LABEL = { quiz: "🧠 Quiz", streak: "🔥 Login streak", review: "✍️ Text review", photo: "📷 Photo review", rating: "⭐ Star rating", referral: "👥 Referral", purchase: "🛒 Coupon purchase", ad: "📺 Ad watched", other: "Other" };
 function renderReports() {
   if (!R) { $("rp-coins").innerHTML = '<p class="mut">Loading…</p>'; return; }
   const C = R.coins, k = (l, v, sub) => `<div class="kpi"><small>${l}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
@@ -186,7 +252,7 @@ function renderReports() {
   $("rp-days").innerHTML = R.days.length ? `<table><tr><th>Day (India time)</th><th>Coins given</th><th>Coins spent</th></tr>${R.days.map((d) => `<tr><td>${esc(d.day)}</td><td>${fmt(d.given)}</td><td>${fmt(d.spent)}</td></tr>`).join("")}</table><small class="mut">Last 14 days with activity.</small>` : '<p class="mut">No coin activity yet.</p>';
   const A = R.actions;
   $("rp-actions").innerHTML = k("Text reviews", fmt(A.reviews)) + k("Star ratings", fmt(A.ratings)) + k("Photo reviews", fmt(A.photos)) + k("Referrals", fmt(A.referrals))
-    + k("Coupon purchases", fmt(A.purchases)) + k("Quiz plays", fmt(A.quizPlays)) + k("Players with a streak", fmt(A.playersWithStreak));
+    + k("Coupon purchases", fmt(A.purchases)) + k("Ads watched", fmt(A.adsWatched)) + k("Quiz plays", fmt(A.quizPlays)) + k("Players with a streak", fmt(A.playersWithStreak));
   const kinds = R.kinds.filter((x) => R.earn.some((c) => c.tally[x]));
   if (R.earn.some((c) => c.tally.other)) kinds.push("other");
   $("rp-earn").innerHTML = kinds.length ? `<table><tr><th>Contest</th>${kinds.map((x) => `<th>${KIND_LABEL[x] || esc(x)}</th>`).join("")}<th>Total points</th></tr>${R.earn.map((c) => {
@@ -202,7 +268,7 @@ async function setCoupon(code, status) {
 }
 
 function render() {
-  renderReports();
+  renderReports(); renderAds();
   const T = O.totals;
   const kpi = (l, v) => `<div class="kpi"><small>${l}</small><b>${v}</b></div>`;
   $("kpis").innerHTML = kpi("Registered players", fmt(T.users)) + kpi("Live contests", fmt(T.liveContests)) + kpi("Contest joins", fmt(T.joins)) + kpi("Quiz plays", fmt(T.quizPlays))

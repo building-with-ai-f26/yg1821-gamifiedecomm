@@ -85,8 +85,10 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `POST /api/checkin` | Daily login streak check-in |
 | `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server) |
 | `POST /api/redeem` | Spend coins in the Rewards Shop |
+| `POST /api/ads/start`, `/api/ads/play`, `/api/ads/click`, `/api/ads/complete` | Watch a sponsored ad (simulated). Start serves an active campaign (impression); play starts the timer; click returns the ad's https link; complete gives points only after the ad's full length since play, once per view, max 5 a day per player (India time) |
+| `GET /api/me/history` | My Profile game history: the player's own recent activity from the in-memory log (newest 60 lines) |
 
-**Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `GET reports` (coins economy, coupons with status, points per Earn action per contest, winners), `POST coupon` (mark a coupon used/issued), `POST contest` (create/edit), `POST contest/end`, `POST pool/refill`, `POST brand`, `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
+**Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `GET reports` (coins economy, coupons with status, points per Earn action per contest, winners), `POST coupon` (mark a coupon used/issued), `POST ad` (launch/edit an ad campaign: own or partner network, card/image/video, https links only), `POST ad/status` (pause/resume), `POST contest` (create/edit), `POST contest/end`, `POST pool/refill`, `POST brand`, `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
 
 ## 4. Game rules in code
 
@@ -96,6 +98,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 - **Quiz:** 5 questions, mix = 3 brand + 1 industry + 1 general; brand questions only from the brand facts and catalog; answers shuffled on the server; ready-made sets in `db.pools` (6 per contest, retired after 25 plays, cleared when brand facts or catalog change).
 - **Contest end:** `endContest()` pays coin prizes by rank to real players and saves them on the contest (`winners`); runs automatically when `endsAt` passes.
 - **Reports:** `credit()` counts points per contest by kind (`tally`: quiz, streak and each Earn action); coins and coupons are read from each player's wallet history and coupons, so Reports don't depend on the in-memory activity log.
+- **Ads (simulated):** campaigns live in `db.ads` with counters (impressions, plays, completions, clicks). A completed view credits every joined live contest with `scoring.ad > 0` (kind `ad`). Network campaigns show estimated revenue = completions × eCPM ÷ 1,000; no real ad network is connected. CSP allows https images (`img-src`) and videos (`media-src`) for brands' own ads.
 - **AI cost:** every AI call is logged in `db.aiUsage` (tokens, cost, time, prompt version); `AI_DAILY_LIMIT` caps generations per day.
 
 ## 5. Run, test, ship

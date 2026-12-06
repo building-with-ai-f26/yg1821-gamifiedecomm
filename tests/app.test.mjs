@@ -328,3 +328,43 @@ test("winners are saved on the contest when it ends", async () => {
   const w = R.winners.find((c) => c.name === "Winners Test").winners;
   assert.deepEqual(w.map(({ name, rank, coins }) => ({ name, rank, coins })), [{ name: "winner", rank: 1, coins: 300 }]);
 });
+
+// ----- Ads (simulated) and My Profile history -----
+test("ads: points only after watching to the end, tracked per campaign; admin-only launch with https links", async () => {
+  const viewer = await player("viewer@test.local");
+  const O = (await call("/api/admin/overview", null, admin)).data;
+  for (const a of O.ads) await call("/api/admin/ad/status", { id: a.id, status: "paused" }, admin); // only the test ad runs
+  assert.equal((await call("/api/admin/ad", { name: "Bad link", creative: { url: "http://insecure.example" } }, admin)).status, 400);
+  assert.equal((await call("/api/admin/ad", { name: "Not admin" }, viewer)).status, 403);
+  assert.equal((await call("/api/admin/ad", { name: "Test ad", source: "network", seconds: 5, ecpm: 10, creative: { type: "card", headline: "Test", url: "https://example.com/" } }, admin)).status, 200);
+  const id = await launch(admin, "Ad Test", { scoring: { ad: 4 } });
+  await call("/api/join", { contestId: id }, viewer);
+
+  const s = await call("/api/ads/start", {}, viewer);
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  assert.equal(s.data.ad.creative.headline, "Test");
+  assert.deepEqual(s.data.points, [{ contest: "Ad Test", points: 4 }]);
+  assert.equal((await call("/api/ads/complete", { viewId: s.data.viewId }, viewer)).status, 400); // not played
+  assert.equal((await call("/api/ads/play", { viewId: s.data.viewId }, alice)).status, 403); // someone else's view
+  await call("/api/ads/play", { viewId: s.data.viewId }, viewer);
+  assert.equal((await call("/api/ads/complete", { viewId: s.data.viewId }, viewer)).status, 400); // too early
+  assert.equal((await call("/api/ads/click", { viewId: s.data.viewId }, viewer)).data.url, "https://example.com/");
+  await new Promise((r) => setTimeout(r, 5000));
+  const done = await call("/api/ads/complete", { viewId: s.data.viewId }, viewer);
+  assert.equal(done.status, 200, JSON.stringify(done.data));
+  assert.equal(done.data.me.joined[id].points, 4);
+  assert.equal(done.data.me.adsLeftToday, 4);
+  assert.equal((await call("/api/ads/complete", { viewId: s.data.viewId }, viewer)).status, 400); // once per view
+
+  const ad = (await call("/api/admin/overview", null, admin)).data.ads.find((a) => a.name === "Test ad");
+  assert.deepEqual(ad.stats, { impressions: 1, plays: 1, completions: 1, clicks: 1 });
+  assert.equal(ad.estRevenueUSD, 10 / 1000);
+  const R = (await call("/api/admin/reports", null, admin)).data;
+  assert.deepEqual(R.earn.find((c) => c.id === id).tally.ad, { count: 1, points: 4 });
+
+  // My Profile → game history shows the ad points, newest first; it needs sign-in.
+  const h = (await call("/api/me/history", null, viewer)).data.items;
+  assert.equal(h[0].type, "ad_completed");
+  assert.ok(h.some((x) => x.type === "points" && x.points === 4 && x.contest === "Ad Test"));
+  assert.equal((await call("/api/me/history")).status, 401);
+});

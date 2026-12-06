@@ -51,6 +51,7 @@ const ACTIONS = {
   rating: "Star rating",
   referral: "Friend signs up via your link",
   purchase: "Purchase with brand coupon",
+  ad: "Watch a sponsored ad to the end",
   quiz_correct: "Quiz: each correct answer",
   quiz_perfect: "Quiz: perfect-score bonus",
   streak: "Daily login streak (Day 1 points; Day 3 ×2, Day 5 ×3, Day 7 ×5)",
@@ -104,6 +105,24 @@ function seedBrand() {
 const DIFFICULTIES = ["easy", "medium", "hard", "mixed"];
 
 // ---------- Seed data (fictional brand) ----------
+// ---------- Ads (Build 5, simulated) ----------
+// Brands run ad campaigns from the admin panel: from a partner ad network (simulated here: no real network is
+// connected, revenue is an estimate from the eCPM the admin enters) or their own creative. Players watch an ad to
+// the end in Rewards Shop → Earn for points in contests that score "ad". Tracked per campaign: impressions (ad
+// served), plays (player pressed play), completions (watched to the end) and clicks (on the ad's link).
+const AD_DAILY_CAP = 5; // completed ads per player per day (India time)
+function seedAds() {
+  const now = Date.now();
+  return [
+    { id: "ad-network-demo", name: "Partner network: beauty & lifestyle", source: "network", network: "Demo Ad Network (simulated)", status: "active", seconds: 15, ecpm: 8,
+      creative: { type: "card", emoji: "💄", headline: "Sponsored: Dewdrop Lip Tint", body: "A partner brand's ad served by the ad network. Watch to the end to earn points.", cta: "Shop the tint", url: "https://example.com/", color: "#e2557a" },
+      stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: now },
+    { id: "ad-own-serum", name: "Winter Glow Serum launch", source: "own", status: "active", seconds: 10, ecpm: 0,
+      creative: { type: "card", emoji: "✨", headline: "New: Winter Glow Serum", body: "Vitamin C + niacinamide for dull winter skin. Members get 15% off this week.", cta: "See the serum", url: "https://example.com/", color: "#7c5cff" },
+      stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: now },
+  ];
+}
+
 function seed() {
   const day = 86400000;
   const now = Date.now();
@@ -144,7 +163,7 @@ function seed() {
         desc: "Season-long. Earn points for reviews, referrals, purchases and the daily quiz. Top players win coins.",
         entry: { type: "free", fee: 0 },
         prizes: [{ upTo: 1, coins: 1000, note: "+ Winter Hamper" }, { upTo: 2, coins: 600 }, { upTo: 3, coins: 400 }, { upTo: 10, coins: 150 }],
-        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 10, quiz_perfect: 25, streak: 5 },
+        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, ad: 3, quiz_correct: 10, quiz_perfect: 25, streak: 5 },
         quiz: { enabled: true, topic: "mix", difficulty: "mixed", questions: 5, maxPlays: 5 },
         seedPlayers: rivals(1),
       },
@@ -171,12 +190,13 @@ function seed() {
         desc: "For VIP pass holders (buy one in the Rewards Shop). Hard quiz on GlowCart products.",
         entry: { type: "pass", fee: 0 },
         prizes: [{ upTo: 1, coins: 3000, note: "+ Full Spring collection" }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }],
-        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 15, quiz_perfect: 40, streak: 5 },
+        scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, ad: 3, quiz_correct: 15, quiz_perfect: 40, streak: 5 },
         quiz: { enabled: true, topic: "brand_products", difficulty: "hard", questions: 5, maxPlays: 3 },
         seedPlayers: rivals(0.7),
       },
     ],
     version: 4,
+    ads: seedAds(),
     pools: {},
     users: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
@@ -232,6 +252,12 @@ async function load() {
         .map((e) => ({ name: db.users[e.user]?.name || "Player", rank: e.rank, coins: e.coins, note: "" }));
     }
     db.version = 7;
+  }
+  // v8 (Build 5): ads. Seasonal and VIP contests score a fully watched ad (3 points); demo campaigns added once.
+  if (db.version < 8) {
+    for (const c of db.contests) c.scoring.ad ??= ["winter", "vip"].includes(c.id) ? 3 : 0;
+    db.ads ??= seedAds();
+    db.version = 8;
   }
   save();
 }
@@ -291,6 +317,7 @@ function notifyLive() {
 setInterval(() => { for (const c of liveClients) c.res.write(": ping\n\n"); }, 25_000).unref();
 await load();
 
+const adViews = new Map(); // viewId -> { user, adId, t, playedAt, clicked, done } (in memory: a view lasts minutes)
 const quizzes = new Map(); // quizId -> live quiz incl. answer key (kept server-side so players can't see answers)
 
 // ---------- Helpers ----------
@@ -375,7 +402,7 @@ function publicUser(u) {
     return [id, { ...j, rank }];
   }));
   // Only ever sent to the player themself (via their own session).
-  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, coins: u.coins, joined, stats: u.stats, streak: u.streak, coupons: u.coupons, hasVipPass: u.hasVipPass, done: u.done, history: u.history.slice(0, 50) };
+  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (u.ads?.day === dayIST() ? u.ads.count : 0), coins: u.coins, joined, stats: u.stats, streak: u.streak, coupons: u.coupons, hasVipPass: u.hasVipPass, done: u.done, history: u.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -785,6 +812,87 @@ const routes = {
     return { already: false, day: u.streak.day, credited, me: publicUser(u) };
   },
 
+  // ----- Ads: serve → play → (click) → complete. Points only after the full length has passed since "play". -----
+  "POST /api/ads/start": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    limit(`ads:${u.key}`, 30, 60_000);
+    const today = dayIST();
+    if (u.ads?.day === today && u.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
+    const live = db.ads.filter((a) => a.status === "active");
+    if (!live.length) fail(404, "No ads right now. Check back later.");
+    const ad = live[crypto.randomInt(live.length)];
+    const viewId = crypto.randomBytes(12).toString("hex");
+    for (const [id, v] of adViews) if (Date.now() - v.t > 30 * 60_000) adViews.delete(id); // forget stale views
+    adViews.set(viewId, { user: u.key, adId: ad.id, t: Date.now(), playedAt: null, clicked: false, done: false });
+    ad.stats.impressions++;
+    log("ad_served", { user: u.key, adId: ad.id });
+    save();
+    const points = activeJoins(u).map((id) => contestById(id)).filter((c) => (c.scoring.ad || 0) > 0).map((c) => ({ contest: c.name, points: c.scoring.ad }));
+    return { viewId, seconds: ad.seconds, points, ad: { name: ad.name, source: ad.source, network: ad.network || null, creative: ad.creative } };
+  },
+  "POST /api/ads/play": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired. Start another one.");
+    if (v.user !== u.key) fail(403, "This isn't your ad view");
+    if (!v.playedAt) { v.playedAt = Date.now(); const ad = db.ads.find((a) => a.id === v.adId); if (ad) { ad.stats.plays++; save(); } }
+    return { ok: true };
+  },
+  "POST /api/ads/click": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired");
+    if (v.user !== u.key) fail(403, "This isn't your ad view");
+    const ad = db.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
+    if (!v.clicked) { v.clicked = true; ad.stats.clicks++; log("ad_clicked", { user: u.key, adId: ad.id }); save(); }
+    return { url: ad.creative.url };
+  },
+  "POST /api/ads/complete": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired. Start another one.");
+    if (v.user !== u.key) fail(403, "This isn't your ad view");
+    if (v.done) fail(400, "Points for this ad were already added");
+    const ad = db.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
+    if (!v.playedAt || Date.now() - v.playedAt < ad.seconds * 1000 - 500) fail(400, "Watch the ad to the end to earn points");
+    const today = dayIST();
+    if (u.ads?.day !== today) u.ads = { day: today, count: 0 };
+    if (u.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
+    v.done = true;
+    u.ads.count++;
+    u.stats.adsWatched = (u.stats.adsWatched || 0) + 1;
+    ad.stats.completions++;
+    const credited = [];
+    for (const id of activeJoins(u)) {
+      const c = contestById(id);
+      const pts = c.scoring.ad || 0;
+      if (pts > 0) { credit(u, c, pts, `Watched ad: ${ad.creative.headline}`, "ad"); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
+    }
+    log("ad_completed", { user: u.key, adId: ad.id, credited: credited.length });
+    save();
+    return { credited, me: publicUser(u) };
+  },
+
+  // My Profile → game history: the player's own recent activity (points, joins, quiz, ads, coins), newest first.
+  // Read from the activity log the server keeps in memory (newest 5,000 lines across all players).
+  "GET /api/me/history": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    const cn = (id) => db.contests.find((c) => c.id === id)?.name || "a contest";
+    const text = {
+      points: (e) => ({ icon: "⭐", text: e.reason, points: e.points, contest: cn(e.contestId) }),
+      joined: (e) => ({ icon: "🏅", text: `Joined ${cn(e.contestId)}`, coins: e.fee ? -e.fee : 0 }),
+      quiz_completed: (e) => ({ icon: "🧠", text: `Finished a quiz: ${e.correct}/${e.total} correct`, contest: cn(e.contestId) }),
+      redeemed: (e) => ({ icon: "🎁", text: "Redeemed a reward", coins: -e.coins }),
+      prize_paid: (e) => ({ icon: "🏆", text: `Prize: #${e.rank} in ${cn(e.contestId)}`, coins: e.coins }),
+      checkin: (e) => ({ icon: "🔥", text: `Day ${e.day} login streak` }),
+      ad_completed: () => ({ icon: "📺", text: "Watched an ad to the end" }),
+      registered: () => ({ icon: "👋", text: "Joined Credexon League: +500 welcome coins", coins: 500 }),
+    };
+    const items = [];
+    for (let i = db.events.length - 1; i >= 0 && items.length < 60; i--) {
+      const e = db.events[i];
+      if (e.user === u.key && text[e.type]) items.push({ t: e.t, type: e.type, ...text[e.type](e) });
+    }
+    return { items };
+  },
+
   "POST /api/redeem": (_, b, ctx) => {
     const u = requireUser(ctx);
     const item = db.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
@@ -873,6 +981,10 @@ Object.assign(routes, {
         .sort((a, b) => b.pointsEarned - a.pointsEarned),
       products: routes["GET /api/state"]({}, {}, {}).products,
       shop: db.shop,
+      // Ads: est. revenue only for network campaigns (completed views × eCPM ÷ 1,000; simulated network).
+      ads: db.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
+        completionRate: a.stats.plays ? a.stats.completions / a.stats.plays : null, ctr: a.stats.impressions ? a.stats.clicks / a.stats.impressions : null })),
+      adDailyCap: AD_DAILY_CAP,
       ai: {
         // All-time totals (db.aiTotals); the in-memory log only holds the newest calls.
         calls: db.aiTotals.calls, ok: db.aiTotals.ok, failed: db.aiTotals.calls - db.aiTotals.ok,
@@ -1015,6 +1127,36 @@ Object.assign(routes, {
     fail(404, "Coupon not found");
   },
 
+  // Launch or edit an ad campaign. source "network": served by a partner ad network (simulated; eCPM = what the
+  // network would pay per 1,000 completed views). source "own": the brand's own ad (a card built here, or an image
+  // or video at an https link). Links must be https.
+  "POST /api/admin/ad": (_, b) => {
+    const https = (v, what) => { const x = String(v || "").trim(); if (!x) return ""; try { const u = new URL(x); if (u.protocol !== "https:") throw 0; return u.href; } catch { fail(400, `${what} must be an https:// link`); } };
+    const name = String(b.name || "").trim().slice(0, 60) || fail(400, "Campaign needs a name");
+    const source = b.source === "network" ? "network" : "own";
+    const c = b.creative || {};
+    const type = ["card", "image", "video"].includes(c.type) ? c.type : "card";
+    const creative = {
+      type, emoji: String(c.emoji || "📣").slice(0, 4), headline: String(c.headline || name).trim().slice(0, 60), body: String(c.body || "").trim().slice(0, 160),
+      cta: String(c.cta || "Learn more").trim().slice(0, 24), url: https(c.url, "The ad's link"), media: type === "card" ? "" : https(c.media, "The image or video link"),
+      color: /^#[0-9a-f]{6}$/i.test(c.color || "") ? c.color : "#7c5cff",
+    };
+    if (type !== "card" && !creative.media) fail(400, "Add the https link of the image or video");
+    const fields = { name, source, network: source === "network" ? "Demo Ad Network (simulated)" : null, seconds: Math.min(30, Math.max(5, num(b.seconds, 15))), ecpm: source === "network" ? Math.min(50, Number(b.ecpm) >= 0 ? Number(b.ecpm) : 8) : 0, creative };
+    if (b.id) Object.assign(db.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found"), fields);
+    else db.ads.unshift({ id: "ad-" + crypto.randomBytes(4).toString("hex"), status: "active", stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: Date.now(), ...fields });
+    log(b.id ? "ad_updated" : "ad_launched", { name });
+    save();
+    return { ok: true };
+  },
+  "POST /api/admin/ad/status": (_, b) => {
+    const ad = db.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found");
+    ad.status = b.status === "paused" ? "paused" : "active";
+    log("ad_" + ad.status, { name: ad.name });
+    save();
+    return { ok: true };
+  },
+
   // Reports: the coins economy, every coupon with its status, and points given per Earn action per contest.
   // Worked out from what each player record keeps (wallet history, coupons) and per-contest tallies, so nothing
   // depends on how much of the activity log is in memory.
@@ -1053,6 +1195,7 @@ Object.assign(routes, {
         referrals: users.reduce((s, u) => s + (u.stats.referrals || 0), 0),
         purchases: users.reduce((s, u) => s + (u.stats.purchases || 0), 0),
         quizPlays: users.reduce((s, u) => s + (u.stats.quizPlays || 0), 0),
+        adsWatched: users.reduce((s, u) => s + (u.stats.adsWatched || 0), 0),
         playersWithStreak: users.filter((u) => u.streak?.last).length,
       },
       winners: db.contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: c.winners || [] })),
@@ -1091,6 +1234,7 @@ function securityHeaders(res) {
     "script-src 'self' 'unsafe-inline' https://us-assets.i.posthog.com", // inline handlers + PostHog
     "connect-src 'self' https://us.i.posthog.com https://us-assets.i.posthog.com",
     "img-src 'self' data: https:",
+    "media-src 'self' https:", // brands' own video ads (https links only)
     "style-src 'self' 'unsafe-inline'",
     "worker-src 'self' blob:", // PostHog session replay
     "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'",

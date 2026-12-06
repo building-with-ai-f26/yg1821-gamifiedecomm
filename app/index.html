@@ -72,6 +72,17 @@ tr.demo td{opacity:.6}
 .wfs .n{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;align-items:center;justify-content:center;font-weight:800;font-size:12px;margin-right:6px}
 .mini{border:1.5px dashed #3a3e6e;border-radius:10px;padding:8px 10px;margin:8px 0 10px;font-size:12px;color:var(--mut)}
 .mini .icons{font-size:16px;letter-spacing:3px}
+/* My Profile */
+.avatar{width:58px;height:58px;border-radius:50%;background:var(--acc);display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800;color:#fff;flex:none}
+.pkpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin:12px 0}
+.pkpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}.pkpi small{color:var(--mut);display:block}.pkpi b{font-size:20px}
+.tl{list-style:none;padding:0;margin:0}.tl li{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)}.tl li:last-child{border:0}
+.tl .ic{font-size:18px;width:26px;text-align:center}.tl .tx{flex:1}.tl .tx small{color:var(--mut);display:block}.tl .amt{white-space:nowrap;font-weight:700}
+/* Ads */
+.adcreative{border-radius:14px;min-height:190px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;color:#fff;margin:10px 0}
+.adcreative .em{font-size:46px}.adcreative h2{margin:8px 0 4px}.adcreative p{margin:0;opacity:.92}
+.adcreative img,.adcreative video{max-width:100%;max-height:240px;border-radius:10px}
+.adbar{height:8px;border-radius:6px;background:var(--line);overflow:hidden;margin:10px 0}.adbar i{display:block;height:100%;width:0;background:var(--ok);transition:width .25s linear}
 .banner{background:linear-gradient(135deg,#2a1f6b,#4b2a8a);border:1px solid var(--acc);border-radius:14px;padding:14px 16px;margin-bottom:12px}
 .faq summary{cursor:pointer;font-weight:700;padding:8px 0}.faq p{margin:0 0 10px;color:var(--mut)}
 .consent{font-size:11px;color:var(--mut);margin-top:16px}
@@ -91,7 +102,7 @@ tr.demo td{opacity:.6}
 <aside>
  <div class="logo"><span>CX</span><span id="brandname" style="background:none;padding:0">GlowCart</span> League</div>
  <div class="live" title="Leaderboards update live"><i id="livedot"></i>Live leaderboards</div>
- <div class="me"><b id="uname">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && D.me ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
+ <div class="me"><b id="uname" onclick="D && D.me && go('profile')" style="cursor:pointer" title="My Profile">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && D.me ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
  <div class="nav">
   <div class="sec">Contests</div>
   <button data-s="contests" class="on" onclick="go('contests')">🏅 Contests</button>
@@ -99,6 +110,8 @@ tr.demo td{opacity:.6}
   <button data-s="general" onclick="go('general')">🥇 Leaderboards</button>
   <div class="sec">Earn & Spend</div>
   <button data-s="shop" onclick="go('shop')">🎁 Rewards Shop</button>
+  <div class="sec">You</div>
+  <button data-s="profile" onclick="go('profile')">👤 My Profile</button>
   <button data-s="wallet" onclick="go('wallet')">👛 My Wallet</button>
   <button data-s="coupons" onclick="go('coupons')">🎟️ My Coupons</button>
   <div class="sec">Help</div>
@@ -145,6 +158,11 @@ tr.demo td{opacity:.6}
  <div id="shopbody"></div>
 </section>
 
+<section class="screen" id="s-profile">
+ <h1>👤 My Profile</h1>
+ <div id="profilebody"></div>
+</section>
+
 <section class="screen" id="s-wallet">
  <h1>👛 My Wallet</h1>
  <div class="stats"><div class="card" style="margin:0"><small class="mut">Balance</small><b class="price" id="wbal">0</b></div><div class="card" style="margin:0"><small class="mut">Coins earned</small><b class="up" id="wearn">0</b></div><div class="card" style="margin:0"><small class="mut">Coins spent</small><b class="down" id="wspent">0</b></div></div>
@@ -176,6 +194,7 @@ tr.demo td{opacity:.6}
 </main></div>
 
 <div class="toast" id="toast"></div>
+<div class="modal" id="admodal"><div class="card" id="adcard" style="max-width:440px;width:100%"></div></div>
 <div class="modal" id="quizmodal"><div class="card" id="quizcard"></div></div>
 
 <script>
@@ -208,7 +227,7 @@ async function refresh() {
 // Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
 // Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
 let liveWaiting = false, liveTimer = null;
-const busy = () => QZ || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+const busy = () => QZ || AD || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 function liveRefresh() {
   if (busy()) { liveWaiting = true; return; }
   liveWaiting = false;
@@ -241,6 +260,7 @@ async function act(fn) { try { return await fn(); } catch (e) { toast(e.message,
 
 function go(s) {
   if (s === "howto") { try { localStorage.setItem("crx_seen_howto", "1"); } catch (e) {} track("howto_viewed"); }
+  if (s === "profile") { loadHistory(); track("profile_viewed"); }
   document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on");
   document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s || (s === "detail" && b.dataset.s === "contests")));
   window.scrollTo(0, 0);
@@ -397,6 +417,7 @@ function render() {
   $("adminlink").style.display = me && me.isAdmin ? "block" : "none";
   $("needreg").style.display = me ? "none" : "block";
   renderNewHere(); renderHelp();
+  if ($("s-profile").classList.contains("on")) renderProfile();
 
   // Contest lobby
   $("contestlist").innerHTML = D.contests.map((c) => {
@@ -472,6 +493,7 @@ function render() {
     const ptsFor = (type) => { const hits = joinedLive.map((id) => C(id).scoring[type] || 0).filter((x) => x > 0); return hits.length ? `+${hits.reduce((s, x) => s + x, 0)} pts · ${hits.length} contest${hits.length > 1 ? "s" : ""}` : "no joined contest scores this"; };
     const done = (t, pid) => me && me.done[`${t}:${pid}`];
     $("shopbody").innerHTML = (!me ? `<div class="card">Sign in and join a contest to earn points. <button class="btn sm" onclick="signIn()">Sign in</button></div>` : !joinedLive.length ? `<div class="card">Join a contest first; points only count in contests you've joined. <button class="btn sm" onclick="go('contests')">Browse contests</button></div>` : "")
+      + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
       + `<div class="grid">${D.products.map((p) => { PS[p.id] ??= { open: false, stars: 0 }; const s = PS[p.id];
         return `<div class="card prod"><div class="img">${p.emoji}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">₹${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
          <button class="btn acc" style="width:100%;margin-top:8px" onclick="PS['${p.id}'].open=!PS['${p.id}'].open;render()">${s.open ? "▲ Hide" : "▼ Earn points on this product"}</button>
@@ -496,6 +518,105 @@ function render() {
   $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop to get a coupon.</span>';
 }
 
+// ---------- My Profile (Build 5) ----------
+let PH = null; // the player's game history from /api/me/history
+async function loadHistory() {
+  if (!D || !D.me) { PH = null; renderProfile(); return; }
+  try { PH = (await api("/api/me/history")).items; } catch (e) { PH = []; }
+  renderProfile();
+}
+const agoText = (t) => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+function renderProfile() {
+  const me = D && D.me;
+  if (!me) { $("profilebody").innerHTML = `<div class="card">Sign in to see your profile, stats and game history. <button class="btn sm" onclick="signIn()">Sign in</button></div>`; return; }
+  const st = me.stats, live = Object.keys(me.joined).filter((id) => C(id) && C(id).status === "live");
+  const ended = Object.keys(me.joined).filter((id) => C(id) && C(id).status !== "live");
+  const photos = Object.keys(me.done || {}).filter((k) => k.startsWith("photo:")).length;
+  const acc = st.quizPlays ? Math.round((st.quizCorrect / Math.max(1, st.quizPlays * 5)) * 100) : null;
+  const activeCoupons = me.coupons.filter((c) => c.status !== "used").length;
+  const k = (l, v, sub) => `<div class="pkpi"><small>${l}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  const row = (id) => { const c = C(id), j = me.joined[id]; return `<tr><td><b>${esc(c.name)}</b><br><small class="mut">${c.status === "live" ? `${timeLeft(c)} left` : "Ended"}</small></td><td>${fmt(j.points)}</td><td>${j.rank ? "#" + j.rank : "—"}</td><td><button class="btn ghost sm" onclick="openC('${id}','leaderboard')">Leaderboard</button></td></tr>`; };
+  $("profilebody").innerHTML = `
+  <div class="card"><div style="display:flex;gap:14px;align-items:center">
+    <div class="avatar">${esc((me.name || "?")[0].toUpperCase())}</div>
+    <div style="flex:1"><h2 style="margin:0">${esc(me.name)}</h2><small class="mut">${esc(me.email || "")} · playing since ${new Date(me.createdAt || Date.now()).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</small></div>
+    <button class="btn ghost sm" onclick="editName()">Edit name</button></div></div>
+  <div class="pkpis">
+    ${k("🪙 Coins", fmt(me.coins), `<a href="#" onclick="go('wallet');return false">wallet →</a>`)}
+    ${k("⭐ Points earned", fmt(st.pointsEarned), "all contests")}
+    ${k("🏅 Live contests", `${live.length}/${D.maxActiveContests}`, `${st.contestsJoined} joined in all`)}
+    ${k("🔥 Login streak", `Day ${me.streak?.day || 0}`, `best ${me.streak?.best || 0}`)}
+    ${k("🎟️ Coupons", activeCoupons, `<a href="#" onclick="go('coupons');return false">${me.coupons.length} in all →</a>`)}
+    ${k("📺 Ads today", `${me.adsLeftToday} left`, "of 5 a day")}
+  </div>
+  <div class="two">
+    <div class="card"><h2 style="margin-top:0">My contests</h2>${live.length + ended.length ? `<table><tr><th>Contest</th><th>Points</th><th>Rank</th><th></th></tr>${[...live, ...ended].map(row).join("")}</table>` : `<p class="mut">You haven't joined a contest yet. <a href="#" onclick="go('contests');return false">Browse contests →</a></p>`}</div>
+    <div class="card"><h2 style="margin-top:0">My stats</h2><table>
+      <tr><td>🧠 Quiz plays</td><td><b>${fmt(st.quizPlays)}</b>${acc != null ? ` <small class="mut">· ${fmt(st.quizCorrect)} correct (${acc}%)</small>` : ""}</td></tr>
+      <tr><td>✍️ Reviews</td><td><b>${fmt(st.reviews)}</b></td></tr><tr><td>⭐ Ratings</td><td><b>${fmt(st.ratings)}</b></td></tr>
+      <tr><td>📷 Photo reviews</td><td><b>${fmt(photos)}</b></td></tr><tr><td>👥 Referrals</td><td><b>${fmt(st.referrals)}</b></td></tr>
+      <tr><td>🛒 Coupon purchases</td><td><b>${fmt(st.purchases)}</b></td></tr><tr><td>📺 Ads watched</td><td><b>${fmt(st.adsWatched || 0)}</b></td></tr>
+      <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(Math.max(0, st.coinsEarned - 500))}</b></td></tr></table></div>
+  </div>
+  <div class="card"><h2 style="margin-top:0">🕹️ Game history</h2>${PH == null ? '<p class="mut">Loading…</p>' : PH.length ? `<ul class="tl">${PH.map((h) => `<li><span class="ic">${h.icon}</span><span class="tx">${esc(h.text)}${h.contest && h.type === "points" ? ` <span class="mut">in ${esc(h.contest)}</span>` : ""}<small>${agoText(h.t)}</small></span>${h.points ? `<span class="amt up">+${fmt(h.points)} pts</span>` : h.coins ? `<span class="amt ${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : "−"}${fmt(Math.abs(h.coins))} 🪙</span>` : ""}</li>`).join("")}</ul>` : '<p class="mut">Nothing yet. Join a contest and play!</p>'}</div>`;
+}
+
+// ---------- Ads (Build 5, simulated): watch to the end for points in contests that score ads ----------
+let AD = null; // { viewId, seconds, ad, points, started, done, timer }
+async function watchAd() {
+  if (!ME) return signIn();
+  await act(async () => {
+    const r = await api("/api/ads/start", {});
+    AD = { ...r, started: false, done: false };
+    track("ad_served", { source: r.ad.source });
+    $("admodal").style.display = "flex"; drawAd();
+  });
+}
+function adCreative(a) {
+  const c = a.creative;
+  if (c.type === "image") return `<div class="adcreative" style="background:#111"><img src="${esc(c.media)}" alt="${esc(c.headline)}"><h2>${esc(c.headline)}</h2><p>${esc(c.body)}</p></div>`;
+  if (c.type === "video") return `<div class="adcreative" style="background:#111"><video id="advideo" src="${esc(c.media)}" muted playsinline ${AD.started ? "autoplay" : ""}></video><h2>${esc(c.headline)}</h2></div>`;
+  return `<div class="adcreative" style="background:linear-gradient(135deg,${esc(c.color)},#1b1e38)"><div class="em">${esc(c.emoji)}</div><h2>${esc(c.headline)}</h2><p>${esc(c.body)}</p></div>`;
+}
+function drawAd() {
+  if (!AD) return;
+  const pts = AD.points.reduce((s, p) => s + p.points, 0);
+  const left = AD.started ? Math.max(0, Math.ceil((AD.endAt - Date.now()) / 1000)) : AD.seconds;
+  $("adcard").innerHTML = `<div class="row"><span class="mut" style="font-size:12px">Sponsored · ${AD.ad.source === "network" ? esc(AD.ad.network) : `${esc(D.brand.name)}`}</span><button class="btn ghost sm" onclick="closeAd()">✕</button></div>
+    ${adCreative(AD.ad)}
+    <div class="adbar"><i id="adprog" style="width:${AD.started ? Math.min(100, 100 - (left / AD.seconds) * 100) : 0}%"></i></div>
+    <div class="row"><button class="btn ghost sm" onclick="adClick()">${esc(AD.ad.creative.cta)} ↗</button>
+    ${AD.done ? `<button class="btn" onclick="claimAd()">Claim ${pts ? `+${pts} pts` : "and close"}</button>` : AD.started ? `<span class="mut" id="adleft">${left}s left</span>` : `<button class="btn" onclick="playAd()">▶ Play (${AD.seconds}s)</button>`}</div>
+    <p class="note" style="margin-bottom:0">${pts ? `Watch to the end: +${pts} pts in ${AD.points.map((p) => esc(p.contest)).join(", ")}.` : "None of your joined contests score ads, so this one is just for fun."} Up to 5 ads a day.</p>`;
+}
+async function playAd() {
+  await act(async () => {
+    await api("/api/ads/play", { viewId: AD.viewId });
+    AD.started = true; AD.endAt = Date.now() + AD.seconds * 1000; drawAd();
+    const v = $("advideo"); if (v) v.play().catch(() => {});
+    AD.timer = setInterval(() => {
+      if (!AD) return;
+      const left = Math.max(0, Math.ceil((AD.endAt - Date.now()) / 1000));
+      if ($("adleft")) $("adleft").textContent = `${left}s left`;
+      if ($("adprog")) $("adprog").style.width = Math.min(100, 100 - ((AD.endAt - Date.now()) / (AD.seconds * 1000)) * 100) + "%";
+      if (Date.now() >= AD.endAt) { clearInterval(AD.timer); AD.done = true; drawAd(); }
+    }, 250);
+  });
+}
+async function adClick() {
+  await act(async () => { const r = await api("/api/ads/click", { viewId: AD.viewId }); track("ad_clicked", { source: AD.ad.source }); if (r.url) window.open(r.url, "_blank", "noopener"); });
+}
+async function claimAd() {
+  await act(async () => {
+    const r = await api("/api/ads/complete", { viewId: AD.viewId });
+    const total = r.credited.reduce((s, x) => s + x.points, 0);
+    track("ad_completed", { points: total, contests_credited: r.credited.length });
+    toast(total ? `📺 +${total} points across ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : "Thanks for watching!");
+    closeAd();
+  });
+}
+function closeAd() { if (AD?.timer) clearInterval(AD.timer); AD = null; $("admodal").style.display = "none"; refresh(); }
+
 // ---------- Help pages: How to Play, Game modes, About (Build 5) ----------
 // Numbers come from the live contests, so the pages always match what the brand admin set.
 const MODES = {
@@ -515,7 +636,7 @@ const endDate = (c) => new Date(c.endsAt).toLocaleDateString(undefined, { day: "
 function renderHelp() {
   const live = D.contests.filter((c) => c.status === "live");
   const brand = esc(D.brand.name);
-  const where = { review: "Rewards Shop → Earn", photo: "Rewards Shop → Earn", rating: "Rewards Shop → Earn", referral: "Rewards Shop → Earn", purchase: "Rewards Shop → Earn", quiz_correct: "Contest → Play quiz", quiz_perfect: "Contest → Play quiz", streak: "Just open the app each day" };
+  const where = { review: "Rewards Shop → Earn", photo: "Rewards Shop → Earn", rating: "Rewards Shop → Earn", referral: "Rewards Shop → Earn", purchase: "Rewards Shop → Earn", ad: "Rewards Shop → Earn → Watch an ad", quiz_correct: "Contest → Play quiz", quiz_perfect: "Contest → Play quiz", streak: "Just open the app each day" };
   const scoreTable = `<div class="tw"><table><tr><th>Action</th><th>Where</th>${live.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr>
     ${Object.entries(D.actions).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
   const quizC = live.filter((c) => c.quiz.enabled);
@@ -540,7 +661,7 @@ function renderHelp() {
     <figure><div class="phone"><div class="bar"><b>🎁 Rewards Shop</b><span><u>Earn</u> · Redeem</span></div>
       <div class="wb"><b>${p0 ? esc(p0.emoji + " " + p0.name) : "Serum"}</b></div>
       <div class="wb hi">✍️ Write a review (30+ words)<br><span class="wbtn hi" style="margin-top:4px">Submit</span></div>
-      <div class="wb">⭐⭐⭐⭐⭐ Rate it · 🛒 Buy with coupon · 👥 Refer</div>
+      <div class="wb">⭐⭐⭐⭐⭐ Rate it · 🛒 Buy · 👥 Refer · 📺 Watch an ad</div>
       <div class="wtoast">+${revPts || 10} pts in ${revN || 2} contest${(revN || 2) > 1 ? "s" : ""}</div></div>
       <figcaption><span class="n">3</span><b>Earn points with products</b>One review scores in every joined contest that counts reviews.</figcaption></figure>
 
@@ -584,6 +705,8 @@ function renderHelp() {
 
   <div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. Days follow India time. Joined a contest later in the day? It still gets today's bonus.</p></div>
 
+  <div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand} or its ad partners; tapping the ad's link is optional.</p></div>
+
   <div class="card"><h2 style="margin-top:0">🏅 Leaderboards and who wins</h2><ol class="howto">
     <li><b>Most points wins.</b> Each contest ranks its real players by points.</li>
     <li><b>Ties:</b> on equal points, whoever reached that score first ranks higher.</li>
@@ -608,18 +731,19 @@ function renderHelp() {
 
   $("modesbody").innerHTML = `<div class="grid">${Object.entries(MODES).map(([k, m]) => { const cs = live.filter((c) => modeOf(c) === k);
     // A mini drawing of the mode: how you get in, what scores, how long it runs (from its first live contest).
-    const ex = cs[0], ICON = { quiz_correct: "🧠", review: "✍️", photo: "📷", rating: "⭐", referral: "👥", purchase: "🛒", streak: "🔥" };
+    const ex = cs[0], ICON = { quiz_correct: "🧠", review: "✍️", photo: "📷", rating: "⭐", referral: "👥", purchase: "🛒", ad: "📺", streak: "🔥" };
     const scores = ex ? Object.keys(ICON).filter((k) => (ex.scoring[k] || 0) > 0) : [];
     const mini = ex ? `<div class="mini"><div class="row"><span class="wtag">${esc(entryText(ex))}</span><span>⏳ ${timeLeft(ex)} left</span></div>
       <div style="margin-top:6px">Scores: <span class="icons">${scores.map((k) => `<span title="${esc(D.actions[k] || k)}">${ICON[k]}</span>`).join("") || "—"}</span></div>
       <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${fmt(p.coins)}`; }).join(" · ")} coins</div></div>` : "";
     return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${m.how}</p>${mini}
       ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${fmt(c.prizes[0].coins)} coins${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
-   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review · 📷 photo review · ⭐ star rating · 👥 referral · 🛒 coupon purchase · 🔥 daily streak</p><div class="steps">
+   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review · 📷 photo review · ⭐ star rating · 👥 referral · 🛒 coupon purchase · 📺 sponsored ad · 🔥 daily streak</p><div class="steps">
     <div class="step"><b>🧠 AI trivia quiz</b><p>5 fresh questions per play: brand, industry and general knowledge.</p></div>
     <div class="step"><b>⭐ Product actions</b><p>Reviews, photos, ratings, referrals and purchases in the Rewards Shop.</p></div>
     <div class="step"><b>🔥 Daily streak</b><p>Bonus points on days 1, 3, 5 and 7 for showing up.</p></div>
-    <div class="step"><b>🔜 Coming next</b><p>More game types and ad rewards are on the roadmap. Not live yet.</p></div>
+    <div class="step"><b>📺 Sponsored ads</b><p>Watch a short ad to the end for points in contests that score ads (up to 5 a day).</p></div>
+    <div class="step"><b>🔜 Coming next</b><p>More game types are on the roadmap. Not live yet.</p></div>
    </div></div>`;
 
   $("aboutbody").innerHTML = `
