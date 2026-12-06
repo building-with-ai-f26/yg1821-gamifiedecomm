@@ -219,6 +219,9 @@ async function api(path, body) {
 }
 async function refresh() {
   D = await api("/api/state");
+  // Live contests first (soonest-ending first); ended ones after, most recently ended first.
+  D.contests.sort((a, b) => (a.status === "live") !== (b.status === "live") ? (a.status === "live" ? -1 : 1)
+    : a.status === "live" ? a.endsAt - b.endsAt : b.endsAt - a.endsAt);
   ME = D.me ? D.me.key : null;
   if (ME && identified !== ME) { try { posthog.identify(ME, { name: D.me.name }); } catch (e) {} identified = ME; }
   render();
