@@ -327,6 +327,8 @@ async function checkCode(ev) {
     await api("/api/auth/code", { email: siEmail, code });
     track("signed_in_with_code");
     closeQuiz(); toast("Signed in"); await refresh();
+    // They tapped Join before signing in: join (and start the quiz) now, or just start it if already joined.
+    if (pendingJoin) { const id = pendingJoin; pendingJoin = null; D.me?.joined[id] ? (C(id)?.quiz.enabled && startQuiz(id)) : join(id); }
   } catch (e) {
     $("si-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`;
     $("si-code").value = ""; $("si-code").focus(); $("si-cbtn").disabled = false;
@@ -339,9 +341,13 @@ async function editName() {
   const n = prompt("Your name on leaderboards:", D.me.name); if (!n) return;
   await act(async () => { await api("/api/profile", { name: n }); toast("Name updated"); await refresh(); });
 }
+// Demo Day speed-up: tapping Join on a quiz contest joins AND starts the quiz. Signed out? Sign in first, then carry on.
+let pendingJoin = null;
 async function join(id) {
-  if (!ME) return signIn();
-  await act(async () => { const r = await api("/api/join", { contestId: id }); const c = C(id); track("contest_joined", { contest_id: id, entry_type: c.entry.type, streak_bonus: r.streakBonus || 0 }); toast(r.streakBonus ? `Joined ${c.name} · 🔥 +${r.streakBonus} pts today's streak bonus` : `Joined ${c.name}`); await refresh(); });
+  if (!ME) { pendingJoin = id; return signIn(); }
+  const joined = await act(async () => { const r = await api("/api/join", { contestId: id }); const c = C(id); track("contest_joined", { contest_id: id, entry_type: c.entry.type, streak_bonus: r.streakBonus || 0 }); toast(r.streakBonus ? `Joined ${c.name} · 🔥 +${r.streakBonus} pts today's streak bonus` : `Joined ${c.name}`); await refresh(); return true; });
+  const c = C(id);
+  if (joined && c?.quiz.enabled && D.me?.joined[id] && D.me.joined[id].plays < c.quiz.maxPlays) startQuiz(id);
 }
 function openC(id, tab) { activeId = id; detailTab = tab || "prizes"; go("detail"); render(); track("contest_viewed", { contest_id: id }); }
 
@@ -375,7 +381,7 @@ async function startQuiz(id) {
   track("quiz_requested", { contest_id: id, topic: c.quiz.topic, difficulty: c.quiz.difficulty });
   try {
     const q = await api("/api/quiz/start", { contestId: id });
-    QZ = { ...q, contestId: id, i: 0, correct: 0, answered: false };
+    QZ = { ...q, contestId: id, i: 0, correct: 0, answered: false, log: [] };
     track("quiz_started", { contest_id: id, topic: c.quiz.topic, difficulty: c.quiz.difficulty, play: q.play, generation_ms: Math.round(performance.now() - t0) });
     showQuestion();
   } catch (e) {
@@ -403,8 +409,17 @@ async function answer(k) {
     $("opt" + r.correctIndex).classList.add("right"); if (!r.correct) $("opt" + k).classList.add("wrong");
     track("quiz_answered", { contest_id: QZ.contestId, question_index: QZ.i, correct: r.correct, category: QZ.questions[QZ.i].category });
     const last = QZ.i === QZ.questions.length - 1;
-    $("qfeedback").innerHTML = `<p class="${r.correct ? "up" : "down"}"><b>${r.correct ? "✓ Correct!" : "✗ Not quite."}</b> <span class="mut">${esc(r.explanation)}</span></p><button class="btn" onclick="${last ? "finishQuiz()" : "QZ.i++;showQuestion()"}">${last ? "See results" : "Next question →"}</button>`;
+    QZ.log.push({ question: QZ.questions[QZ.i].question, correct: r.correct, answer: QZ.questions[QZ.i].options[r.correctIndex], explanation: r.explanation });
+    $("qfeedback").innerHTML = `<p class="${r.correct ? "up" : "down"}"><b>${r.correct ? "✓ Correct!" : "✗ Not quite."}</b> <span class="mut">${esc(r.explanation)}</span></p><button class="btn" onclick="nextStep()">${last ? "See results" : "Next question →"}</button>`;
+    // Moves on by itself after a moment (no Next tap needed); every explanation is on the results screen.
+    const at = QZ.i; QZ.timer = setTimeout(() => { if (QZ && QZ.i === at) nextStep(); }, 1500);
   } catch (e) { toast(e.message, true); }
+}
+function nextStep() {
+  if (!QZ || QZ.moving) return;
+  clearTimeout(QZ.timer);
+  if (QZ.i === QZ.questions.length - 1) { QZ.moving = true; return finishQuiz(); }
+  QZ.i++; showQuestion();
 }
 async function finishQuiz() {
   try {
@@ -415,6 +430,7 @@ async function finishQuiz() {
     quizModal(`<h2 style="margin-top:0">${r.perfect ? "🏆 Perfect score!" : "Quiz complete"}</h2>
      <div class="stats"><div><b>${r.correct}/${r.total}</b>correct</div><div><b class="price">+${r.points}</b>points</div><div><b>${r.playsLeft}</b>plays left</div></div>
      <p class="mut">Points were added to <b>${esc(c.name)}</b> only.</p>
+     ${QZ.log.length ? `<details style="margin:0 0 12px"><summary class="mut">Review your answers</summary>${QZ.log.map((x, i) => `<p style="margin:8px 0"><b>${x.correct ? "✓" : "✗"} ${i + 1}. ${esc(x.question)}</b><br><span class="mut">${esc(x.answer)}: ${esc(x.explanation)}</span></p>`).join("")}</details>` : ""}
      <div class="row" style="justify-content:flex-start;gap:8px">${r.playsLeft > 0 ? `<button class="btn" onclick="startQuiz('${c.id}')">Play again</button>` : ""}<button class="btn ghost" onclick="closeQuiz();openC('${c.id}','leaderboard')">See leaderboard</button></div>`);
   } catch (e) { toast(e.message, true); }
 }
