@@ -1097,6 +1097,20 @@ Object.assign(routes, {
     return { paid: endContest(c, "manual") };
   },
 
+  // Demo players for a contest, so a brand-new board isn't empty in a live demo. They show with a "Demo" tag, have no rank
+  // and never win prizes (see standings()). Points spread evenly from maxPoints down; count 0 removes them.
+  "POST /api/admin/contest/demo-players": (_, b) => {
+    const c = contestById(b.id);
+    const names = ["Jordan P", "Emily R", "Chris T", "Maya L", "Tyler B", "Ava K", "Noah S", "Olivia M", "Ethan W", "Sophia G", "Liam H", "Zoe C", "Mason D", "Chloe F", "Lucas N"];
+    const count = Math.min(names.length, Math.max(0, num(b.count, 10))), max = Math.max(10, num(b.maxPoints, 250));
+    const taken = new Set(Object.values(db.users).map((u) => u.name.toLowerCase()));
+    c.seedPlayers = names.filter((n) => !taken.has(n.toLowerCase())).slice(0, count)
+      .map((name, i, all) => ({ name, points: Math.round((max - (i * (max - 30)) / Math.max(1, all.length - 1)) / 5) * 5, seeded: true }));
+    log("contest_updated", { contestId: c.id });
+    save();
+    return { demoPlayers: c.seedPlayers };
+  },
+
   // Quiz questions of one contest for the brand admin: every ready set in the pool (with the right answer) plus how
   // players did on each question so far (from the quiz_answer log). Admin only, so the answer key never reaches players.
   "GET /api/admin/questions": (q) => {

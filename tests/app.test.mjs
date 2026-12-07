@@ -435,3 +435,14 @@ test("balanced difficulty picks 1 easy, 3 medium and 1 hard when the AI offers t
   assert.deepEqual([n("difficulty", "easy"), n("difficulty", "medium"), n("difficulty", "hard")], [1, 3, 1]);
   assert.deepEqual([n("category", "brand"), n("category", "industry")], [3, 2]);
 });
+test("admin can add demo players to a contest: shown with no rank, never paid", async () => {
+  const id = await launch(admin, "Demo Players Test", { scoring: { purchase: 10 }, prizes: [{ upTo: 3, coins: 100 }] });
+  const r = await call("/api/admin/contest/demo-players", { id, count: 5, maxPoints: 200 }, admin);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.demoPlayers.map((p) => p.points), [200, 160, 115, 75, 30]);
+  const c = await board(id, alice);
+  assert.ok(c.leaderboard.every((x) => x.demo && x.rank === null && !x.prize));
+  assert.equal((await call("/api/admin/contest/demo-players", { id, count: 5 }, alice)).status, 403);
+  const end = await call("/api/admin/contest/end", { id }, admin);
+  assert.deepEqual(end.data.paid, [], "demo players are never paid");
+});
