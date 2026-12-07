@@ -41,6 +41,9 @@ const PRICES = {
   "claude-opus-5-5": [4, 20],
 };
 
+// All API calls per connection per minute. A class on one Wi-Fi shares an IP, and 50 open pages reloading
+// leaderboards after live changes make ~1,000 calls a minute between them.
+const API_PER_IP_PER_MIN = 3000;
 const MAX_ACTIVE_CONTESTS = 5; // a player can be in at most 5 live contests at once
 const WELCOME_COINS = 500; // demo starting balance so the Rewards Shop and coin-entry contests are usable
 
@@ -297,7 +300,7 @@ function save() { changes++; store.save(db); notifyLive(); }
 // (at most once a second) and pages reload /api/state, so leaderboards and points move without a refresh.
 // One-way and built into Node and browsers: no websocket library needed. The message carries no data about players.
 const liveClients = new Set();
-const LIVE_MAX = 500, LIVE_PER_IP = 20; // classmates on one Wi-Fi share an IP
+const LIVE_MAX = 500, LIVE_PER_IP = 100; // a whole class on one Wi-Fi shares an IP (Demo Day: 30-50 phones)
 function openLive(req, res, ip) {
   let fromIp = 0;
   for (const c of liveClients) if (c.ip === ip) fromIp++;
@@ -487,8 +490,8 @@ async function generateQuiz({ topic, difficulty, count, avoid = [], contestId = 
 // Each contest keeps a few ready-made quiz sets, so most plays start instantly with no AI wait.
 // A set can be served to many players (cheaper per play), but never to a player who has seen any of its questions.
 // Sets are written by the same generateQuiz() rules, kept server-side with their answer key, and refilled in the background.
-const POOL_TARGET = 6; // ready sets per contest
-const POOL_MAX_USES = 25; // retire a set after this many plays so questions stay fresh
+const POOL_TARGET = 12; // ready sets per contest (enough for a class of 50 to start every play instantly)
+const POOL_MAX_USES = 60; // retire a set after this many plays so questions stay fresh
 const poolKey = (c) => `${c.quiz.topic}|${c.quiz.difficulty}|${c.quiz.questions}`;
 function poolFor(c) {
   // Changing the contest's quiz settings starts a fresh pool.
@@ -515,22 +518,30 @@ function addToPool(c, questions) {
   const pool = poolFor(c);
   if (pool.sets.length < POOL_TARGET) pool.sets.push({ questions, uses: 1, t: Date.now() });
 }
-const refilling = new Set();
-// Adds one set in the background (never makes a player wait). Counts toward AI_DAILY_LIMIT and is logged in db.aiUsage.
-async function refillPool(c) {
-  if (refilling.has(c.id) || c.status !== "live" || !c.quiz.enabled || !process.env.ANTHROPIC_API_KEY) return;
+const refilling = new Map(); // contestId -> the refill in progress (one AI call per contest at a time)
+// Adds sets in the background until the pool is full (never makes a player wait unless the pool is empty).
+// Counts toward AI_DAILY_LIMIT and is logged in db.aiUsage. Returns the refill in progress, so callers can wait for it.
+function refillPool(c) {
+  if (refilling.has(c.id)) return refilling.get(c.id);
+  if (c.status !== "live" || !c.quiz.enabled || !process.env.ANTHROPIC_API_KEY) return Promise.resolve();
   const pool = poolFor(c);
-  if (pool.sets.length >= POOL_TARGET) return;
-  refilling.add(c.id);
-  try {
-    const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question)).slice(-60);
-    const questions = await generateQuiz({ topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
-    if (db.pools[c.id] === pool) { pool.sets.push({ questions, uses: 0, t: Date.now() }); save(); }
-  } catch (err) {
-    console.error(`[pool] refill for ${c.id} failed:`, err.message);
-  } finally {
-    refilling.delete(c.id);
-  }
+  if (pool.sets.length >= POOL_TARGET) return Promise.resolve();
+  const job = (async () => {
+    let ok = false;
+    try {
+      const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question)).slice(-60);
+      const questions = await generateQuiz({ topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
+      if (db.pools[c.id] === pool) { pool.sets.push({ questions, uses: 0, t: Date.now() }); save(); ok = true; }
+    } catch (err) {
+      console.error(`[pool] refill for ${c.id} failed:`, err.message);
+    } finally {
+      refilling.delete(c.id);
+    }
+    // Keep going until full, but only after a success (a failing AI service must not loop).
+    if (ok && pool.sets.length < POOL_TARGET) refillPool(c);
+  })();
+  refilling.set(c.id, job);
+  return job;
 }
 // Brand facts or catalog changed: old questions may be wrong now, so start every pool again.
 function clearPools() { db.pools = {}; }
@@ -593,7 +604,7 @@ const routes = {
     // while invalid/junk requests (bots, scripts) get a strict one. Each email is limited separately too.
     const email = auth.normalizeEmail(b.email);
     if (!email) { limit(`login:bad:${ctx.ip}`, 5, 15 * 60_000); fail(400, "Enter a valid email address"); }
-    limit(`login:ip:${ctx.ip}`, 40, 15 * 60_000);
+    limit(`login:ip:${ctx.ip}`, 150, 15 * 60_000); // a class of 50 on one Wi-Fi, with room for resends
     limit(`login:email:${email}`, 3, 15 * 60_000);
     // Housekeeping: forget expired links and sessions.
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.exp < Date.now()) delete db.loginTokens[k];
@@ -606,7 +617,9 @@ const routes = {
     save();
     const link = `${APP_URL}/auth/verify?token=${token}`;
     let sent;
-    try { ({ sent } = await auth.sendMagicLink({ to: email, link, code, brand: db.brand.name })); }
+    // Always "Credexon League" in the email: a real company's name (e.g. Apple) from our sending address looks like
+    // impersonation to spam filters, and the code might never arrive.
+    try { ({ sent } = await auth.sendMagicLink({ to: email, link, code, brand: "Credexon" })); }
     catch { fail(502, "We couldn't send the sign-in email right now. Please try again in a minute."); }
     // Local development only: hand the code and link back so you can test without an email service.
     return { ok: true, sent, ...(!sent && !IS_PROD ? { devLink: link, devCode: code } : {}) };
@@ -615,7 +628,7 @@ const routes = {
   // Step 2 (code): the player types the 4-digit code from the email. 5 wrong tries and the code is void;
   // with 3 code requests per email per 15 minutes, a guesser gets at most ~15 of 10,000 codes per 15 minutes.
   "POST /api/auth/code": (_, b, ctx) => {
-    limit(`code:ip:${ctx.ip}`, 30, 15 * 60_000);
+    limit(`code:ip:${ctx.ip}`, 150, 15 * 60_000); // per-email: 3 codes per 15 min x 5 tries each still applies
     const email = auth.normalizeEmail(b.email);
     const code = String(b.code ?? "").trim();
     if (!email || !/^\d{4}$/.test(code)) fail(400, "Enter the 4-digit code from the email");
@@ -763,7 +776,7 @@ const routes = {
   "POST /api/quiz/start": async (_, b, ctx) => {
     const u = requireUser(ctx), c = contestById(b.contestId);
     limit(`quiz:user:${u.key}`, 10, 10 * 60_000);
-    limit(`quiz:ip:${ctx.ip}`, 100, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
+    limit(`quiz:ip:${ctx.ip}`, 400, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
     const j = u.joined[c.id] || fail(400, "Join this contest first");
     if (c.status !== "live") fail(400, "This contest has ended");
     if (!c.quiz.enabled) fail(400, "This contest has no quiz");
@@ -771,6 +784,8 @@ const routes = {
     const avoid = (u.seen[c.id] || []).slice(-60); // every question this player saw in this contest (5 plays x 5 = 25)
     // Fast path: a ready-made set this player hasn't seen. Otherwise write one now (and keep it for other players).
     let questions = takeFromPool(c, avoid);
+    // Pool empty but a set is being written right now: wait for it instead of starting another AI call.
+    if (!questions && refilling.has(c.id)) { await refilling.get(c.id); questions = takeFromPool(c, avoid); }
     const source = questions ? "pool" : "live";
     if (!questions) {
       questions = await generateQuiz({ topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
@@ -1074,7 +1089,7 @@ Object.assign(routes, {
 
   // Fill a contest's question pool now (one AI call per set), so the first players don't wait.
   "POST /api/admin/pool/refill": async (_, b, ctx) => {
-    limit(`pool:${ctx.user.key}`, 10, 60 * 60_000);
+    limit(`pool:${ctx.user.key}`, 30, 60 * 60_000);
     const c = contestById(b.id);
     if (c.status !== "live" || !c.quiz.enabled) fail(400, "Only live contests with a quiz have a question pool");
     await refillPool(c);
@@ -1319,7 +1334,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (req.method === "GET" && url.pathname === "/api/live") {
     const ip = clientIp(req);
-    try { limit(`api:ip:${ip}`, 300, 60_000); } catch { res.writeHead(429); return res.end(); }
+    try { limit(`api:ip:${ip}`, API_PER_IP_PER_MIN, 60_000); } catch { res.writeHead(429); return res.end(); }
     return openLive(req, res, ip);
   }
   if (url.pathname.startsWith("/api/")) {
@@ -1330,7 +1345,7 @@ const server = http.createServer(async (req, res) => {
     const cookies = [];
     const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c) };
     try {
-      limit(`api:ip:${ctx.ip}`, 300, 60_000); // general cap per visitor
+      limit(`api:ip:${ctx.ip}`, API_PER_IP_PER_MIN, 60_000); // general cap per connection (a class shares one)
       if (req.method === "POST") {
         // CSRF defence: only accept JSON posted from our own pages.
         if (!String(req.headers["content-type"] || "").startsWith("application/json")) fail(415, "Send JSON");

@@ -386,7 +386,7 @@ async function deleteItem(id) {
 // ---------- Question pool ----------
 async function fillPool(id, btn) {
   btn.disabled = true; btn.textContent = "Writing a set…";
-  try { const r = await api("/api/admin/pool/refill", { id }); toast(`Pool now has ${r.sets} ready sets`); } catch (e) { toast(e.message, true); }
+  try { const r = await api("/api/admin/pool/refill", { id }); toast(`Pool now has ${r.sets} ready sets; the rest are being written in the background (about 17 s each)`); } catch (e) { toast(e.message, true); }
   refresh();
 }
 

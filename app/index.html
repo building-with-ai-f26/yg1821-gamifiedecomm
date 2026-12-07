@@ -229,13 +229,15 @@ async function refresh() {
 }
 // Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
 // Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
-let liveWaiting = false, liveTimer = null;
+let liveWaiting = false, liveTimer = null, lastLive = 0;
 const busy = () => QZ || AD || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 function liveRefresh() {
   if (busy()) { liveWaiting = true; return; }
   liveWaiting = false;
-  clearTimeout(liveTimer);
-  liveTimer = setTimeout(() => refresh().catch(() => {}), 200 + Math.random() * 800); // spread the reloads out
+  if (liveTimer) return; // a reload is already coming
+  // Spread the reloads out, and at most one every 3 s per page, so a full classroom doesn't flood the server.
+  const wait = Math.max(200 + Math.random() * 800, 3000 - (Date.now() - lastLive));
+  liveTimer = setTimeout(() => { liveTimer = null; lastLive = Date.now(); refresh().catch(() => {}); }, wait);
 }
 function startLive() {
   if (!window.EventSource) return;
