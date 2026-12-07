@@ -110,7 +110,7 @@ function seedBrand() {
     ],
   };
 }
-const DIFFICULTIES = ["easy", "medium", "hard", "mixed"];
+const DIFFICULTIES = ["easy", "medium", "hard", "mixed", "balanced"]; // balanced = 1 easy, 3 medium, 1 hard per 5
 
 // ---------- Seed data (fictional brand) ----------
 // ---------- Ads (Build 5, simulated) ----------

@@ -427,3 +427,11 @@ test("admin sees each quiz question with its answer and player stats; players ca
   assert.equal(r.data.sets[0].questions[0].answer, "RIGHT");
   assert.equal((await call(`/api/admin/questions?id=${quizId}`, null, qa)).status, 403);
 });
+test("balanced difficulty picks 1 easy, 3 medium and 1 hard when the AI offers them", () => {
+  const mk = (i, category, difficulty) => ({ question: `Balanced q${i}?`, options: ["a", "b", "c", "d"], correct_index: 0, explanation: "x", difficulty, category });
+  const parsed = { questions: [mk(1, "brand", "easy"), mk(2, "brand", "easy"), mk(3, "brand", "medium"), mk(4, "brand", "medium"), mk(5, "industry", "hard"), mk(6, "industry", "medium"), mk(7, "industry", "easy")] };
+  const q = pickQuestions(parsed, { quota: quotaFor("brand_industry", 5), count: 5, difficulty: "balanced" });
+  const n = (k, v) => q.filter((x) => x[k] === v).length;
+  assert.deepEqual([n("difficulty", "easy"), n("difficulty", "medium"), n("difficulty", "hard")], [1, 3, 1]);
+  assert.deepEqual([n("category", "brand"), n("category", "industry")], [3, 2]);
+});
