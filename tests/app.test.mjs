@@ -396,3 +396,34 @@ test("ads: points only after watching to the end, tracked per campaign; admin-on
   assert.ok(h.some((x) => x.type === "points" && x.points === 4 && x.contest === "Ad Test"));
   assert.equal((await call("/api/me/history")).status, 401);
 });
+test("reward prizes (no coins) go to the winner's coupons when the contest ends", async () => {
+  const id = await launch(admin, "Reward Prize Test", { scoring: { purchase: 10 }, prizes: [{ upTo: 1, coins: 0, note: "Free AirPods" }, { upTo: 3, coins: 0, note: "20% off coupon" }] });
+  const rae = await player("rae@test.local");
+  await call("/api/join", { contestId: id }, rae);
+  const product = (await call("/api/state")).data.products[0].id;
+  await call("/api/action", { type: "purchase", productId: product }, rae);
+  const before = await me(rae);
+  const r = await call("/api/admin/contest/end", { id }, admin);
+  assert.deepEqual(r.data.paid.map(({ rank, coins, note }) => ({ rank, coins, note })), [{ rank: 1, coins: 0, note: "Free AirPods" }]);
+  const after = await me(rae);
+  assert.equal(after.coins, before.coins, "no coins for a reward-only prize");
+  assert.match(after.coupons[0].name, /Free AirPods/);
+  assert.match(after.coupons[0].code, /^WIN-/);
+});
+test("brand + industry quiz mix has no general-knowledge questions", () => {
+  assert.deepEqual(quotaFor("brand_industry", 5), { brand: 3, industry: 2, general: 0 });
+});
+test("admin sees each quiz question with its answer and player stats; players can't", async () => {
+  const qa = await player("qa@test.local");
+  await call("/api/join", { contestId: quizId }, qa);
+  const s = await call("/api/quiz/start", { contestId: quizId }, qa);
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  await call("/api/quiz/answer", { quizId: s.data.quizId, index: 0, choice: 0 }, qa);
+  const r = await call(`/api/admin/questions?id=${quizId}`, null, admin);
+  assert.equal(r.status, 200);
+  const all = [...r.data.sets.flatMap((x) => x.questions), ...r.data.earlier];
+  const asked = all.find((q) => q.question === s.data.questions[0].question);
+  assert.ok(asked && asked.answered >= 1, "the answered question shows a play");
+  assert.equal(r.data.sets[0].questions[0].answer, "RIGHT");
+  assert.equal((await call(`/api/admin/questions?id=${quizId}`, null, qa)).status, 403);
+});

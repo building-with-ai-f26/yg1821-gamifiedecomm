@@ -68,6 +68,7 @@ const dayIST = (t = Date.now()) => new Date(t).toLocaleDateString("en-CA", { tim
 // Brand questions may only use facts from the brand profile + catalog; industry and general questions must be well-established facts.
 const TOPICS = {
   mix: "Good mix: brand + industry + general knowledge",
+  brand_industry: "Brand + industry (no general knowledge)",
   brand_mix: "Brand only: story, products & launches",
   brand_story: "Brand only: story & facts",
   brand_products: "Brand only: products & best-sellers",
@@ -76,12 +77,16 @@ const TOPICS = {
   general: "General knowledge only",
 };
 const DEFAULT_TOPIC = "mix";
+// Currencies a brand can price its catalog in (symbol shown to players and used in quiz price questions).
+const CURRENCIES = { USD: "$", GBP: "£", INR: "₹" };
 
 // Brand profile the admin will edit in Build 3 (fictional demo brand).
 function seedBrand() {
   return {
     name: "GlowCart",
     industry: "D2C beauty & lifestyle e-commerce (India)",
+    market: "India",
+    currency: "INR", // product prices and quiz price questions use this currency
     facts: [
       "GlowCart was founded in 2019 in Mumbai, India.",
       "Founders: Ananya Rao and Kabir Mehta.",
@@ -219,6 +224,8 @@ async function load() {
   if (!db) { db = seed(); await loadLogs(); save(); return; }
   // Upgrade older demo data: brand profile + brand-only quiz topics.
   if (!Array.isArray(db.brand?.facts)) db.brand = seedBrand();
+  db.brand.market ??= "India"; // brands before Demo Day were all Indian, priced in rupees
+  db.brand.currency ??= "INR";
   // v3: the default quiz became a brand + industry + general mix.
   if ((db.version || 0) < 3) {
     for (const c of db.contests) if (c.quiz.topic === "brand_mix" && ["winter", "trivia"].includes(c.id)) c.quiz.topic = "mix";
@@ -422,9 +429,9 @@ const PROMPT_VERSION = PROMPT_VERSIONS.includes(process.env.QUIZ_PROMPT_VERSION)
 function brandBrief() {
   const products = db.products.map((p) => {
     const s = db.productStats[p.id];
-    return { name: p.name, category: p.category, price_inr: p.price, details: p.details, purchases: s.purchases, reviews: s.reviews, avg_rating: Math.round(avg(s.ratings) * 10) / 10 };
+    return { name: p.name, category: p.category, [`price_${db.brand.currency.toLowerCase()}`]: p.price, details: p.details, purchases: s.purchases, reviews: s.reviews, avg_rating: Math.round(avg(s.ratings) * 10) / 10 };
   });
-  return { brand: db.brand.name, industry: db.brand.industry, facts: db.brand.facts, products };
+  return { brand: db.brand.name, industry: db.brand.industry, market: db.brand.market, currency: db.brand.currency, facts: db.brand.facts, products };
 }
 
 let client = null;
@@ -551,12 +558,15 @@ function clearPools() { db.pools = {}; }
 function endContest(c, how = "manual") {
   const paid = [];
   for (const p of standings(c)) {
-    if (!p.user || !p.prize?.coins) continue;
+    if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user];
-    u.coins += p.prize.coins; u.stats.coinsEarned += p.prize.coins;
-    u.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${p.prize.note ? " " + p.prize.note : ""}`, coins: p.prize.coins });
-    log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins: p.prize.coins });
-    paid.push({ name: u.name, rank: p.rank, coins: p.prize.coins, note: p.prize.note || "" });
+    const coins = p.prize.coins || 0, note = p.prize.note || "";
+    u.coins += coins; u.stats.coinsEarned += coins;
+    // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
+    if (note) u.coupons.unshift({ code: "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase(), name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
+    u.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, coins });
+    log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note });
+    paid.push({ name: u.name, rank: p.rank, coins, note });
   }
   c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
   c.status = "ended";
@@ -580,7 +590,7 @@ const routes = {
   "GET /api/state": (q, b, ctx) => {
     const me = ctx.user || null;
     return {
-      brand: db.brand,
+      brand: { ...db.brand, symbol: CURRENCIES[db.brand.currency] },
       actions: ACTIONS,
       topics: TOPICS,
       maxActiveContests: MAX_ACTIVE_CONTESTS,
@@ -815,7 +825,7 @@ const routes = {
     if (qz.answers[i] !== undefined) fail(400, "Already answered");
     qz.answers[i] = choice;
     const correct = choice === q.correct;
-    log("quiz_answer", { user: qz.user, contestId: qz.contestId, correct });
+    log("quiz_answer", { user: qz.user, contestId: qz.contestId, correct, q: q.question.slice(0, 200) }); // per-question stats in admin
     return { correct, correctIndex: q.correct, explanation: q.explanation };
   },
 
@@ -1043,7 +1053,7 @@ Object.assign(routes, {
         recent: ai.slice(-10).reverse(),
       },
       recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
-      topics: TOPICS, difficulties: DIFFICULTIES, actions: ACTIONS, brand: db.brand,
+      topics: TOPICS, difficulties: DIFFICULTIES, actions: ACTIONS, currencies: CURRENCIES, brand: { ...db.brand, symbol: CURRENCIES[db.brand.currency] },
     };
   },
 
@@ -1087,6 +1097,27 @@ Object.assign(routes, {
     return { paid: endContest(c, "manual") };
   },
 
+  // Quiz questions of one contest for the brand admin: every ready set in the pool (with the right answer) plus how
+  // players did on each question so far (from the quiz_answer log). Admin only, so the answer key never reaches players.
+  "GET /api/admin/questions": (q) => {
+    const c = contestById(q.id);
+    const stats = new Map();
+    for (const e of db.events) {
+      if (e.type !== "quiz_answer" || e.contestId !== c.id || !e.q) continue;
+      const st = stats.get(e.q) || { answered: 0, right: 0 };
+      st.answered++; if (e.correct) st.right++;
+      stats.set(e.q, st);
+    }
+    const sets = (db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets : []).map((set, i) => ({
+      set: i + 1, uses: set.uses, maxUses: POOL_MAX_USES,
+      questions: set.questions.map((x) => ({ question: x.question, category: x.category, difficulty: x.difficulty, answer: x.options[x.correct], ...(stats.get(x.question.slice(0, 200)) || { answered: 0, right: 0 }) })),
+    }));
+    const inPool = new Set(sets.flatMap((s) => s.questions.map((x) => x.question.slice(0, 200))));
+    // Questions players answered that are no longer in the pool (retired sets, or an older quiz setting).
+    const earlier = [...stats].filter(([text]) => !inPool.has(text)).map(([question, st]) => ({ question, ...st }));
+    return { contest: c.name, topic: TOPICS[c.quiz.topic], difficulty: c.quiz.difficulty, sets, earlier };
+  },
+
   // Fill a contest's question pool now (one AI call per set), so the first players don't wait.
   "POST /api/admin/pool/refill": async (_, b, ctx) => {
     limit(`pool:${ctx.user.key}`, 30, 60 * 60_000);
@@ -1103,6 +1134,8 @@ Object.assign(routes, {
     if (facts.length < 3) fail(400, "Add at least 3 brand facts (one per line)");
     db.brand.name = String(b.name || "").trim().slice(0, 40) || db.brand.name;
     db.brand.industry = String(b.industry || "").trim().slice(0, 100) || db.brand.industry;
+    if (CURRENCIES[b.currency]) db.brand.currency = b.currency;
+    db.brand.market = String(b.market || "").trim().slice(0, 40) || db.brand.market;
     db.brand.facts = facts;
     clearPools();
     log("brand_updated", { facts: facts.length });

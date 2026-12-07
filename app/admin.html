@@ -231,7 +231,7 @@ const EVENT_TEXT = {
   points: (e) => `${e.user} +${e.points} pts in ${cname(e.contestId)} · ${e.reason}`, action: (e) => `${e.user}: ${e.action} on ${e.productId}`,
   quiz_started: (e) => `${e.user} started quiz play ${e.play} in ${cname(e.contestId)}${e.source === "pool" ? " (instant, from pool)" : ""}`, quiz_answer: (e) => `${e.user} answered a quiz question (${e.correct ? "right" : "wrong"})`,
   quiz_completed: (e) => `${e.user} finished a quiz: ${e.correct}/${e.total} → +${e.points} pts`, redeemed: (e) => `${e.user} redeemed an item for ${e.coins} coins`,
-  prize_paid: (e) => `${e.user} won ${e.coins} coins (#${e.rank} in ${cname(e.contestId)})`, contest_launched: (e) => `Contest launched: ${cname(e.contestId)}`,
+  prize_paid: (e) => `${e.user} won ${[e.coins ? e.coins + " coins" : "", e.note || ""].filter(Boolean).join(" + ")} (#${e.rank} in ${cname(e.contestId)})`, contest_launched: (e) => `Contest launched: ${cname(e.contestId)}`,
   contest_updated: (e) => `Contest updated: ${cname(e.contestId)}`, contest_ended: (e) => `Contest ended${e.how === "auto" ? " automatically at its end date" : ""}: ${cname(e.contestId)}`,
   signed_in: (e) => `${e.user} signed in${e.how === "password" ? " (admin password)" : ""}`, checkin: (e) => `${e.user} checked in: day ${e.day} streak${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`, admin_login_failed: () => "Failed admin sign-in attempt",
   brand_updated: (e) => `Brand profile updated (${e.facts} facts)`, product_added: (e) => `Product added: ${e.item}`, product_updated: (e) => `Product updated: ${e.item}`, product_removed: (e) => `Product removed: ${e.item}`,
@@ -258,7 +258,7 @@ function renderReports() {
   $("rp-earn").innerHTML = kinds.length ? `<table><tr><th>Contest</th>${kinds.map((x) => `<th>${KIND_LABEL[x] || esc(x)}</th>`).join("")}<th>Total points</th></tr>${R.earn.map((c) => {
     const total = Object.values(c.tally).reduce((s, t) => s + t.points, 0);
     return `<tr><td><b>${esc(c.name)}</b> <span class="pill ${c.status}">${c.status}</span></td>${kinds.map((x) => { const t = c.tally[x]; return `<td>${t ? `${fmt(t.points)} pts<br><small class="mut">${fmt(t.count)}×</small>` : '<span class="mut">—</span>'}</td>`; }).join("")}<td><b>${fmt(total)}</b></td></tr>`; }).join("")}</table><small class="mut">Points given in each contest by action (count = times credited). One review in 3 joined contests counts once in each.</small>` : '<p class="mut">No points earned yet.</p>';
-  $("rp-winners").innerHTML = R.winners.length ? `<table><tr><th>Contest</th><th>Ended</th><th>Winners paid</th></tr>${R.winners.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td>${c.endedAt ? when(c.endedAt) : "—"}</td><td>${c.winners.length ? c.winners.map((w) => `#${w.rank} ${esc(w.name)}: ${fmt(w.coins)} coins ${esc(w.note || "")}`).join("<br>") : '<span class="mut">No real players won</span>'}</td></tr>`).join("")}</table>` : '<p class="mut">No contest has ended yet.</p>';
+  $("rp-winners").innerHTML = R.winners.length ? `<table><tr><th>Contest</th><th>Ended</th><th>Winners paid</th></tr>${R.winners.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td>${c.endedAt ? when(c.endedAt) : "—"}</td><td>${c.winners.length ? c.winners.map((w) => `#${w.rank} ${esc(w.name)}: ${[w.coins ? fmt(w.coins) + " coins" : "", esc(w.note || "")].filter(Boolean).join(" + ")}`).join("<br>") : '<span class="mut">No real players won</span>'}</td></tr>`).join("")}</table>` : '<p class="mut">No contest has ended yet.</p>';
   $("rp-coupon-totals").textContent = `${R.couponTotals.issued} issued · ${R.couponTotals.used} used`;
   $("rp-coupons").innerHTML = R.coupons.length ? `<table><tr><th>Code</th><th>Item</th><th>Coins</th><th>Player</th><th>Issued</th><th>Status</th><th></th></tr>${R.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${esc(c.item)}</td><td>${c.cost == null ? "—" : fmt(c.cost)}</td><td>${esc(c.player)}<br><small class="mut">${esc(c.email)}</small></td><td>${when(c.t)}</td><td>${c.status === "used" ? `<span class="pill live">used</span><br><small class="mut">${c.usedAt ? when(c.usedAt) : ""}</small>` : '<span class="pill">issued</span>'}</td><td><button class="btn ghost" style="padding:5px 9px" onclick="setCoupon('${esc(c.code)}','${c.status === "used" ? "issued" : "used"}')">${c.status === "used" ? "Undo" : "Mark used"}</button></td></tr>`).join("")}</table>` : '<p class="mut">No coupons yet. Players get one when they redeem coins in the Rewards Shop.</p>';
 }
@@ -283,8 +283,8 @@ function render() {
    <td><b>${esc(c.name)}</b> <span class="pill ${c.status}">${c.status}</span><br><small class="mut">${esc(c.desc)}</small><br><small>${c.status === "live" ? `Ends ${when(c.endsAt)} · pays prizes automatically` : `Ended ${c.endedAt ? when(c.endedAt) : ""}`}</small></td>
    <td>${c.entry.type === "coins" ? `${c.entry.fee} coins` : c.entry.type === "pass" ? "VIP pass" : "Free"}</td>
    <td><small>${Object.entries(c.scoring).filter(([, v]) => v > 0).map(([k, v]) => `${esc(O.actions[k])}: <b>+${v}</b>`).join("<br>") || "—"}</small></td>
-   <td>${c.quiz.enabled ? `<small>${esc(O.topics[c.quiz.topic])}<br>${esc(c.quiz.difficulty)} · ${c.quiz.questions} Qs · ${c.quiz.maxPlays} plays<br>Question pool: <b>${c.pool.sets}/${c.pool.target}</b> ready sets · ${c.pool.fromPool} instant plays</small>${c.status === "live" ? `<br><button class="btn ghost" style="margin-top:6px;padding:5px 9px" onclick="fillPool('${c.id}', this)">+ Fill pool</button>` : ""}` : '<span class="mut">Off</span>'}</td>
-   <td><small>${c.prizes.map((p) => `≤#${p.upTo}: ${fmt(p.coins)} ${esc(p.note || "")}`).join("<br>")}</small></td>
+   <td>${c.quiz.enabled ? `<small>${esc(O.topics[c.quiz.topic])}<br>${esc(c.quiz.difficulty)} · ${c.quiz.questions} Qs · ${c.quiz.maxPlays} plays<br>Question pool: <b>${c.pool.sets}/${c.pool.target}</b> ready sets · ${c.pool.fromPool} instant plays</small>${c.status === "live" ? `<br><button class="btn ghost" style="margin-top:6px;padding:5px 9px" onclick="fillPool('${c.id}', this)">+ Fill pool</button>` : ""} <button class="btn ghost" style="margin-top:6px;padding:5px 9px" onclick="showQuestions('${c.id}')">Questions & stats</button>` : '<span class="mut">Off</span>'}</td>
+   <td><small>${c.prizes.map((p) => `≤#${p.upTo}: ${[p.coins ? fmt(p.coins) + " coins" : "", esc(p.note || "")].filter(Boolean).join(" + ")}`).join("<br>")}</small></td>
    <td style="white-space:nowrap">${c.status === "live" ? `<button class="btn ghost" onclick="editContest('${c.id}')">Edit</button> <button class="btn danger" onclick="endContest('${c.id}')">End & pay</button>` : ""}</td></tr>`).join("")}</table>`;
   $("contestform").innerHTML = editingContest ? contestForm(editingContest) : "";
 
@@ -297,7 +297,7 @@ function render() {
 
   // Brand profile + products
   $("brandfacts").innerHTML = `<b>${esc(O.brand.name)}</b> <span class="pill">${esc(O.brand.industry)}</span><ul>${O.brand.facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`;
-  $("producttable").innerHTML = `<table><tr><th>Product</th><th>Price</th><th>Reviews</th><th>Avg rating</th><th>Purchases</th><th>Details (used by brand quiz)</th><th></th></tr>${O.products.map((p) => `<tr><td>${esc(p.emoji)} <b>${esc(p.name)}</b><br><small class="mut">${esc(p.category)}</small></td><td>₹${fmt(p.price)}</td><td>${p.reviews}</td><td>${p.avgRating}★ (${p.ratingCount})</td><td>${p.purchases}</td><td><small class="mut">${esc(p.details)}</small></td><td style="white-space:nowrap"><button class="btn ghost" onclick="editProduct('${p.id}')">Edit</button> <button class="btn danger" onclick="deleteProduct('${p.id}')">Remove</button></td></tr>`).join("")}</table>`;
+  $("producttable").innerHTML = `<table><tr><th>Product</th><th>Price</th><th>Reviews</th><th>Avg rating</th><th>Purchases</th><th>Details (used by brand quiz)</th><th></th></tr>${O.products.map((p) => `<tr><td>${esc(p.emoji)} <b>${esc(p.name)}</b><br><small class="mut">${esc(p.category)}</small></td><td>${O.brand.symbol}${fmt(p.price)}</td><td>${p.reviews}</td><td>${p.avgRating}★ (${p.ratingCount})</td><td>${p.purchases}</td><td><small class="mut">${esc(p.details)}</small></td><td style="white-space:nowrap"><button class="btn ghost" onclick="editProduct('${p.id}')">Edit</button> <button class="btn danger" onclick="deleteProduct('${p.id}')">Remove</button></td></tr>`).join("")}</table>`;
   if (!editingBrand) $("brandform").innerHTML = "";
   if (!editingProduct) $("productform").innerHTML = "";
 
@@ -384,6 +384,20 @@ async function deleteItem(id) {
 }
 
 // ---------- Question pool ----------
+// Every question in the contest's pool with its right answer and how players did on it (admin only).
+async function showQuestions(id) {
+  try {
+    const r = await api("/api/admin/questions?id=" + encodeURIComponent(id));
+    const pct = (q) => q.answered ? `${Math.round((q.right / q.answered) * 100)}% right (${q.answered})` : '<span class="mut">not played yet</span>';
+    const sets = r.sets.map((s) => `<h3 style="margin:14px 0 6px">Set ${s.set} <small class="mut">· played ${s.uses}/${s.maxUses} times</small></h3><table><tr><th>Question</th><th>Type</th><th>Answer</th><th>Players</th></tr>${s.questions.map((q) => `<tr><td>${esc(q.question)}</td><td><small>${esc(q.category)} · ${esc(q.difficulty)}</small></td><td><small>${esc(q.answer)}</small></td><td><small>${pct(q)}</small></td></tr>`).join("")}</table>`).join("");
+    const earlier = r.earlier.length ? `<h3 style="margin:14px 0 6px">Played earlier (no longer in the pool)</h3><table><tr><th>Question</th><th>Players</th></tr>${r.earlier.map((q) => `<tr><td>${esc(q.question)}</td><td><small>${pct(q)}</small></td></tr>`).join("")}</table>` : "";
+    const w = document.createElement("div");
+    w.style.cssText = "position:fixed;inset:20px;z-index:9999;overflow:auto;background:#1b1e38;color:#f1f2fb;border:1px solid var(--line,#2b2f57);border-radius:14px;padding:18px";
+    w.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">${esc(r.contest)}: quiz questions</h2><button class="btn ghost">Close</button></div><p class="mut">${esc(r.topic)} · ${esc(r.difficulty)} · ${r.sets.length} ready sets. Each player gets sets they haven't seen, in shuffled order.</p>${sets || '<p class="mut">The pool is empty. Use "+ Fill pool".</p>'}${earlier}`;
+    w.querySelector("button").onclick = () => w.remove();
+    document.body.appendChild(w);
+  } catch (e) { toast(e.message, true); }
+}
 async function fillPool(id, btn) {
   btn.disabled = true; btn.textContent = "Writing a set…";
   try { const r = await api("/api/admin/pool/refill", { id }); toast(`Pool now has ${r.sets} ready sets; the rest are being written in the background (about 17 s each)`); } catch (e) { toast(e.message, true); }
@@ -396,14 +410,16 @@ function editBrand() {
   editingBrand = true;
   $("brandform").innerHTML = `<div class="card"><form onsubmit="saveBrand(event)"><div class="grid">
    <label>Brand name<input id="b-name" required value="${esc(O.brand.name)}"></label>
-   <label>Industry<input id="b-ind" required value="${esc(O.brand.industry)}"></label></div>
+   <label>Industry<input id="b-ind" required value="${esc(O.brand.industry)}"></label>
+   <label>Market (country)<input id="b-market" value="${esc(O.brand.market || "")}" placeholder="e.g. the United States"></label>
+   <label>Currency<select id="b-cur">${Object.entries(O.currencies).map(([k, sym]) => `<option value="${k}"${O.brand.currency === k ? " selected" : ""}>${k} (${sym})</option>`).join("")}</select></label></div>
    <label style="margin-top:10px">Facts the quiz may use, one per line (3–40). Keep dates current: an out-of-date launch date becomes a wrong quiz answer.
    <textarea id="b-facts" rows="14">${esc(O.brand.facts.join("\n"))}</textarea></label>
    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">Save brand profile</button><button type="button" class="btn ghost" onclick="editingBrand=false;render()">Cancel</button></div></form></div>`;
 }
 async function saveBrand(ev) {
   ev.preventDefault();
-  try { await api("/api/admin/brand", { name: $("b-name").value, industry: $("b-ind").value, facts: $("b-facts").value }); toast("Brand profile saved; question pools cleared"); editingBrand = false; refresh(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/admin/brand", { name: $("b-name").value, industry: $("b-ind").value, market: $("b-market").value, currency: $("b-cur").value, facts: $("b-facts").value }); toast("Brand profile saved; question pools cleared"); editingBrand = false; refresh(); } catch (e) { toast(e.message, true); }
 }
 function editProduct(id) {
   const p = id ? O.products.find((x) => x.id === id) : { name: "", emoji: "🛍️", price: 499, category: "Skincare", details: "" };
@@ -411,7 +427,7 @@ function editProduct(id) {
   $("productform").innerHTML = `<div class="card"><form onsubmit="saveProduct(event)"><h2 style="margin-top:0">${id ? "Edit " + esc(p.name) : "Add a product"}</h2><div class="grid">
    <label>Name<input id="pr-name" required value="${esc(p.name)}"></label>
    <label>Emoji<input id="pr-emoji" maxlength="4" value="${esc(p.emoji)}"></label>
-   <label>Price (₹)<input id="pr-price" type="number" min="0" value="${p.price}"></label>
+   <label>Price (${O.brand.symbol})<input id="pr-price" type="number" min="0" value="${p.price}"></label>
    <label>Category<input id="pr-cat" value="${esc(p.category)}"></label></div>
    <label style="margin-top:10px">Details the quiz may use (size, ingredients, how to use…)<textarea id="pr-details" rows="3">${esc(p.details)}</textarea></label>
    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">${id ? "Save product" : "Add product"}</button><button type="button" class="btn ghost" onclick="editingProduct=null;render()">Cancel</button></div></form></div>`;
