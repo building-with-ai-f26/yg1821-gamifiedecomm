@@ -1,22 +1,27 @@
 # Demo Day: 1-minute talk (Dec 8)
 
-Play `Credexon-League-Demo-1min.mp4` (silent, 2x speed) on the slide and talk over it.
-About 140 words, which fits 60 seconds at a relaxed pace. The time cues match what's on screen.
+The 1-minute video plays silently on the slide while you talk. The room plays along live: scan the QR, sign in with the emailed code, join **Apple Trivia Live**.
+About 150 words, so speak a little brisker than usual. Pause where it says *(pause)* so people can type.
 
-| Time | On screen | Say |
+**Before your slide:** open https://credexon-league.onrender.com on your laptop or phone about 2 minutes early, so the server is awake.
+
+| Time | What the room does | Say |
 |---|---|---|
-| 0–6 s | Contests list | "Imagine the brand you already shop from started giving you freebies. All you had to do was win quick, fun games and beat your friends to the rewards." |
-| 6–24 s | AI quiz, 5 out of 5 | "That's Credexon League. You join a brand's contest and play a five-question quiz that AI writes fresh every time, about the brand, the industry and general knowledge. Every right answer is points." |
-| 25–36 s | Review and 5-star rating | "You also earn points for things you'd do anyway: writing a review, rating a product, buying with the brand's coupon." |
-| 37–48 s | Watching an ad | "Watch the brand's short ad, and that's more points." |
-| 49–60 s | Leaderboards, wallet, shop | "Points move you up a live leaderboard. When the contest ends, the top players win coins for vouchers and free products. For the brand, it's a plug-in that turns shoppers into regulars. The AI quiz passed 182 of 200 quality checks. Scan the QR, play a round, and vote for us!" |
+| 0–8 s | Looking at you | "Imagine you could win freebies and rewards from your favourite brands, just by playing fun games with your friends. Let's try it right now, with Apple." |
+| 8–20 s | Scanning the QR, typing their email | "Scan the QR code on the screen. Type your email: you'll get a four-digit code in a few seconds. Type it in, no password." *(pause)* |
+| 20–28 s | Tapping Join, quiz opens | "Now tap **Join** on Apple Trivia Live. The quiz starts straight away: five questions, about Apple and tech, written by AI." |
+| 28–45 s | Playing the 5 questions | "Every right answer is twenty points. Get all five and you get a bonus. You can play three times." *(pause, let them play)* "Questions are ready in under a second, even with all of you playing at once. We load-tested it with fifty players." |
+| 45–53 s | Results, leaderboard | "Check the leaderboard: it updates live. The top five win real Apple rewards: free AirPods, twenty percent off, or free shipping. They land in My Coupons." |
+| 53–60 s | Still playing | "For brands, Credexon League is a plug-in that turns shoppers into regulars. Keep playing, climb the board, and vote for us!" |
 
-## If the video doesn't play
+## If people are slow to sign in
+Skip the 28–45 s line about scoring and keep talking over the video: "Behind this, brands also reward reviews, ratings, referrals and watching their ads." Let the room finish after you're done; the contest runs until Wednesday.
 
-Point at the three phone screens on the slide in order: 1, join a contest; 2, play the AI quiz; 3, win rewards. Say the same lines.
+## If the video or Wi-Fi fails
+Point at the three phone screens on the slide: 1, join a contest; 2, play the AI quiz; 3, win rewards. Say the same lines, and ask people to try it after the pod.
 
-## One-liner options for the slide
-
-1. **Win freebies from the brands you love, just by playing quick games with friends.** (recommended)
-2. Your favourite brand, now a game: play, climb the leaderboard, win real rewards.
-3. Turns shopping a brand into a game with quizzes, leaderboards and real prizes. (current)
+## Facts you can stand behind if asked
+- 50 players at once in the load test, 0 errors; quiz starts in under 1 second (ready-made AI question sets).
+- About $0.002 per AI-written quiz set.
+- Sign-in code reached an NYU inbox about 4 seconds after the request.
+- Prizes in the demo are examples: no real AirPods are given away.
