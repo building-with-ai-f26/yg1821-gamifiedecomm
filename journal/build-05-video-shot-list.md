@@ -1,5 +1,7 @@
 # Build 5 demo video: shot list (2 minutes)
 
+> **Superseded (Dec 8):** see `demo-video-plan.md` for the Apple version with parallax phone screens and voice-over.
+
 The assignment asks for: the problem, a full live run, and analytics/test evidence. Record on the **live app** (https://credexon-league.onrender.com), not localhost.
 
 ## Before you hit record
