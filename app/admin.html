@@ -32,6 +32,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 .q{border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0}.q .ok{color:var(--ok);font-weight:700}
 .price{color:var(--gold);font-weight:800}
 @media(max-width:760px){.app{flex-direction:column}aside{width:auto}.nav{display:flex;overflow-x:auto;gap:4px}.nav button{white-space:nowrap;width:auto}main{padding:16px}}
+.cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
 </style>
 <!-- PostHog analytics: public project token only (safe in client code). Captures pageviews, clicks and session replay. -->
 <script>
@@ -42,10 +43,11 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
         person_profiles: 'identified_only', // or 'always' to create profiles for anonymous users as well
     })
 </script>
+<link rel="icon" type="image/png" href="/media/credexon-icon.png">
 </head><body>
 <div class="app">
 <aside>
- <div class="logo"><span>CX</span>Brand Admin</div>
+ <div class="logo"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo"> Brand Admin</div>
  <div class="sub" id="brandsub"></div>
  <label style="font-size:12px;color:var(--mut)">Brand you're managing<select id="brandpick" onchange="pickBrand(this.value)" style="width:100%;margin:4px 0 6px"></select></label>
  <button class="btn ghost sm" style="margin-bottom:12px" onclick="newBrand()">+ Add a brand</button>

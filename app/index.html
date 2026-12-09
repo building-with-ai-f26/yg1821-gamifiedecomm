@@ -87,6 +87,7 @@ tr.demo td{opacity:.6}
 .faq summary{cursor:pointer;font-weight:700;padding:8px 0}.faq p{margin:0 0 10px;color:var(--mut)}
 .consent{font-size:11px;color:var(--mut);margin-top:16px}
 @media(max-width:760px){.app{flex-direction:column}aside{width:auto}.nav{display:flex;overflow-x:auto;gap:4px}.nav button{white-space:nowrap;width:auto}.sec{display:none}main{padding:16px}}
+.cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
 </style>
 <!-- PostHog analytics: public project token only (safe in client code). Captures pageviews, clicks and session replay. -->
 <script>
@@ -97,10 +98,11 @@ tr.demo td{opacity:.6}
         person_profiles: 'identified_only', // or 'always' to create profiles for anonymous users as well
     })
 </script>
+<link rel="icon" type="image/png" href="/media/credexon-icon.png">
 </head><body>
 <div class="app">
 <aside>
- <div class="logo"><span>CX</span><span id="brandname" style="background:none;padding:0"></span> League</div>
+ <div class="logo"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo"> <span id="brandname" style="background:none;padding:0"></span> League</div>
  <div class="live" title="Leaderboards update live"><i id="livedot"></i>Live leaderboards</div>
  <div class="me"><b id="uname" onclick="D && D.me && go('profile')" style="cursor:pointer" title="My Profile">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && D.me ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
  <div class="nav">
