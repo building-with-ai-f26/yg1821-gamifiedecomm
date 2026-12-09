@@ -5,7 +5,7 @@ Starts Dec 9, 2026 (after Demo Day on Dec 8). Each step is one small, reviewable
 ## Where we are (Dec 7)
 - The app holds **one brand** (`db.brand` + `db.products`), and every contest, quiz and catalog belongs to it. For Demo Day the live brand was switched from GlowCart to **Apple (US market, USD)**: 2 live contests ("Apple Trivia Live", "Apple Fan Week"). The 6 GlowCart contests were ended, not deleted.
 - Shipped Dec 7 (aea4f56): each brand has a **market and currency (USD, GBP, INR)**, used for catalog prices and quiz price questions. There's a **"Brand + industry" quiz mix** (no general knowledge), **reward prizes** (e.g. "Free AirPods Pro 2", "20% off coupon", "Free shipping") that land in the winner's My Coupons with a `WIN-` code, and an admin **"Questions & stats"** view (every pool question, its answer, and % of players who got it right).
-- **Demo Day setup:** Apple Trivia Live uses Apple + consumer tech questions at mixed difficulty (2 easy, 2 medium, 1 hard per 5). Top 5 win: #1 Free AirPods Pro 2, #2–3 20% off Apple coupon, #4–5 free shipping coupon.
+- **Demo Day setup:** Apple Trivia Live uses Apple + consumer tech questions at mixed difficulty (1 easy, 3 medium, 1 hard per 5). Top 5 win: #1 Free AirPods Pro 2, #2–3 20% off Apple coupon, #4–5 free shipping coupon.
 - GlowCart's facts and products are still in the code's seed data (`seedBrand()` and the seed products in `server.js`). Its 5 products' review, rating and purchase counts were removed with the products. They can come back from a Neon restore if wanted, which is a production data change and needs Yash's OK.
 - Swapping brands like this is the problem the plan fixes. After step 1, brands live side by side and nothing is overwritten.
 
@@ -84,11 +84,19 @@ For Yash as the platform owner: one place to see how every client brand is doing
 - **Hosting:** Render's free plan sleeps after 15 minutes (about 50 s to wake). A paid plan (about $7/month) avoids that before any client-facing demo.
 - **Auto-deploy** from GitHub, once access is sorted.
 
-## Decisions for Yash before starting
-1. Fictional names for the four demo brands, or real ones? (Recommendation: fictional.)
-2. Wallet: one global coin balance across brands (as now), or coins per brand?
-3. Restore GlowCart's old review and rating counts from Neon, or start GlowCart's catalog fresh?
-4. Should the sandbox (step 7) and the Render paid plan be bought now, or after the first client conversation?
-5. Super admin: which numbers matter most when you check in with a client (retention, redemptions, AI cost)? That decides the first screen of step 8.
+## Decisions (Yash, Dec 8)
+1. **Brand names: real brands** for the four demos (Yash's call). Because these are real companies: brand facts must be accurate public facts only, no invented prices or claims, logos not copied (name in text only), each demo page carries a "Demo, not affiliated with <brand>" note, and sign-in emails keep saying "Credexon League".
+2. **Wallet: one Credexon coins wallet per brand.** Each brand runs League on its own website, so a player's coins belong to that brand's League. There are no multi-brand games on one site; that is only for brand aggregators later. First target: direct brands.
+3. **GlowCart: start fresh** from the seed data. No Neon restore.
+4. **Time zone: per brand.** US brands default to America/New_York; streaks and the daily ad cap follow it.
+5. Still open: sandbox and paid Render plan (step 7), and the super admin's first screen (step 8). Not needed until those steps.
 
+## Step 1 in detail (proposed, waiting for OK)
+- `db.brands[id]` = name, slug, industry, facts, market, currency, timeZone, theme. Products, contests, shop items, ad campaigns and pools each carry a `brandId`.
+- Migration (runs once on start): today's `db.brand` → `brands.apple`; GlowCart rebuilt from `seedBrand()` as `brands.glowcart` with fresh products; every existing contest gets the brand it was made for (GlowCart's ended contests → glowcart, the two Apple ones → apple). Nothing is deleted.
+- Wallets: `user.wallets[brandId] = { coins, coupons }`. Existing coins and coupons go to the brand they were earned with (coupons by their item's brand; leftover coins to apple). The 500 welcome coins are given per brand on first visit.
+- Per-brand: quiz brief and pools, catalog, Earn actions, streak and ad-cap day (brand time zone), shop, reports. Changing brand A's facts or catalog clears only A's pools.
+- The player app picks the brand from `?brand=` (default: the first brand) until step 3 adds `/b/<slug>`; admin gets a brand picker in step 2 (step 1 keeps admin on the default brand).
+- Tests: two brands' quizzes never mix facts; editing A leaves B's pool; wallets don't leak across brands; migration keeps every contest, player and coin. Run `npm run speed` before and after.
+- Files: `server.js`, `lib/store.js` (migration hook if needed), `app/index.html` (brand from URL, wallet per brand), `tests/app.test.mjs`, `TECHNICAL.md`, `AGENTS.md` (key rules). One commit, tested locally, not deployed until you say.
 Rough total: about 11 working days, in 8 reviewable changes (one PR each).
