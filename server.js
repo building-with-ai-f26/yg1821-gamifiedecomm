@@ -140,7 +140,8 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 11,
+    version: 12,
+    brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
@@ -230,6 +231,8 @@ async function load() {
     for (const [id, look] of Object.entries(BRAND_LOOKS)) if (db.brands[id] && !db.brands[id].theme?.mode) db.brands[id].theme = { ...look };
     db.version = 11;
   }
+  // v12: brand admins, invited per brand from /super.
+  if (db.version < 12) { db.brandAdmins ??= {}; db.version = 12; }
   save();
 }
 // v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
@@ -320,15 +323,23 @@ const quizzes = new Map(); // quizId -> live quiz incl. answer key (kept server-
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const fail = (status, msg) => { throw new HttpError(status, msg); };
 const contestById = (id) => db.contests.find((c) => c.id === id) || fail(404, "Contest not found");
+// Admin routes: the contest must belong to the brand being managed, so a brand admin can't touch another brand's contest.
+const brandContest = (id, B) => { const c = contestById(id); if (c.brandId !== B.id) fail(404, "Contest not found"); return c; };
 // The signed-in player comes from the session cookie (set in the HTTP handler), never from the request body.
 function requireUser(ctx) {
   return ctx.user || fail(401, "Please sign in first");
 }
-const isAdmin = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
+// Two kinds of admin (Dec 10): Credexon staff (ADMIN_EMAILS, every brand) and brand admins, invited per brand by a
+// super admin and stored in db.brandAdmins (email -> { brands, passwordHash?, invitedAt, invitedBy }).
+const isStaff = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
+const brandAdminOf = (email) => (email && db.brandAdmins?.[email]) || null;
+const isAdmin = (u) => isStaff(u) || Boolean(brandAdminOf(u?.email)?.brands?.length);
+// The brands an admin may manage: all for staff, the invited ones for a brand admin.
+const adminBrands = (u) => (isStaff(u) ? Object.keys(db.brands) : (brandAdminOf(u?.email)?.brands || []).filter((id) => db.brands[id]));
 // Super admins (Credexon staff) see every client brand at /super. They must also be admins, so they sign in through the
 // admin sign-in, and a brand's store sign-in link (which refuses admin emails) can never reach /super.
 const SUPER_ADMIN_EMAILS = new Set(String(process.env.SUPER_ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean));
-const isSuperAdmin = (u) => isAdmin(u) && SUPER_ADMIN_EMAILS.has(u.email);
+const isSuperAdmin = (u) => isStaff(u) && SUPER_ADMIN_EMAILS.has(u.email); // brand admins are never super admins
 // ---------- Brands (Post-Demo Day Step 1) ----------
 // Each request works on one brand: the player app and admin send it in the X-Brand header (from the page's ?brand=
 // link); without one, the default brand. Contests belong to the brand in their brandId.
@@ -773,7 +784,7 @@ const v1Routes = {
   "POST /api/v1/brand/shoppers/token": (q, b, ctx) => {
     const B = ctx.brand;
     const email = auth.normalizeEmail(b.email) || fail(400, "email is required");
-    if (ADMIN_EMAILS.has(email)) fail(403, "Admin accounts can't be signed in through the API");
+    if (ADMIN_EMAILS.has(email) || brandAdminOf(email)) fail(403, "Admin accounts can't be signed in through the API");
     if (ctx.apiTest) return { url: `${APP_URL}/b/${B.id}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS, test: true };
     const token = auth.newToken();
     db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS, brand: B.id };
@@ -864,11 +875,13 @@ const routes = {
     delete db.loginCodes[email]; // one-time use
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.email === email) delete db.loginTokens[k]; // the emailed link is used up too
     const u = Object.values(db.users).find((x) => x.email === email) || newUser(email);
+    // A code typed on /admin by an admin signs in to the admin panel only (its own cookie), like an admin link.
+    const toAdmin = Boolean(b.admin) && isAdmin(u), ttl = toAdmin ? ADMIN_SESSION_TTL_MS : auth.SESSION_TTL_MS;
     const session = auth.newToken();
-    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS };
-    log("signed_in", { user: u.key, how: "code" });
+    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ttl };
+    log("signed_in", { user: u.key, how: toAdmin ? "admin code" : "code" });
     save();
-    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
+    ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ttl, ...(toAdmin ? { name: auth.ADMIN_COOKIE } : {}) }));
     return { ok: true };
   },
 
@@ -879,8 +892,10 @@ const routes = {
     limit(`adminlogin:ip:${ctx.ip}`, 5, 15 * 60_000);
     const email = auth.normalizeEmail(b.email);
     if (email) limit(`adminlogin:email:${email}`, 5, 15 * 60_000);
-    const hash = (process.env.ADMIN_PASSWORD_HASH || "").trim();
-    const ok = Boolean(email && hash && ADMIN_EMAILS.has(email) && auth.verifyPassword(String(b.password || ""), hash));
+    // Staff use the shared ADMIN_PASSWORD_HASH; a brand admin uses the password they set (POST /api/admin/password).
+    const ba = brandAdminOf(email);
+    const hash = ADMIN_EMAILS.has(email) ? (process.env.ADMIN_PASSWORD_HASH || "").trim() : ba?.brands?.length ? ba.passwordHash || "" : "";
+    const ok = Boolean(email && hash && auth.verifyPassword(String(b.password || ""), hash));
     if (!ok) { log("admin_login_failed", {}); save(); fail(401, "Wrong email or password"); }
     const u = Object.values(db.users).find((x) => x.email === email) || newUser(email);
     const session = auth.newToken();
@@ -1288,6 +1303,58 @@ function usageOf(B, now = Date.now()) {
   };
 }
 const superRoutes = {
+  // Add a brand (Credexon staff only, from /super). It starts with a placeholder product and no contests; the admin then edits its profile,
+  // colors and catalog. Admin pages switch brand with the brand picker (X-Brand header).
+  "POST /api/super/brand/new": (_, b) => {
+    const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
+    if (db.brands[id]) fail(409, "A brand with this name already exists");
+    db.brands[id] = { id, slug: id, real: false, tagline: "", name, industry: String(b.industry || "Retail").slice(0, 100), market: "the United States", currency: "USD", timeZone: "America/New_York",
+      theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
+      productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
+    log("brand_added", { brandId: id });
+    save();
+    return { ok: true, id };
+  },
+
+  // Brand admins (Dec 10): a super admin invites a client's staff to manage only their brand. The invite sends the
+  // normal sign-in email (code + link); they sign in at /admin. Removing the last brand removes their access.
+  "GET /api/super/admins": () => ({
+    staff: [...ADMIN_EMAILS].length, // Credexon staff (ADMIN_EMAILS) manage every brand; counted, not listed
+    admins: Object.entries(db.brandAdmins).map(([email, a]) => ({ email, brands: a.brands, invitedAt: a.invitedAt, hasPassword: Boolean(a.passwordHash),
+      signedIn: Object.values(db.users).some((u) => u.email === email) })).sort((a, x) => x.invitedAt - a.invitedAt),
+  }),
+  "POST /api/super/admins/invite": async (_, b, ctx) => {
+    const email = auth.normalizeEmail(b.email) || fail(400, "Enter a valid email address");
+    if (!Object.hasOwn(db.brands, String(b.brandId))) fail(404, "No such brand");
+    if (ADMIN_EMAILS.has(email)) fail(400, "This is a Credexon staff email; it already manages every brand");
+    const a = (db.brandAdmins[email] ??= { brands: [], invitedAt: Date.now(), invitedBy: ctx.user.key });
+    if (!a.brands.includes(b.brandId)) a.brands.push(b.brandId);
+    log("brand_admin_invited", { brandId: b.brandId, by: ctx.user.key });
+    save();
+    let sent = false;
+    if (b.sendEmail !== false) {
+      limit(`invite:${ctx.user.key}`, 30, 60 * 60_000);
+      const token = auth.newToken();
+      db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS };
+      const code = auth.newCode();
+      db.loginCodes[email] = { hash: auth.hashCode(email, code), exp: Date.now() + auth.LOGIN_CODE_TTL_MS, tries: 0 };
+      save();
+      try { ({ sent } = await auth.sendMagicLink({ to: email, link: `${APP_URL}/auth/verify?token=${token}&next=/admin`, code, brand: "Credexon" })); }
+      catch { fail(502, "Saved, but the invite email couldn't be sent. They can sign in at /admin with their email."); }
+    }
+    return { ok: true, sent, brands: a.brands };
+  },
+  "POST /api/super/admins/remove": (_, b, ctx) => {
+    const email = auth.normalizeEmail(b.email) || fail(400, "Enter a valid email address");
+    const a = db.brandAdmins[email] || fail(404, "Not a brand admin");
+    a.brands = b.brandId ? a.brands.filter((id) => id !== b.brandId) : [];
+    if (!a.brands.length) delete db.brandAdmins[email];
+    // Takes effect on their next request: the /api/admin guard checks db.brandAdmins every time.
+    log("brand_admin_removed", { brandId: b.brandId || null, by: ctx.user.key });
+    save();
+    return { ok: true, brands: db.brandAdmins[email]?.brands || [] };
+  },
   // Pause or resume a brand's League. Paused: players can look but not join, play, earn, check in or redeem;
   // contests keep their end dates and still pay earned prizes; the store's purchases are still tracked (no points).
   "POST /api/super/brand/pause": (_, b, ctx) => {
@@ -1339,17 +1406,24 @@ const superRoutes = {
   },
 };
 
-// ---------- Admin API (only signed-in emails listed in ADMIN_EMAILS; enforced in the HTTP handler) ----------
+// ---------- Admin API (Credexon staff and brand admins; brand limits enforced in the HTTP handler) ----------
+// A brand admin's AI panel counts only their brand's calls (the in-memory log; staff see the all-time platform totals).
+function brandAiTotals(ai) {
+  const ok = ai.filter((a) => a.ok), cost = ok.reduce((s, a) => s + (a.costUSD || 0), 0), ms = ok.reduce((s, a) => s + (a.ms || 0), 0);
+  return { calls: ai.length, ok: ok.length, failed: ai.length - ok.length, totalCostUSD: cost, avgCostUSD: ok.length ? cost / ok.length : null, avgMs: ok.length ? Math.round(ms / ok.length) : null, recent: ai.slice(-10).reverse() };
+}
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
 Object.assign(routes, {
   // Admin pages show one brand: the X-Brand header (Step 2 adds a brand picker), else the default brand.
   "GET /api/admin/overview": (q, b, ctx) => {
     const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
-    const users = Object.values(db.users);
-    const ev = db.events.filter((e) => e.contestId ? ids.has(e.contestId) : !e.brandId || e.brandId === B.id);
+    const users = Object.values(db.users).filter((u) => u.wallets?.[B.id]); // this brand's players only
+    const mine = new Set(users.map((u) => u.key));
+    // This brand's activity: its contests, events naming it, and brand-less events (sign-ins) of its own players only.
+    const ev = db.events.filter((e) => e.contestId ? ids.has(e.contestId) : e.brandId ? e.brandId === B.id : Boolean(e.user && mine.has(e.user)));
     const count = (t) => ev.filter((e) => e.type === t).length;
-    const ai = db.aiUsage.filter((a) => !a.brandId || a.brandId === B.id);
+    const ai = db.aiUsage.filter((a) => a.brandId === B.id || (!a.brandId && ctx.staff)); // old unbranded calls: staff only
     const quizDone = ev.filter((e) => e.type === "quiz_completed");
     const lastSeen = {};
     for (const e of ev) if (e.user) lastSeen[e.user] = e.t;
@@ -1390,7 +1464,7 @@ Object.assign(routes, {
       ads: B.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
         completionRate: a.stats.plays ? a.stats.completions / a.stats.plays : null, ctr: a.stats.impressions ? a.stats.clicks / a.stats.impressions : null })),
       adDailyCap: AD_DAILY_CAP,
-      ai: {
+      ai: !ctx.staff ? brandAiTotals(ai) : {
         // All-time totals (db.aiTotals); the in-memory log only holds the newest calls.
         calls: db.aiTotals.calls, ok: db.aiTotals.ok, failed: db.aiTotals.calls - db.aiTotals.ok,
         totalCostUSD: db.aiTotals.costUSD,
@@ -1400,14 +1474,16 @@ Object.assign(routes, {
       },
       recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
       topics: TOPICS, difficulties: DIFFICULTIES, actions: ACTIONS, currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
-      brands: Object.values(db.brands).map((x) => ({ id: x.id, name: x.name })),
+      brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name })),
+      staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
+      canSetPassword: !ctx.staff,
     };
   },
 
   // Create or update a contest (brand launches contests here).
   "POST /api/admin/contest": (_, b, ctx) => {
     const isNew = !b.id;
-    const c = isNew ? null : contestById(b.id);
+    const c = isNew ? null : brandContest(b.id, ctx.brand);
     const name = String(b.name || "").trim() || fail(400, "Contest needs a name");
     const topic = TOPICS[b.quiz?.topic] ? b.quiz.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
@@ -1438,16 +1514,16 @@ Object.assign(routes, {
   },
 
   // End a contest now and pay coin prizes (contests also end by themselves at their end date).
-  "POST /api/admin/contest/end": (_, b) => {
-    const c = contestById(b.id);
+  "POST /api/admin/contest/end": (_, b, ctx) => {
+    const c = brandContest(b.id, ctx.brand);
     if (c.status !== "live") fail(400, "Already ended");
     return { paid: endContest(c, "manual") };
   },
 
   // Demo players for a contest, so a brand-new board isn't empty in a live demo. They show with a "Demo" tag, have no rank
   // and never win prizes (see standings()). Points spread evenly from maxPoints down; count 0 removes them.
-  "POST /api/admin/contest/demo-players": (_, b) => {
-    const c = contestById(b.id);
+  "POST /api/admin/contest/demo-players": (_, b, ctx) => {
+    const c = brandContest(b.id, ctx.brand);
     const names = ["Jordan P", "Emily R", "Chris T", "Maya L", "Tyler B", "Ava K", "Noah S", "Olivia M", "Ethan W", "Sophia G", "Liam H", "Zoe C", "Mason D", "Chloe F", "Lucas N"];
     const count = Math.min(names.length, Math.max(0, num(b.count, 10))), max = Math.max(10, num(b.maxPoints, 250));
     const taken = new Set(Object.values(db.users).map((u) => u.name.toLowerCase()));
@@ -1460,8 +1536,8 @@ Object.assign(routes, {
 
   // Quiz questions of one contest for the brand admin: every ready set in the pool (with the right answer) plus how
   // players did on each question so far (from the quiz_answer log). Admin only, so the answer key never reaches players.
-  "GET /api/admin/questions": (q) => {
-    const c = contestById(q.id);
+  "GET /api/admin/questions": (q, b, ctx) => {
+    const c = brandContest(q.id, ctx.brand);
     const stats = new Map();
     for (const e of db.events) {
       if (e.type !== "quiz_answer" || e.contestId !== c.id || !e.q) continue;
@@ -1482,7 +1558,7 @@ Object.assign(routes, {
   // Fill a contest's question pool now (one AI call per set), so the first players don't wait.
   "POST /api/admin/pool/refill": async (_, b, ctx) => {
     limit(`pool:${ctx.user.key}`, 30, 60 * 60_000);
-    const c = contestById(b.id);
+    const c = brandContest(b.id, ctx.brand);
     if (c.status !== "live" || !c.quiz.enabled) fail(400, "Only live contests with a quiz have a question pool");
     await refillPool(c);
     return { sets: poolFor(c).sets.length };
@@ -1506,20 +1582,6 @@ Object.assign(routes, {
     log("brand_updated", { brandId: B.id, facts: facts.length });
     save();
     return { ok: true };
-  },
-
-  // Add a brand (Step 2). It starts with a placeholder product and no contests; the admin then edits its profile,
-  // colors and catalog. Admin pages switch brand with the brand picker (X-Brand header).
-  "POST /api/admin/brand/new": (_, b) => {
-    const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
-    if (db.brands[id]) fail(409, "A brand with this name already exists");
-    db.brands[id] = { id, slug: id, real: false, tagline: "", name, industry: String(b.industry || "Retail").slice(0, 100), market: "the United States", currency: "USD", timeZone: "America/New_York",
-      theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
-      productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
-    log("brand_added", { brandId: id });
-    save();
-    return { ok: true, id };
   },
 
   // Product catalog editor: products players review/rate/buy, and the brand quiz's product facts.
@@ -1725,9 +1787,22 @@ Object.assign(routes, {
     return { questions };
   },
 
+  // A brand admin sets their own password for the email + password sign-in (staff use the shared ADMIN_PASSWORD_HASH).
+  // Only the scrypt hash is stored; the password is never logged.
+  "POST /api/admin/password": (_, b, ctx) => {
+    if (ctx.staff) fail(400, "Credexon staff use the shared admin password");
+    const pw = String(b.password || "");
+    if (pw.length < 10 || pw.length > 200) fail(400, "Use 10 to 200 characters");
+    brandAdminOf(ctx.user.email).passwordHash = auth.hashPassword(pw);
+    log("admin_password_set", { user: ctx.user.key });
+    save();
+    return { ok: true };
+  },
+
   // Demo reset wipes everything, so it only works locally.
-  "POST /api/admin/reset": () => {
+  "POST /api/admin/reset": (_, b, ctx) => {
     if (IS_PROD) fail(403, "Reset is disabled on the live site");
+    if (!ctx.staff) fail(403, "Only Credexon staff can reset demo data");
     db = seed(); quizzes.clear(); save(); return { ok: true };
   },
 });
@@ -1829,6 +1904,14 @@ const server = http.createServer(async (req, res) => {
         if (ctx.admin.user && isAdmin(ctx.admin.user)) ctx.user = ctx.admin.user;
         if (!ctx.user) fail(401, "Sign in to use the admin panel");
         if (!isAdmin(ctx.user)) fail(403, "This account isn't a brand admin");
+        // A brand admin works only on their own brands. Asking for another brand is refused; with no brand asked,
+        // the page opens on their first brand.
+        const mine = adminBrands(ctx.user);
+        if (!mine.includes(ctx.brand.id)) {
+          if (req.headers["x-brand"] || url.searchParams.get("brand") || !mine.length) fail(403, "You don't manage this brand");
+          ctx.brand = db.brands[mine[0]];
+        }
+        ctx.staff = isStaff(ctx.user);
       }
       // Super admin: admin sign-in, and the email must also be in SUPER_ADMIN_EMAILS. Store-locked sessions never count.
       if (url.pathname.startsWith("/api/super/")) {

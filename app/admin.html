@@ -51,7 +51,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div class="logo"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo"> Brand Admin</div>
  <div class="sub" id="brandsub"></div>
  <label style="font-size:12px;color:var(--mut)">Brand you're managing<select id="brandpick" onchange="pickBrand(this.value)" style="width:100%;margin:4px 0 6px"></select></label>
- <button class="btn ghost sm" style="margin-bottom:12px" onclick="newBrand()">+ Add a brand</button>
+ <button id="newbrandbtn" class="btn ghost sm" style="margin-bottom:12px;display:none" onclick="newBrand()">+ Add a brand</button>
  <div class="nav">
   <button data-s="overview" class="on" onclick="go('overview')">📊 Overview</button>
   <button data-s="contests" onclick="go('contests')">🏅 Contests</button>
@@ -63,7 +63,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
   <button data-s="ai" onclick="go('ai')">🧠 AI quiz & cost</button>
   <button data-s="dev" onclick="go('dev')">🔌 Developers</button>
  </div>
- <div class="side-foot"><a href="/play">← Player app</a> · <a href="/">Website</a> · <a href="#" onclick="adminSignOut(event)">Sign out</a><br><br>Signed-in brand admins only.<br><br><button class="btn danger" onclick="resetDemo()" title="Works locally only; disabled on the live site">Reset demo data</button></div>
+ <div class="side-foot"><a href="/play">← Player app</a> · <a href="/">Website</a> · <a href="#" onclick="adminSignOut(event)">Sign out</a><span id="pwlink" style="display:none"> · <a href="#" onclick="setPassword(event)">Set password</a></span><br><br>Signed-in brand admins only.<br><br><button id="resetbtn" class="btn danger" style="display:none" onclick="resetDemo()" title="Works locally only; disabled on the live site">Reset demo data</button></div>
 </aside>
 <main>
 
@@ -153,7 +153,14 @@ function pickBrand(id) { try { localStorage.setItem("crx_admin_brand", id); } ca
 async function newBrand() {
   const name = prompt("Name of the new brand (you can edit its facts, colors and catalog next):");
   if (!name) return;
-  try { const r = await api("/api/admin/brand/new", { name }); pickBrand(r.id); } catch (e) { toast(e.message, true); }
+  try { const r = await api("/api/super/brand/new", { name }); pickBrand(r.id); } catch (e) { toast(e.message, true); }
+}
+// Brand admins set their own password for the email + password sign-in (Credexon staff use the shared one).
+async function setPassword(e) {
+  e.preventDefault();
+  const pw = prompt("New admin password (10+ characters). You can still sign in with an email code any time.");
+  if (!pw) return;
+  try { await api("/api/admin/password", { password: pw }); toast("Password saved"); } catch (err) { toast(err.message, true); }
 }
 async function api(path, body) {
   const headers = { ...(body ? { "Content-Type": "application/json" } : {}), ...(BRAND ? { "X-Brand": BRAND } : {}) };
@@ -224,7 +231,11 @@ async function refresh() {
     if ($("s-reports").classList.contains("on")) R = await api("/api/admin/reports");
     render();
   }
-  catch (e) { showGate(e.message); }
+  catch (e) {
+    // A brand remembered in this browser that this admin doesn't manage: forget it and open their own brand.
+    if (/don't manage this brand/.test(e.message) && BRAND) { try { localStorage.removeItem("crx_admin_brand"); } catch (x) {} if (!new URLSearchParams(location.search).get("brand")) { BRAND = ""; return refresh(); } }
+    showGate(e.message);
+  }
 }
 // Shown when the visitor isn't signed in, or is signed in without admin rights (the API answers 401/403).
 function showGate(msg) {
@@ -237,7 +248,20 @@ function showGate(msg) {
     <label>Password<input id="al-pw" type="password" autocomplete="current-password" required></label>
     <button class="btn" type="submit" style="width:100%;margin-top:12px">Sign in to admin</button>
    </form>
+   <p class="mut" style="font-size:13px;text-align:center;margin:14px 0 6px">No password yet? <a href="#" onclick="adminCode(event)">Email me a sign-in code</a></p>
+   <div id="al-code" style="display:none"><label>4-digit code from the email<input id="al-c" inputmode="numeric" maxlength="4"></label><button class="btn" style="width:100%;margin-top:8px" onclick="adminCodeVerify()">Sign in</button></div>
    <p class="mut" style="font-size:13px;text-align:center;margin-top:14px">Players sign in with a 4-digit email code on the <a href="/">player app</a>.</p></div>`;
+}
+// Sign in with an email code (brand admins before they set a password, or anyone who forgot it).
+async function adminCode(e) {
+  e.preventDefault();
+  const email = $("al-email").value.trim();
+  if (!email) return toast("Type your admin email first", true);
+  try { const r = await api("/api/auth/request", { email }); $("al-code").style.display = "block"; toast(r.devCode ? `Local test: code ${r.devCode}` : "Code sent. Check your email."); }
+  catch (err) { toast(err.message, true); }
+}
+async function adminCodeVerify() {
+  try { await api("/api/auth/code", { email: $("al-email").value.trim(), code: $("al-c").value.trim(), admin: true }); location.reload(); } catch (err) { toast(err.message, true); }
 }
 async function adminLogin(e) {
   e.preventDefault();
@@ -369,6 +393,9 @@ function render() {
     $("pv-diff").innerHTML = O.difficulties.map((d) => `<option>${d}</option>`).join("");
   }
   $("brandsub").textContent = O.brand.name;
+  $("newbrandbtn").style.display = O.staff ? "" : "none";
+  $("resetbtn").style.display = O.staff ? "" : "none";
+  $("pwlink").style.display = O.canSetPassword ? "" : "none";
   $("brandpick").innerHTML = O.brands.map((x) => `<option value="${x.id}"${x.id === O.brand.id ? " selected" : ""}>${esc(x.name)}</option>`).join("");
 }
 

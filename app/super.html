@@ -118,11 +118,11 @@ function render() {
   const bs = O.brands, sum = (k) => bs.reduce((n, b) => n + (b[k] || 0), 0);
   $("app").innerHTML = `<div id="overview">
   <header><img src="/media/credexon-logo.png" alt=""><h1>Super admin · all client brands</h1><span class="sp"></span>
-    <button class="btn ghost" onclick="load()">Refresh</button><button class="btn" onclick="exportCsv()">Export CSV</button></header>
+    <button class="btn ghost" onclick="newBrand()">+ New brand</button><button class="btn ghost" onclick="load()">Refresh</button><button class="btn" onclick="exportCsv()">Export CSV</button></header>
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
-    Read-only, except pausing a brand.</p>
+    Read-only, except adding a brand, inviting or removing brand admins, and pausing a brand.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -142,7 +142,8 @@ function render() {
 async function openBrand(id) {
   selected = id;
   document.querySelectorAll("tr.row").forEach((r, i) => r.classList.toggle("on", O.brands[i].id === id));
-  const d = await api(`/api/super/brand?id=${encodeURIComponent(id)}`);
+  const [d, A] = await Promise.all([api(`/api/super/brand?id=${encodeURIComponent(id)}`), api("/api/super/admins")]);
+  const admins = A.admins.filter((a) => a.brands.includes(id));
   const u = d.usage, month = new Date(u.month + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
   $("detail").innerHTML = `
   <div class="printonly"><h1>${esc(d.name)} · Credexon League client report</h1><p class="mut">Prepared ${new Date().toLocaleDateString("en-US", { dateStyle: "long" })} by Credexon. Player names only; no emails.</p></div>
@@ -185,8 +186,35 @@ async function openBrand(id) {
       <tr><td>Average quiz score</td><td class="n">${d.avgQuizScore == null ? "–" : d.avgQuizScore + "%"}</td></tr>
       <tr><td>All brands' AI calls today / daily cap</td><td class="n">${O.ai.callsToday} / ${O.ai.dailyLimit}</td></tr>
     </tbody></table><p class="mut noprint">Manage this brand in <a href="/admin?brand=${encodeURIComponent(d.id)}" style="color:var(--gold)">its admin</a>.</p></div>
-  </div>`;
+  </div>
+  <div class="card noprint"><h2>Brand admins</h2>
+    <p class="mut" style="margin-top:-4px">The client's own staff. They sign in at /admin and see and change only this brand. Credexon staff (${A.staff}) manage every brand and aren't listed.</p>
+    ${admins.length ? `<table><thead><tr><th>Email</th><th>Other brands</th><th>Signed in yet</th><th>Own password</th><th></th></tr></thead><tbody>${admins.map((a) => `<tr><td>${esc(a.email)}</td>
+      <td>${esc(a.brands.filter((b) => b !== id).join(", ")) || "–"}</td><td>${a.signedIn ? "yes" : "not yet"}</td><td>${a.hasPassword ? "set" : "email code only"}</td>
+      <td class="n"><button class="btn ghost" onclick="removeAdmin('${esc(a.email)}','${esc(id)}')">Remove</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">No brand admins yet.</p>'}
+    <form onsubmit="inviteAdmin(event,'${esc(id)}')" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <input id="inv-email" type="email" required placeholder="name@client.com" style="flex:1;min-width:220px">
+      <button class="btn" type="submit">Invite and email a sign-in code</button></form></div>`;
   wireChart("c-active", d.trend, "active"); wireChart("c-quiz", d.trend, "quizPlays"); wireChart("c-joins", d.trend, "joins");
+}
+
+// Brand admins: an invite emails the normal sign-in code and link (to the address typed here only).
+async function inviteAdmin(e, brandId) {
+  e.preventDefault();
+  const email = $("inv-email").value.trim();
+  if (!confirm(`Give ${email} admin access to ${brandId} and email them a sign-in code?`)) return;
+  try { const r = await api("/api/super/admins/invite", { email, brandId }); alert(r.sent ? "Invited. The sign-in email is on its way." : "Invited. No email service here (local copy): they can sign in at /admin with an email code."); openBrand(brandId); }
+  catch (err) { alert(err.message); }
+}
+async function removeAdmin(email, brandId) {
+  if (!confirm(`Remove ${email}'s admin access to ${brandId}? It ends on their next click.`)) return;
+  try { await api("/api/super/admins/remove", { email, brandId }); openBrand(brandId); } catch (err) { alert(err.message); }
+}
+// A new brand starts with a placeholder product and no contests; its admin fills in the rest.
+async function newBrand() {
+  const name = prompt("Name of the new client brand (its facts, colors and catalog are edited in its admin):");
+  if (!name) return;
+  try { const r = await api("/api/super/brand/new", { name }); await load(); openBrand(r.id); } catch (err) { alert(err.message); }
 }
 
 // Pause stops players joining, playing, earning and redeeming at this brand; resume turns it back on.

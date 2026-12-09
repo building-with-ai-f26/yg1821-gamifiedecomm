@@ -108,6 +108,51 @@ test("admin password sign-in: wrong password and non-admin email are refused", a
   assert.equal((await call("/api/admin/overview", null, alice)).status, 403);
 });
 
+// ----- Brand admins (Dec 10): invited per brand from /super, manage only that brand -----
+test("brand admins manage only their own brand; staff keep every brand", async () => {
+  const BA = "store-manager@test.local";
+  assert.equal((await call("/api/super/admins/invite", { email: BA, brandId: "reformation" }, alice)).status, 403, "players can't invite");
+  const inv = await call("/api/super/admins/invite", { email: BA, brandId: "reformation" }, admin);
+  assert.equal(inv.status, 200, JSON.stringify(inv.data));
+  assert.equal(inv.data.sent, false, "no email service in tests");
+  assert.ok((await call("/api/super/admins", null, admin)).data.admins.some((a) => a.email === BA && a.brands.includes("reformation")));
+  const ba = await player(BA);
+  // Their own brand works, with or without asking for it; the brand list holds only theirs.
+  const own = await call("/api/admin/overview", null, ba, "reformation");
+  assert.equal(own.status, 200);
+  assert.deepEqual(own.data.brands.map((b) => b.id), ["reformation"]);
+  assert.equal(own.data.staff, false);
+  assert.equal((await call("/api/admin/overview", null, ba)).data.brand.id, "reformation", "no brand asked: their first brand");
+  // Another brand: refused for reading and changing.
+  assert.equal((await call("/api/admin/overview", null, ba, "apple")).status, 403);
+  assert.equal((await call("/api/admin/reports", null, ba, "apple")).status, 403);
+  assert.equal((await call("/api/admin/contest", { name: "Sneaky", days: 1, prizes: [], scoring: {}, quiz: { enabled: false } }, ba, "apple")).status, 403);
+  // Another brand's contest, reached through their own brand: not found.
+  const appleContest = quizId; // launched under the default brand, not Reformation
+  assert.equal((await call("/api/admin/contest/end", { id: appleContest }, ba, "reformation")).status, 404);
+  assert.equal((await call("/api/admin/questions?id=" + appleContest, null, ba, "reformation")).status, 404);
+  // Staff-only things.
+  assert.equal((await call("/api/super/overview", null, ba)).status, 403);
+  assert.equal((await call("/api/super/brand/new", { name: "Mine Now" }, ba)).status, 403);
+  assert.equal((await call("/api/admin/reset", {}, ba)).status, 403);
+  // Staff still manage every brand.
+  const staffView = (await call("/api/admin/overview", null, admin, "apple")).data;
+  assert.equal(staffView.staff, true);
+  assert.ok(staffView.brands.length >= 6);
+  // Their own password: too short refused; then email + password sign-in works, a wrong one doesn't.
+  assert.equal((await call("/api/admin/password", { password: "short" }, ba)).status, 400);
+  assert.equal((await call("/api/admin/password", { password: "Reformation-admin-1" }, ba)).status, 200);
+  assert.equal((await call("/api/admin/password", { password: "x".repeat(12) }, admin)).status, 400, "staff use the shared password");
+  const pw = await call("/api/auth/admin-login", { email: BA, password: "Reformation-admin-1" });
+  assert.equal(pw.status, 200);
+  assert.equal((await call("/api/admin/overview", null, pw.cookie, "reformation")).status, 200);
+  assert.equal((await call("/api/auth/admin-login", { email: BA, password: ADMIN_PW })).status, 401, "the staff password isn't theirs");
+  // Removed: access ends at once.
+  assert.equal((await call("/api/super/admins/remove", { email: BA }, admin)).status, 200);
+  assert.equal((await call("/api/admin/overview", null, ba, "reformation")).status, 403);
+  assert.ok([401, 403].includes((await call("/api/admin/overview", null, pw.cookie, "reformation")).status), "their admin session no longer opens the panel");
+});
+
 // ----- Points and the 5-contest limit -----
 test("an Earn action credits every joined live contest that scores it, and no other", async () => {
   const a = await launch(admin, "Reviews Count", { scoring: { review: 10 } });
@@ -534,10 +579,10 @@ test("brands: one-time migration keeps every contest, player and coin", async ()
   for (const k of ["brand", "products", "productStats", "shop", "ads"]) assert.equal(db[k], undefined);
 });
 test("brands: admin adds a brand and sets its colors; players get them on /b/<slug>", async () => {
-  const r = await call("/api/admin/brand/new", { name: "Test Outfitters" }, admin);
+  const r = await call("/api/super/brand/new", { name: "Test Outfitters" }, admin);
   assert.equal(r.status, 200); assert.equal(r.data.id, "test-outfitters");
-  assert.equal((await call("/api/admin/brand/new", { name: "Test Outfitters" }, admin)).status, 409);
-  assert.equal((await call("/api/admin/brand/new", { name: "Nope" }, alice)).status, 403);
+  assert.equal((await call("/api/super/brand/new", { name: "Test Outfitters" }, admin)).status, 409);
+  assert.equal((await call("/api/super/brand/new", { name: "Nope" }, alice)).status, 403);
   const ov = (await call("/api/admin/overview", null, admin, "test-outfitters")).data;
   const save = await call("/api/admin/brand", { name: ov.brand.name, industry: "Outdoor", market: ov.brand.market, currency: "USD", facts: ["a", "b", "c"], tagline: "Go outside", theme: { acc: "#FF0000", bg: "#101010", card: "javascript:x" } }, admin, "test-outfitters");
   assert.equal(save.status, 200);
@@ -607,6 +652,8 @@ test("client API: catalog sync, purchases once per order, contests and leaderboa
 test("client API: store sign-in link opens only that brand's League; admins refused", async () => {
   const key = (await call("/api/admin/api/key/new", {}, admin, "reformation")).data.key;
   assert.equal((await v1("POST", "/api/v1/brand/shoppers/token", key, { email: ADMIN })).status, 403);
+  assert.equal((await call("/api/super/admins/invite", { email: "ref-admin@test.local", brandId: "reformation" }, admin)).status, 200);
+  assert.equal((await v1("POST", "/api/v1/brand/shoppers/token", key, { email: "ref-admin@test.local" })).status, 403, "brand admins too");
   const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email: "storeshopper@test.local" });
   assert.equal(t.status, 200);
   const token = new URL(t.data.url).searchParams.get("token");
