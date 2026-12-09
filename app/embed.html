@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Credexon League</title>
+<style>
+:root{--bg:transparent;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--acc:#7c5cff;--acc-txt:#fff;--btn:#ffc24b;--btn-txt:#241700;--font:system-ui,-apple-system,Segoe UI,sans-serif;--head:var(--font);--hcase:none;--r:14px;--btnr:10px}
+*{box-sizing:border-box}html,body{margin:0;background:transparent}
+body{color:var(--txt);font-family:var(--font);font-size:14px;padding:2px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+h2,h3{font-family:var(--head);text-transform:var(--hcase);margin:0}h2{font-size:18px}h3{font-size:16px}
+.mut{color:var(--mut)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;display:flex;flex-direction:column;gap:8px}
+.tag{display:inline-block;background:var(--acc);color:var(--acc-txt);border-radius:999px;padding:2px 9px;font-size:11px;font-weight:700;align-self:flex-start}
+table{width:100%;border-collapse:collapse;font-size:13px}td{padding:4px 2px;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-weight:700}
+.btn{display:block;text-align:center;text-decoration:none;background:var(--btn);color:var(--btn-txt);border-radius:var(--btnr);padding:10px 14px;font-weight:800;margin-top:auto}
+.foot{font-size:11px;margin-top:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.foot a{color:var(--mut)}
+</style></head><body>
+<div class="top"><h2 id="title">Play &amp; win</h2><span class="mut" id="sub"></span></div>
+<div class="grid" id="list"><p class="mut">Loading contests…</p></div>
+<div class="foot mut"><span id="note"></span><a href="/" target="_blank" rel="noopener">Powered by Credexon League</a></div>
+<script>
+// Read-only widget for a brand's website (see /embed.js). No sign-in here: "Play" opens the League in a new tab,
+// where the player's own session works. Events go to the host page with postMessage (no player data).
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const slug = location.pathname.split("/")[2] || "";
+const params = new URLSearchParams(location.search);
+const ref = (params.get("ref") || "").replace(/[^a-z0-9.-]/gi, "").slice(0, 80);
+// A sign-in link from the brand's server is used only if it points back to this League.
+const playParam = params.get("play") || "";
+const signIn = playParam.startsWith(location.origin + "/auth/verify?token=") ? playParam : "";
+const send = (type, extra = {}) => parent !== window && parent.postMessage({ source: "credexon", type, brand: slug, ...extra }, "*");
+function playUrl(c) {
+  if (signIn) return signIn;
+  const u = new URL(`/b/${slug}`, location.origin);
+  Object.entries({ utm_source: ref || "embed", utm_medium: "embed", utm_campaign: `${slug}-league`, utm_content: c.id }).forEach(([k, v]) => u.searchParams.set(k, v));
+  return u.href;
+}
+function theme(t = {}) {
+  const r = document.documentElement.style, F = { system: '-apple-system,system-ui,sans-serif', arial: "Arial,Helvetica,sans-serif", helvetica: '"Helvetica Neue",Helvetica,Arial,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: "Menlo,monospace" };
+  const map = { card: "--card", line: "--line", txt: "--txt", mut: "--mut", acc: "--acc", accTxt: "--acc-txt", btn: "--btn", btnTxt: "--btn-txt" };
+  for (const [k, v] of Object.entries(map)) if (t[k]) r.setProperty(v, t[k]);
+  if (t.mode === "light" && !t.card) { r.setProperty("--card", "#fff"); r.setProperty("--txt", "#1d1d1f"); r.setProperty("--line", "#e3e3e8"); r.setProperty("--mut", "#6e6e73"); }
+  if (F[t.font]) r.setProperty("--font", F[t.font]);
+  if (F[t.head]) r.setProperty("--head", F[t.head]);
+  if (t.hcase === "upper") r.setProperty("--hcase", "uppercase");
+  r.setProperty("--r", ({ sharp: "4px", soft: "14px", round: "20px" })[t.corners] || "14px");
+  r.setProperty("--btnr", ({ square: "2px", rounded: "10px", pill: "999px" })[t.btnShape] || "10px");
+}
+const left = (ms) => { const d = Math.floor(ms / 864e5), h = Math.floor((ms % 864e5) / 36e5); return ms <= 0 ? "ending" : d ? `${d}d ${h}h left` : `${h}h left`; };
+const height = () => send("height", { height: document.documentElement.scrollHeight });
+async function load() {
+  const r = await fetch("/api/state", { headers: { "X-Brand": slug } });
+  const D = await r.json();
+  if (D.brand.id !== slug) { $("list").innerHTML = '<p class="mut">This League isn\'t available.</p>'; height(); return; }
+  theme(D.brand.theme);
+  $("title").textContent = `${D.brand.name} League`;
+  $("sub").textContent = D.brand.tagline || "";
+  $("note").textContent = D.brand.real ? `Demo: not affiliated with ${D.brand.name}.` : "";
+  const live = D.contests.filter((c) => c.status === "live");
+  $("list").innerHTML = live.length ? live.map((c) => `<div class="card"><span class="tag">${esc(c.tag || "Live")}</span><h3>${esc(c.name)}</h3>
+    <span class="mut">${esc(c.desc || "")}</span><span class="mut">${left(c.endsAt - Date.now())} · ${c.players} playing${c.prizes?.[0]?.note ? ` · 🏆 ${esc(c.prizes[0].note)}` : ""}</span>
+    <table>${c.leaderboard.slice(0, 3).map((p) => `<tr><td>${p.rank ? "#" + p.rank : "·"} ${esc(p.name)}</td><td>${p.points} pts</td></tr>`).join("")}</table>
+    <a class="btn" href="${esc(playUrl(c))}" target="_blank" rel="noopener" data-c="${esc(c.id)}">Play now</a></div>`).join("") : '<p class="mut">No live contests right now. Check back soon.</p>';
+  document.querySelectorAll("a.btn").forEach((a) => a.addEventListener("click", () => send("play_click", { contestId: a.dataset.c })));
+  height();
+  return live.length;
+}
+load().then((n) => { send("ready", { contests: n }); send("view"); }).catch(() => { $("list").innerHTML = '<p class="mut">Couldn\'t load the contests.</p>'; height(); });
+setInterval(() => load().catch(() => {}), 60_000);
+addEventListener("resize", height);
+</script>
+</body></html>

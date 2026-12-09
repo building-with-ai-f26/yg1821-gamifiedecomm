@@ -677,7 +677,7 @@ function redeemCoupon(B, code, orderId, amount, test) {
 
 const apiView = (B) => ({ keys: (B.api?.keys || []).map(({ hash, ...k }) => k), webhookUrl: B.api?.webhookUrl || "", webhookSecret: B.api?.webhookSecret || "",
   webhookEvents: B.api?.webhookEvents || DEFAULT_HOOK_EVENTS, eventTypes: EVENT_TYPES, deliveries: B.api?.deliveries || [],
-  totals: B.api?.totals || { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 }, currency: B.currency });
+  totals: B.api?.totals || { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 }, currency: B.currency, embedOrigins: B.api?.embedOrigins || [], appUrl: APP_URL });
 const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: c.scoring, winners: c.status === "ended" ? (c.winners || []).map(({ name, rank, coins, note }) => ({ rank, name, coins, reward: note })) : undefined });
 const v1Routes = {
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
@@ -1424,6 +1424,20 @@ Object.assign(routes, {
     save();
     return apiView(B);
   },
+  // Websites allowed to show the embed widget, e.g. https://www.nike.com (origins only).
+  "POST /api/admin/api/embed": (_, b, ctx) => {
+    const B = ctx.brand; B.api ??= { keys: [] };
+    const list = String(b.origins || "").split(/[\s,]+/).filter(Boolean).slice(0, 10).map((o) => {
+      let u; try { u = new URL(o); } catch { fail(400, `Not a web address: ${o}`); }
+      const local = ["localhost", "127.0.0.1"].includes(u.hostname);
+      if (u.protocol !== "https:" && !(local && !IS_PROD)) fail(400, `Use https:// addresses (${o})`);
+      return u.origin;
+    });
+    B.api.embedOrigins = list;
+    log("embed_origins_set", { brandId: B.id, count: list.length });
+    save();
+    return apiView(B);
+  },
   "POST /api/admin/api/webhook/test": async (_, b, ctx) => {
     const B = ctx.brand;
     if (!B.api?.webhookUrl) fail(400, "Save a webhook URL first");
@@ -1599,7 +1613,8 @@ function limit(key, max, windowMs) {
 }
 
 // Browser security headers on every response.
-function securityHeaders(res) {
+// frameAncestors: who may show this page in a frame. Only the embed widget (/embed/<brand>) is ever framed.
+function securityHeaders(res, frameAncestors = "'none'") {
   res.setHeader("Content-Security-Policy", [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' https://us-assets.i.posthog.com", // inline handlers + PostHog
@@ -1608,10 +1623,10 @@ function securityHeaders(res) {
     "media-src 'self' https:", // brands' own video ads (https links only)
     "style-src 'self' 'unsafe-inline'",
     "worker-src 'self' blob:", // PostHog session replay
-    "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'",
+    `frame-ancestors ${frameAncestors}`, "base-uri 'self'", "form-action 'self'", "object-src 'none'",
   ].join("; "));
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
+  if (frameAncestors === "'none'") res.setHeader("X-Frame-Options", "DENY"); else res.removeHeader("X-Frame-Options");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   if (IS_PROD) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
@@ -1713,7 +1728,14 @@ const server = http.createServer(async (req, res) => {
   // Old player links with ?brand= still open the player app.
   const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html" };
   // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
-  const file = pages[url.pathname] || (/^\/b\/[a-z0-9-]+\/?$/.test(url.pathname) ? "/index.html" : url.pathname);
+  // Embed widget (/embed.js puts it in an iframe on the brand's site): framing allowed only for this page, by the
+  // websites the brand listed in admin → Developers (any https site while the list is empty; it is read-only).
+  const embed = /^\/embed\/([a-z0-9-]+)\/?$/.exec(url.pathname);
+  if (embed) {
+    const origins = db.brands[embed[1]]?.api?.embedOrigins || [];
+    securityHeaders(res, origins.length ? origins.join(" ") : IS_PROD ? "https:" : "https: http://localhost:* http://127.0.0.1:*");
+  }
+  const file = embed ? "/embed.html" : pages[url.pathname] || (/^\/b\/[a-z0-9-]+\/?$/.test(url.pathname) ? "/index.html" : url.pathname);
   const full = path.join(APP_DIR, path.normalize(decodeURIComponent(file)));
   if (!full.startsWith(APP_DIR + path.sep)) { res.writeHead(403); return res.end(); }
   // Videos: answer Range requests (Safari won't play a video without them) and don't load the whole file into memory.

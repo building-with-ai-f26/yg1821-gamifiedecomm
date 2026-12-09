@@ -684,3 +684,18 @@ test("tracking: purchase by playerId with order value and a coupon; product link
   const html = await fetch(`${BASE}/b/bonobos`).then((r) => r.text());
   assert.match(html, /utm_source: "credexon"/, "the page adds UTM tags to store links");
 });
+test("embed: only the widget page can be framed, by the brand's listed websites", async () => {
+  const page = await fetch(`${BASE}/b/nike`);
+  assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  const w = await fetch(`${BASE}/embed/nike`);
+  assert.equal(w.status, 200);
+  assert.equal(w.headers.get("x-frame-options"), null);
+  assert.match(w.headers.get("content-security-policy"), /frame-ancestors https:/);
+  assert.equal((await call("/api/admin/api/embed", { origins: "http://shop.example.com" }, admin, "nike")).status, 400);
+  assert.equal((await call("/api/admin/api/embed", { origins: "https://www.shop.example.com/some/page" }, admin, "nike")).status, 200);
+  assert.match((await fetch(`${BASE}/embed/nike`)).headers.get("content-security-policy"), /frame-ancestors https:\/\/www\.shop\.example\.com;/);
+  await call("/api/admin/api/embed", { origins: "" }, admin, "nike");
+  const js = await fetch(`${BASE}/embed.js`);
+  assert.equal(js.status, 200); assert.match(js.headers.get("content-type"), /javascript/);
+});
