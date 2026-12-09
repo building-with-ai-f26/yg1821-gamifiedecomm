@@ -148,6 +148,7 @@ function seed() {
     sessions: {}, // sha256(session) -> { user, exp }
     events: [],
     aiUsage: [],
+    track: [],
   };
 }
 
@@ -363,6 +364,7 @@ function newUser(email) {
 }
 function log(type, data = {}) {
   keepLog("events", { t: Date.now(), type, ...data });
+  track(type, data);
 }
 // Live contests of brand B the player has joined (the 5-contest limit and Earn actions are per brand).
 function activeJoins(u, B) {
@@ -423,7 +425,7 @@ function publicUser(u, B) {
     return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u) }]] : [];
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
-  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
+  return { key: u.key, pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -566,7 +568,7 @@ function clearPools(B) { for (const c of brandContests(B)) delete db.pools[c.id]
 // ---------- Contest end (manual or automatic) ----------
 // Pays coin prizes to real players by rank (seeded demo players hold ranks but get nothing).
 function endContest(c, how = "manual") {
-  const paid = [], webhookWinners = [];
+  const paid = [];
   for (const p of standings(c)) {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user], W = walletOf(u, brandOf(c));
@@ -576,9 +578,8 @@ function endContest(c, how = "manual") {
     const code = note ? "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase() : null;
     if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
     W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, coins });
-    log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note });
-    paid.push({ name: u.name, rank: p.rank, coins, note });
-    webhookWinners.push({ rank: p.rank, name: u.name, email: u.email, coins, reward: note, code });
+    log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code });
+    paid.push({ name: u.name, rank: p.rank, coins, note, user: u.key, code });
   }
   c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
   c.status = "ended";
@@ -586,7 +587,6 @@ function endContest(c, how = "manual") {
   delete db.pools[c.id];
   log("contest_ended", { contestId: c.id, how, paid: paid.length });
   save();
-  sendWebhook(brandOf(c), "contest.ended", { contest: { id: c.id, name: c.name, endedAt: c.endedAt }, winners: webhookWinners });
   return paid;
 }
 // Contests whose end date has passed end themselves and pay out (checked at start-up and every minute).
@@ -597,24 +597,87 @@ autoEndContests();
 setInterval(autoEndContests, 60_000).unref();
 
 // ---------- Client API v1 (lib/brandapi.js; reference at /developers) ----------
-// Signed POST to the brand's webhook URL. Fire and forget: a slow or failing brand server never holds up the game.
-// The log keeps only the event, status and time, never the body (it has winners' emails).
-async function sendWebhook(B, type, data) {
+// ---- Tracking: brand-facing events ----
+// Activity log lines that a brand cares about become events in the "track" log (own table rows, not the state row).
+// They hold the player's internal key, never an email; the API adds the player's email when a brand reads them.
+const TRACKED = { wallet_opened: "player.registered", joined: "contest.joined", quiz_completed: "quiz.completed", points: "points.earned", action: "action.done",
+  ad_completed: "ad.watched", checkin: "streak.checkin", redeemed: "coupon.issued", prize_paid: "prize.won", coupon_used: "coupon.used",
+  api_purchase: "purchase.recorded", contest_ended: "contest.ended" };
+const EVENT_TYPES = [...Object.values(TRACKED)];
+const DEFAULT_HOOK_EVENTS = ["player.registered", "contest.joined", "prize.won", "coupon.issued", "coupon.used", "purchase.recorded", "contest.ended"];
+// A player's id as one brand sees it: stable for that brand, different for every other brand, reveals nothing.
+const playerId = (B, key) => "plr_" + crypto.createHash("sha256").update(`${B.id}:${key}`).digest("hex").slice(0, 16);
+function track(type, d) {
+  const name = TRACKED[type];
+  if (!name) return;
+  const brandId = d.brandId || db.contests.find((c) => c.id === d.contestId)?.brandId;
+  if (!brandId || !db.brands[brandId] || !Array.isArray(db.track)) return;
+  db.trackSeq = Math.max(db.trackSeq || 0, db.track.at(-1)?.seq || 0) + 1;
+  const { user, brandId: _b, ...data } = d;
+  const ev = { seq: db.trackSeq, t: Date.now(), type: name, brandId, user: user || null, data };
+  keepLog("track", ev);
+  const B = db.brands[brandId];
+  if (B.api?.webhookUrl && (B.api.webhookEvents || DEFAULT_HOOK_EVENTS).includes(name)) deliver(B, publicEvent(B, ev));
+}
+function publicPlayer(B, key) { const u = key && db.users[key]; return u ? { id: playerId(B, u.key), email: u.email, name: u.name } : null; }
+function publicEvent(B, ev) {
+  const { note, code, ...rest } = ev.data;
+  let data = { ...rest, ...(note !== undefined ? { reward: note } : {}), ...(code ? { code } : {}) };
+  if (ev.type === "contest.ended") {
+    const c = db.contests.find((x) => x.id === ev.data.contestId);
+    data = { contestId: c?.id, name: c?.name, endedAt: c?.endedAt, how: ev.data.how,
+      winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: w.name, coins: w.coins, reward: w.note || "", code: w.code || null, player: publicPlayer(B, w.user) })) };
+  }
+  return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, player: publicPlayer(B, ev.user), data };
+}
+
+// ---- Webhooks: signed POST to the brand's URL, retried after 1, 5 and 30 minutes ----
+// A slow or failing brand server never holds up the game. Retries live in memory: a restart drops pending ones,
+// so brands should also read GET /api/v1/brand/events (the reliable record). Deliveries are listed in admin.
+const RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
+async function deliver(B, event, attempt = 1) {
   const url = B.api?.webhookUrl;
-  if (!url || !B.api.webhookSecret) return { sent: false };
-  const body = JSON.stringify({ id: "evt_" + crypto.randomBytes(8).toString("hex"), type, brandId: B.id, created: Date.now(), data });
-  const t0 = Date.now();
+  if (!url || !B.api.webhookSecret) return { sent: false, error: "No webhook URL" };
+  const body = JSON.stringify(event), t0 = Date.now();
+  let status = 0, error = null;
   try {
     const r = await fetch(url, { method: "POST", body, redirect: "manual", signal: AbortSignal.timeout(5000),
-      headers: { "Content-Type": "application/json", "User-Agent": "Credexon-Webhooks/1", "X-Credexon-Signature": brandApi.signWebhook(B.api.webhookSecret, body) } });
-    log("webhook", { brandId: B.id, type, status: r.status, ms: Date.now() - t0 });
-    return { sent: true, status: r.status };
-  } catch (e) {
-    log("webhook", { brandId: B.id, type, status: 0, error: e.name, ms: Date.now() - t0 });
-    return { sent: false, error: e.name };
-  }
+      headers: { "Content-Type": "application/json", "User-Agent": "Credexon-Webhooks/1", "X-Credexon-Event": event.type, "X-Credexon-Delivery": `${event.id}-${attempt}`, "X-Credexon-Signature": brandApi.signWebhook(B.api.webhookSecret, body) } });
+    status = r.status;
+  } catch (e) { error = e.name; }
+  const ok = status >= 200 && status < 300;
+  B.api.deliveries = [{ id: event.id, type: event.type, attempt, status, ok, ms: Date.now() - t0, t: Date.now() }, ...(B.api.deliveries || [])].slice(0, 30);
+  keepLog("events", { t: Date.now(), type: "webhook", brandId: B.id, event: event.type, status, attempt });
+  if (!ok && attempt <= RETRY_MS.length && event.type !== "webhook.test") setTimeout(() => deliver(B, event, attempt + 1), RETRY_MS[attempt - 1]).unref();
+  return { sent: ok, status, error };
 }
-const apiView = (B) => ({ keys: (B.api?.keys || []).map(({ hash, ...k }) => k), webhookUrl: B.api?.webhookUrl || "", webhookSecret: B.api?.webhookSecret || "" });
+async function sendWebhook(B, type, data) { return deliver(B, { id: "evt_test_" + crypto.randomBytes(4).toString("hex"), seq: null, type, created: Date.now(), brandId: B.id, player: null, data }); }
+
+// ---- Coupons: Rewards Shop (CRX-) and prize (WIN-) codes, checked and redeemed by the brand's checkout ----
+function findCoupon(B, code) {
+  const c = String(code || "").trim().toUpperCase();
+  if (!/^(CRX|WIN)-[0-9A-F]{6}$/.test(c)) return null;
+  for (const u of Object.values(db.users)) { const k = u.wallets?.[B.id]?.coupons.find((x) => x.code === c); if (k) return { u, k }; }
+  return null;
+}
+const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used", status: k.status || "issued", source: k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
+  issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
+const money = (x) => { if (x === undefined || x === null || x === "") return null; const n = Number(x); if (!(n >= 0 && n < 1e8)) fail(400, "amount must be a number"); return Math.round(n * 100) / 100; };
+function redeemCoupon(B, code, orderId, amount, test) {
+  const found = findCoupon(B, code) || fail(404, "Coupon not found for this brand");
+  const { u, k } = found;
+  if (k.status === "used") { if (orderId && k.orderId === orderId) return { ...couponView(B, found), duplicate: true }; fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`); }
+  if (test) return { ...couponView(B, found), status: "used", valid: false, test: true };
+  Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount });
+  const T = (B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 });
+  T.couponOrders++; T.couponSales = Math.round((T.couponSales + (amount || 0)) * 100) / 100;
+  log("coupon_used", { user: u.key, brandId: B.id, code: k.code, orderId: orderId || null, amount, by: "api" });
+  return { ...couponView(B, found), duplicate: false };
+}
+
+const apiView = (B) => ({ keys: (B.api?.keys || []).map(({ hash, ...k }) => k), webhookUrl: B.api?.webhookUrl || "", webhookSecret: B.api?.webhookSecret || "",
+  webhookEvents: B.api?.webhookEvents || DEFAULT_HOOK_EVENTS, eventTypes: EVENT_TYPES, deliveries: B.api?.deliveries || [],
+  totals: B.api?.totals || { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 }, currency: B.currency });
 const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: c.scoring, winners: c.status === "ended" ? (c.winners || []).map(({ name, rank, coins, note }) => ({ rank, name, coins, reward: note })) : undefined });
 const v1Routes = {
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
@@ -631,8 +694,10 @@ const v1Routes = {
       const name = String(x.name || "").trim().slice(0, 60) || fail(400, `products[${i}].name is missing`);
       const price = Number(x.price);
       if (!(price >= 0 && price < 1e7)) fail(400, `products[${i}].price must be a number`);
-      return { id, name, emoji: String(x.emoji || "🛍️").slice(0, 4), price: Math.round(price * 100) / 100, category: String(x.category || "Products").trim().slice(0, 30), details: String(x.details || "").trim().slice(0, 400) };
+      const url = x.url ? brandApi.checkWebhookUrl(x.url) || fail(400, `products[${i}].url must be a public https:// link`) : undefined;
+      return { id, name, emoji: String(x.emoji || "🛍️").slice(0, 4), price: Math.round(price * 100) / 100, category: String(x.category || "Products").trim().slice(0, 30), details: String(x.details || "").trim().slice(0, 400), ...(url ? { url } : {}) };
     });
+    if (ctx.apiTest) return { ok: true, products: products.length, test: true };
     B.products = products;
     B.productStats = Object.fromEntries(products.map((p) => [p.id, B.productStats[p.id] || { reviews: 0, ratings: [], purchases: 0 }]));
     clearPools(B);
@@ -641,28 +706,61 @@ const v1Routes = {
     return { ok: true, products: products.length };
   },
 
-  // An order from the brand's store. Credits purchase points to the shopper's joined live contests, once per orderId.
+  // An order line from the brand's store. Credits purchase points to the shopper's joined live contests, once per orderId + productId.
+  // amount (the line's value) and couponCode (a League coupon used on the order) feed the brand's tracked sales.
   "POST /api/v1/brand/purchases": (q, b, ctx) => {
     const B = ctx.brand;
     const orderId = String(b.orderId || "").trim().slice(0, 80) || fail(400, "orderId is required");
-    const email = auth.normalizeEmail(b.email) || fail(400, "email is required");
     const p = B.products.find((x) => x.id === String(b.productId || "")) || fail(404, "productId isn't in your catalog");
+    const amount = money(b.amount);
+    let u = null;
+    if (b.playerId) u = Object.values(db.users).find((x) => x.wallets?.[B.id] && playerId(B, x.key) === String(b.playerId)) || null;
+    else { const email = auth.normalizeEmail(b.email) || fail(400, "email or playerId is required"); u = Object.values(db.users).find((x) => x.email === email) || null; }
+    if (b.couponCode && !findCoupon(B, b.couponCode)) fail(404, "couponCode isn't a coupon of this brand");
+    const line = `${orderId}:${p.id}`;
     B.api.orders ??= [];
-    if (B.api.orders.includes(orderId)) return { ok: true, duplicate: true, credited: [] };
-    B.api.orders.unshift(orderId); B.api.orders.length = Math.min(B.api.orders.length, 5000);
-    const u = Object.values(db.users).find((x) => x.email === email);
-    B.productStats[p.id].purchases++;
+    if (B.api.orders.includes(line) || B.api.orders.includes(orderId)) return { ok: true, duplicate: true, player: Boolean(u), credited: [] };
     const credited = [];
-    if (u) {
-      u.stats.purchases++;
-      for (const id of activeJoins(u, B)) {
-        const c = contestById(id), pts = c.scoring.purchase || 0;
-        if (pts > 0) { credit(u, c, pts, `${ACTIONS.purchase}: ${p.name}`, "purchase"); credited.push({ contestId: c.id, points: pts }); }
-      }
-    }
-    log("api_purchase", { brandId: B.id, productId: p.id, player: Boolean(u), credited: credited.length });
+    if (u) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = c.scoring.purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); }
+    if (ctx.apiTest) return { ok: true, duplicate: false, player: Boolean(u), credited, test: true };
+    B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
+    B.productStats[p.id].purchases++;
+    B.api.totals.purchases++; B.api.totals.purchaseValue = Math.round((B.api.totals.purchaseValue + (amount || 0)) * 100) / 100;
+    if (u) { u.stats.purchases++; for (const x of credited) credit(u, contestById(x.contestId), x.points, `${ACTIONS.purchase}: ${p.name}`, "purchase"); }
+    let coupon = null;
+    if (b.couponCode) { try { coupon = redeemCoupon(B, b.couponCode, orderId, amount, false); } catch (e) { coupon = { code: String(b.couponCode).toUpperCase(), error: e.message }; } }
+    log("api_purchase", { user: u?.key, brandId: B.id, orderId, productId: p.id, amount, couponCode: coupon?.code || null, credited: credited.length });
     save();
-    return { ok: true, duplicate: false, player: Boolean(u), credited };
+    return { ok: true, duplicate: false, player: Boolean(u), credited, ...(coupon ? { coupon } : {}) };
+  },
+
+  // Check a League coupon at checkout (Rewards Shop CRX- codes and prize WIN- codes). Only this brand's coupons.
+  "GET /api/v1/brand/coupons": (q, b, ctx) => couponView(ctx.brand, findCoupon(ctx.brand, q.code) || fail(404, "Coupon not found for this brand")),
+  // Mark it used when the order is placed. Same orderId again = safe retry; another order = 409.
+  "POST /api/v1/brand/coupons/redeem": (q, b, ctx) => {
+    const orderId = String(b.orderId || "").trim().slice(0, 80) || null;
+    const out = redeemCoupon(ctx.brand, b.code, orderId, money(b.amount), ctx.apiTest);
+    if (!ctx.apiTest && !out.duplicate) save();
+    return out;
+  },
+
+  // Everything a brand tracks, in order: pull with ?after=<last seq you saved>. Webhooks push the same events.
+  "GET /api/v1/brand/events": (q, b, ctx) => {
+    const B = ctx.brand, after = Math.max(0, Number(q.after) || 0), lim = Math.min(Math.max(Number(q.limit) || 100, 1), 500);
+    const types = q.types ? new Set(String(q.types).split(",")) : null;
+    const mine = db.track.filter((e) => e.brandId === B.id);
+    const rows = mine.filter((e) => e.seq > after && (!types || types.has(e.type)));
+    const page = rows.slice(0, lim);
+    return { events: page.map((e) => publicEvent(B, e)), next: page.at(-1)?.seq ?? after, hasMore: rows.length > lim, oldestAvailable: mine[0]?.seq ?? null };
+  },
+
+  // Totals for dashboards and invoices.
+  "GET /api/v1/brand/stats": (q, b, ctx) => {
+    const B = ctx.brand, players = Object.values(db.users).filter((u) => u.wallets?.[B.id]);
+    const coupons = players.flatMap((u) => u.wallets[B.id].coupons);
+    return { currency: B.currency, players: players.length, contests: brandContests(B).length, liveContests: brandContests(B).filter((c) => c.status === "live").length,
+      joins: players.reduce((n, u) => n + Object.keys(u.joined).filter((id) => contestById(id)?.brandId === B.id).length, 0),
+      couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, ...B.api.totals };
   },
 
   // Sign a shopper in from the brand's store: returns a one-time link (15 min) that opens the brand's League signed in.
@@ -670,6 +768,7 @@ const v1Routes = {
     const B = ctx.brand;
     const email = auth.normalizeEmail(b.email) || fail(400, "email is required");
     if (ADMIN_EMAILS.has(email)) fail(403, "Admin accounts can't be signed in through the API");
+    if (ctx.apiTest) return { url: `${APP_URL}/b/${B.id}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS, test: true };
     const token = auth.newToken();
     db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS, brand: B.id };
     log("api_signin_link", { brandId: B.id });
@@ -700,7 +799,7 @@ const routes = {
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
       contests: brandContests(B).map((c) => ({
-        ...c, seedPlayers: undefined, tally: undefined, players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
+        ...c, seedPlayers: undefined, tally: undefined, winners: c.winners?.map(({ name, rank, coins, note }) => ({ name, rank, coins, note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: B.products.map((p) => {
         const s = B.productStats[p.id];
@@ -1078,7 +1177,7 @@ const routes = {
     W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued" });
     if (item.grantsPass) W.hasVipPass = true;
     W.history.unshift({ t: Date.now(), what: `Redeemed: ${item.name}`, coins: -item.cost });
-    log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, coins: item.cost });
+    log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, item: item.name, coins: item.cost, code });
     save();
     return { me: publicUser(u, B), code };
   },
@@ -1300,8 +1399,8 @@ Object.assign(routes, {
   "POST /api/admin/api/key/new": (_, b, ctx) => {
     const B = ctx.brand; B.api ??= { keys: [] };
     if (B.api.keys.length >= 5) fail(400, "Up to 5 keys per brand. Revoke one first.");
-    const key = brandApi.newApiKey();
-    const k = { id: "key_" + crypto.randomBytes(4).toString("hex"), hash: brandApi.hashKey(key), last4: key.slice(-4), label: String(b.label || "").trim().slice(0, 40), createdAt: Date.now(), lastUsedAt: null };
+    const key = brandApi.newApiKey(Boolean(b.test));
+    const k = { id: "key_" + crypto.randomBytes(4).toString("hex"), hash: brandApi.hashKey(key), last4: key.slice(-4), label: String(b.label || "").trim().slice(0, 40), test: Boolean(b.test), createdAt: Date.now(), lastUsedAt: null };
     B.api.keys.push(k);
     log("api_key_created", { brandId: B.id, keyId: k.id });
     save();
@@ -1320,6 +1419,7 @@ Object.assign(routes, {
     if (!String(b.url || "").trim()) { B.api.webhookUrl = ""; save(); return apiView(B); }
     B.api.webhookUrl = brandApi.checkWebhookUrl(b.url, { allowLocalHttp: !IS_PROD }) || fail(400, "Use an https:// address on the public internet");
     if (!B.api.webhookSecret || b.newSecret) B.api.webhookSecret = brandApi.newWebhookSecret();
+    if (Array.isArray(b.events)) B.api.webhookEvents = b.events.filter((e) => EVENT_TYPES.includes(e));
     log("webhook_set", { brandId: B.id });
     save();
     return apiView(B);
@@ -1385,19 +1485,14 @@ Object.assign(routes, {
   },
 
   // Mark a Rewards Shop coupon as used at the store's checkout (or back to issued if marked by mistake).
-  "POST /api/admin/coupon": (_, b) => {
-    const code = String(b.code || "");
+  "POST /api/admin/coupon": (_, b, ctx) => {
+    const found = findCoupon(ctx.brand, b.code) || fail(404, "Coupon not found");
     const status = b.status === "issued" ? "issued" : "used";
-    for (const u of Object.values(db.users)) {
-      const k = Object.values(u.wallets || {}).flatMap((w) => w.coupons).find((x) => x.code === code);
-      if (!k) continue;
-      k.status = status;
-      k.usedAt = status === "used" ? Date.now() : null;
-      log("coupon_" + status, { user: u.key, code });
-      save();
-      return { ok: true };
-    }
-    fail(404, "Coupon not found");
+    found.k.status = status;
+    found.k.usedAt = status === "used" ? Date.now() : null;
+    log("coupon_" + status, { user: found.u.key, brandId: ctx.brand.id, code: found.k.code, by: "admin" });
+    save();
+    return { ok: true };
   },
 
   // Launch or edit an ad campaign. source "network": served by a partner ad network (simulated; eCPM = what the
@@ -1598,7 +1693,8 @@ const server = http.createServer(async (req, res) => {
         limit(`v1:${B.id}`, 120, 60_000);
         const k = B.api.keys.find((x) => x.hash === hash);
         if (Date.now() - (k.lastUsedAt || 0) > 60_000) k.lastUsedAt = Date.now(); // saved with the next change
-        ctx.brand = B; ctx.apiKey = k.id;
+        ctx.brand = B; ctx.apiKey = k.id; ctx.apiTest = Boolean(k.test);
+        B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 };
       }
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : {};
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);

@@ -584,6 +584,7 @@ test("client API: catalog sync, purchases once per order, contests and leaderboa
   assert.ok(p1.data.credited.length > 0, "the league scores purchases");
   assert.equal(after - before, p1.data.credited.reduce((s, c) => s + c.points, 0), "credited once");
   const cs = await v1("GET", "/api/v1/brand/contests", key);
+  assert.equal(cs.status, 200, JSON.stringify(cs.data));
   assert.deepEqual(cs.data.contests.map((c) => c.id).sort(), ["amazon-league", "amazon-trivia"]);
   const lb = await v1("GET", "/api/v1/brand/leaderboard?contestId=amazon-league", key);
   assert.ok(lb.data.leaderboard.every((r) => !("email" in r) && !("user" in r)), "no emails or ids");
@@ -616,12 +617,14 @@ test("client API: webhook URL must be public https; signatures verify", async ()
 test("client API: contest end posts signed winners to the webhook", async () => {
   const http = await import("node:http");
   let got = null;
-  const srv = http.createServer((req, res) => { let d = ""; req.on("data", (c) => (d += c)).on("end", () => { got = { body: d, sig: req.headers["x-credexon-signature"] }; res.end("ok"); }); });
+  const srv = http.createServer((req, res) => { let d = ""; req.on("data", (c) => (d += c)).on("end", () => { if (req.headers["x-credexon-event"] === "contest.ended") got = { body: d, sig: req.headers["x-credexon-signature"] }; res.end("ok"); }); });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   const hook = await call("/api/admin/api/webhook", { url: `http://127.0.0.1:${srv.address().port}/hook` }, admin, "nike");
   assert.equal(hook.status, 200, "local http allowed outside production");
-  const winner = await player("nikewinner@test.local");
-  await call("/api/join", { contestId: "nike-league" }, winner, "nike");
+  const winner = alice;
+  const jn = await call("/api/join", { contestId: "nike-league" }, winner, "nike");
+  if (jn.status !== 200) { srv.close(); assert.fail(JSON.stringify(jn.data)); }
+  await call("/api/checkin", {}, winner, "nike"); // Day 1 streak points, so they rank
   await call("/api/admin/contest/end", { id: "nike-league" }, admin, "nike");
   for (let i = 0; i < 40 && !got; i++) await new Promise((r) => setTimeout(r, 50));
   srv.close();
@@ -629,6 +632,55 @@ test("client API: contest end posts signed winners to the webhook", async () => 
   const { verifyWebhook } = await import("../lib/brandapi.js");
   assert.equal(verifyWebhook(hook.data.webhookSecret, got.body, got.sig), true);
   const ev = JSON.parse(got.body);
-  assert.equal(ev.type, "contest.ended"); assert.equal(ev.data.contest.id, "nike-league");
+  assert.equal(ev.type, "contest.ended"); assert.equal(ev.data.contestId, "nike-league");
   assert.ok(Array.isArray(ev.data.winners));
+  const w = ev.data.winners.find((x) => x.player?.email === "alice@test.local");
+  assert.ok(w && /^plr_/.test(w.player.id), "winners carry the player id and email for the brand");
+});
+test("tracking: coupons check and redeem once, events feed, stats, test keys", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "reformation")).data.key;
+  const testKey = (await call("/api/admin/api/key/new", { test: true }, admin, "reformation")).data.key;
+  assert.match(testKey, /^crx_test_/);
+  const st = await state(alice, "reformation");
+  const item = st.shop.find((x) => x.cost <= st.me.coins && x.stock > 0);
+  assert.ok(item, "an item alice can afford");
+  const code = (await call("/api/redeem", { itemId: item.id }, alice, "reformation")).data.code;
+  assert.match(code, /^CRX-/);
+  assert.equal((await v1("GET", `/api/v1/brand/coupons?code=${code}`, (await call("/api/admin/api/key/new", {}, admin, "nike")).data.key)).status, 404, "another brand can't see it");
+  const chk = await v1("GET", `/api/v1/brand/coupons?code=${code.toLowerCase()}`, key);
+  assert.equal(chk.data.valid, true); assert.equal(chk.data.player.email, "alice@test.local"); assert.match(chk.data.player.id, /^plr_/);
+  const dry = await v1("POST", "/api/v1/brand/coupons/redeem", testKey, { code, orderId: "T-1", amount: 10 });
+  assert.equal(dry.data.test, true);
+  assert.equal((await v1("GET", `/api/v1/brand/coupons?code=${code}`, key)).data.valid, true, "test keys change nothing");
+  const r1 = await v1("POST", "/api/v1/brand/coupons/redeem", key, { code, orderId: "R-1", amount: 120.5 });
+  assert.equal(r1.status, 200); assert.equal(r1.data.status, "used");
+  assert.equal((await v1("POST", "/api/v1/brand/coupons/redeem", key, { code, orderId: "R-1" })).data.duplicate, true, "same order again is a safe retry");
+  assert.equal((await v1("POST", "/api/v1/brand/coupons/redeem", key, { code, orderId: "R-2" })).status, 409, "can't be used twice");
+  const stats = (await v1("GET", "/api/v1/brand/stats", key)).data;
+  assert.equal(stats.couponOrders, 1); assert.equal(stats.couponSales, 120.5);
+  const feed = (await v1("GET", "/api/v1/brand/events?limit=500", key)).data;
+  const types = feed.events.map((e) => e.type);
+  assert.ok(types.includes("coupon.issued") && types.includes("coupon.used"), types.join());
+  assert.ok(feed.events.every((e) => e.brandId === "reformation"), "only this brand's events");
+  const used = feed.events.find((e) => e.type === "coupon.used");
+  assert.equal(used.data.amount, 120.5); assert.equal(used.player.email, "alice@test.local");
+  const after = (await v1("GET", `/api/v1/brand/events?after=${feed.next}`, key)).data;
+  assert.equal(after.events.length, 0, "the cursor skips what was already read");
+  const me = (await state(alice, "reformation")).me;
+  assert.equal(me.pid, chk.data.player.id, "the page's player id matches the API's");
+});
+test("tracking: purchase by playerId with order value and a coupon; product links", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "bonobos")).data.key;
+  await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "chino-1", name: "Stretch Chino", price: 98, url: "https://example.com/p/chino" }] });
+  assert.equal((await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "x", name: "X", price: 1, url: "javascript:alert(1)" }] })).status, 400);
+  const st = await state(alice, "bonobos");
+  assert.equal(st.products[0].url, "https://example.com/p/chino");
+  const item = st.shop.find((x) => x.cost <= st.me.coins && x.stock > 0);
+  const code = (await call("/api/redeem", { itemId: item.id }, alice, "bonobos")).data.code;
+  const p = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "B-77", playerId: st.me.pid, productId: "chino-1", amount: 98, couponCode: code });
+  assert.equal(p.status, 200); assert.equal(p.data.player, true); assert.equal(p.data.coupon.status, "used");
+  const stats = (await v1("GET", "/api/v1/brand/stats", key)).data;
+  assert.equal(stats.purchases, 1); assert.equal(stats.purchaseValue, 98); assert.equal(stats.couponSales, 98);
+  const html = await fetch(`${BASE}/b/bonobos`).then((r) => r.text());
+  assert.match(html, /utm_source: "credexon"/, "the page adds UTM tags to store links");
 });

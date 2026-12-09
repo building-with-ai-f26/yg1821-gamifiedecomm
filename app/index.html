@@ -234,6 +234,13 @@ async function api(path, body) {
 const FONTS = { system: '-apple-system,"SF Pro Text","Helvetica Neue",system-ui,sans-serif', arial: "Arial,Helvetica,sans-serif",
   helvetica: '"Helvetica Neue",Helvetica,Arial,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: 'ui-monospace,Menlo,monospace' };
 const THEME_VARS = { acc: "--acc", accTxt: "--acc-txt", btn: "--btn", btnTxt: "--btn-txt", bg: "--bg", card: "--card", side: "--side", sideTxt: "--side-txt", txt: "--txt", mut: "--mut", line: "--line", field: "--field" };
+// Links to the brand's store carry UTM tags and the player's id for that brand (never an email), so the store can
+// count visits from the League and report purchases back with POST /api/v1/brand/purchases { playerId }.
+function shopLink(p) {
+  const u = new URL(p.url);
+  Object.entries({ utm_source: "credexon", utm_medium: "league", utm_campaign: `${D.brand.id}-league`, utm_content: p.id, ...(D.me?.pid ? { crx_pid: D.me.pid } : {}) }).forEach(([k, v]) => u.searchParams.set(k, v));
+  return u.href;
+}
 function applyBrand(b) {
   const root = document.documentElement, r = root.style, t = b.theme || {};
   root.dataset.mode = t.mode === "light" ? "light" : "dark";
@@ -580,6 +587,7 @@ function render() {
       + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
       + `<div class="grid">${D.products.map((p) => { PS[p.id] ??= { open: false, stars: 0 }; const s = PS[p.id];
         return `<div class="card prod"><div class="img">${p.emoji}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
+         ${p.url ? `<a class="mut" style="font-size:13px" href="${esc(shopLink(p))}" target="_blank" rel="noopener">Shop at ${esc(D.brand.name)} ↗</a>` : ""}
          <button class="btn acc" style="width:100%;margin-top:8px" onclick="PS['${p.id}'].open=!PS['${p.id}'].open;render()">${s.open ? "▲ Hide" : "▼ Earn points on this product"}</button>
          ${s.open ? `<div style="margin-top:10px">
           <div class="act"><b>✍️ Write a review</b><div class="note">${ptsFor("review")}</div>${done("review", p.id) ? '<div class="done">✓ Review posted</div>' : `<textarea id="t-${p.id}" rows="3" placeholder="30+ words about this product"></textarea><button class="btn sm" onclick="earnAction('${p.id}','review')">Post review</button>`}</div>

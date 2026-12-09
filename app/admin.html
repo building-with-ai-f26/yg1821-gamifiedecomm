@@ -247,26 +247,29 @@ async function adminLogin(e) {
 // Developers tab: API keys are shown once (only a hash is stored) and the winners webhook.
 let newKey = "";
 async function renderDev() {
-  const A = await api("/api/admin/api");
-  $("devbox").innerHTML = `<div class="card"><h2 style="margin-top:0">API keys for ${esc(O.brand.name)}</h2>
+  const A = await api("/api/admin/api"), T = A.totals, cur = O.brand.symbol || "$";
+  $("devbox").innerHTML = `<div class="kpis">${[["Coupon orders", fmt(T.couponOrders)], ["Coupon sales", cur + fmt(T.couponSales)], ["Purchases reported", fmt(T.purchases)], ["Purchase value", cur + fmt(T.purchaseValue)]].map(([l, v]) => `<div class="kpi"><small>${l}</small><b>${v}</b></div>`).join("")}</div>
+   <div class="card"><h2 style="margin-top:0">API keys for ${esc(O.brand.name)}</h2>
    ${newKey ? `<p style="background:#10301f;border:1px solid var(--ok);border-radius:10px;padding:10px"><b>Copy this key now; it won't be shown again:</b><br><code style="user-select:all;word-break:break-all">${esc(newKey)}</code></p>` : ""}
-   ${A.keys.length ? `<table><tr><th>Key</th><th>Label</th><th>Created</th><th>Last used</th><th></th></tr>${A.keys.map((k) => `<tr><td><code>crx_…${esc(k.last4)}</code></td><td>${esc(k.label || "")}</td><td>${ago(k.createdAt)}</td><td>${k.lastUsedAt ? ago(k.lastUsedAt) : "never"}</td><td><button class="btn danger" onclick="revokeKey('${k.id}')">Revoke</button></td></tr>`).join("")}</table>` : '<p class="mut">No keys yet.</p>'}
-   <button class="btn" onclick="makeKey()">+ Create API key</button> <small class="mut">Keep keys on your server only, never in a web page or app.</small></div>
-   <div class="card"><h2 style="margin-top:0">Winners webhook</h2><p class="mut">When a contest ends we POST the winners (rank, name, email, coins, reward and its WIN- code) to this address, signed with your secret.</p>
+   ${A.keys.length ? `<table><tr><th>Key</th><th>Type</th><th>Label</th><th>Created</th><th>Last used</th><th></th></tr>${A.keys.map((k) => `<tr><td><code>crx_${k.test ? "test_" : ""}…${esc(k.last4)}</code></td><td>${k.test ? '<span class="pill">Test: changes nothing</span>' : '<span class="pill live">Live</span>'}</td><td>${esc(k.label || "")}</td><td>${ago(k.createdAt)}</td><td>${k.lastUsedAt ? ago(k.lastUsedAt) : "never"}</td><td><button class="btn danger" onclick="revokeKey('${k.id}')">Revoke</button></td></tr>`).join("")}</table>` : '<p class="mut">No keys yet.</p>'}
+   <button class="btn" onclick="makeKey(false)">+ Live key</button> <button class="btn ghost" onclick="makeKey(true)">+ Test key</button> <small class="mut">Test keys check every request and answer like live ones but change nothing. Keep keys on your server only.</small></div>
+   <div class="card"><h2 style="margin-top:0">Webhook</h2><p class="mut">We POST these events to your server as they happen, signed with your secret, and retry after 1, 5 and 30 minutes if it doesn't answer 2xx.</p>
    <div class="row" style="gap:8px"><input id="wh-url" style="flex:1" placeholder="https://your-store.com/credexon/webhook" value="${esc(A.webhookUrl)}"><button class="btn" onclick="saveHook()">Save</button><button class="btn ghost" onclick="testHook()" ${A.webhookUrl ? "" : "disabled"}>Send a test event</button></div>
-   ${A.webhookSecret ? `<p style="margin-bottom:0">Signing secret: <code style="user-select:all">${esc(A.webhookSecret)}</code> <button class="btn ghost sm" onclick="saveHook(true)">New secret</button></p>` : ""}</div>`;
+   <div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0">${A.eventTypes.map((e) => `<label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" class="wh-ev" value="${e}" ${A.webhookEvents.includes(e) ? "checked" : ""}><code>${e}</code></label>`).join("")}</div>
+   ${A.webhookSecret ? `<p>Signing secret: <code style="user-select:all">${esc(A.webhookSecret)}</code> <button class="btn ghost sm" onclick="saveHook(true)">New secret</button></p>` : ""}
+   <h3>Recent deliveries</h3>${A.deliveries.length ? `<table><tr><th>When</th><th>Event</th><th>Try</th><th>Answer</th></tr>${A.deliveries.map((d) => `<tr><td>${ago(d.t)}</td><td><code>${esc(d.type)}</code> <small class="mut">${esc(d.id)}</small></td><td>${d.attempt}</td><td>${d.ok ? "✅" : "⚠️"} ${d.status || "no answer"} <small class="mut">${d.ms} ms</small></td></tr>`).join("")}</table>` : '<p class="mut">None yet.</p>'}</div>`;
 }
-async function makeKey() {
-  const label = prompt("Label for this key (e.g. 'Shopify store'):", "") ?? null;
+async function makeKey(test) {
+  const label = prompt(`Label for this ${test ? "test" : "live"} key (e.g. 'Shopify store'):`, "") ?? null;
   if (label === null) return;
-  try { const r = await api("/api/admin/api/key/new", { label }); newKey = r.key; renderDev(); } catch (e) { toast(e.message, true); }
+  try { const r = await api("/api/admin/api/key/new", { label, test }); newKey = r.key; renderDev(); } catch (e) { toast(e.message, true); }
 }
 async function revokeKey(id) {
   if (!confirm("Revoke this key? Anything using it stops working at once.")) return;
   try { await api("/api/admin/api/key/revoke", { id }); newKey = ""; renderDev(); toast("Key revoked"); } catch (e) { toast(e.message, true); }
 }
 async function saveHook(newSecret) {
-  try { await api("/api/admin/api/webhook", { url: $("wh-url").value, newSecret: Boolean(newSecret) }); renderDev(); toast("Webhook saved"); } catch (e) { toast(e.message, true); }
+  try { await api("/api/admin/api/webhook", { url: $("wh-url").value, newSecret: Boolean(newSecret), events: [...document.querySelectorAll(".wh-ev:checked")].map((x) => x.value) }); renderDev(); toast("Webhook saved"); } catch (e) { toast(e.message, true); }
 }
 async function testHook() {
   try { const r = await api("/api/admin/api/webhook/test", {}); toast(r.sent ? `Sent: your server answered ${r.status}` : `Couldn't reach it (${r.error || "no answer"})`, !r.sent || r.status >= 300); } catch (e) { toast(e.message, true); }
