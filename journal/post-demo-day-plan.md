@@ -40,6 +40,14 @@ Four ready-to-show brand demos, plus the Apple one. Each demo has its own colors
 - Colors are applied through the CSS variables that already exist (`--acc`, `--bg`, `--card` …), so no page rewrite is needed.
 - The general leaderboard keeps all-time stats across brands; each contest board stays per contest (as now).
 
+## Step 3b: The Credexon website, about 1.5 days (Yash, Dec 8)
+The main website about Credexon's product, with the demos plugged in. Served by the League app for now (Render); moves to credexon.com later.
+- **Where:** the site becomes the home page (`/`); the player app moves to `/play` (and `/b/<slug>` per brand from Step 3). Old links keep working: `/?brand=…` and QR codes that point at the home page get a big "Play the demo" button at the top. The admin stays at `/admin`.
+- **Pages / sections:** Home (hero, one-liner, how it works in 3 steps, the 90 s video), **Why Credexon** (features: AI quiz, live leaderboards, contests, Rewards Shop, Earn actions, ads, admin analytics), **For brands** (repeat visits, reviews, first-party data, plug-in in a day; the load-test, speed and cost numbers), **Plans**, **Demos** (the 4 brand demos + Apple, each a card linking to its branded page), **About us** (team from the Application Fact Sheet: Yash, Mayank, Shalu, Vishal; DepX as development partner), **Contact** (email link; no form yet).
+- **Plans (no prices yet, "Contact us"):** free **60-day pilot**; then a mix the brand chooses: **ad revenue share**, **% of sales made with Credexon coupons**, **per game click / active player**, and **custom game design** as a one-off project.
+- **Look:** the video's style (navy arena, purple glow, gold for wins), plain HTML/CSS like the rest of the app, no new dependencies.
+- **Docs link:** the API docs page (Step 6) gets a "Developers" link here once it exists.
+
 ## Step 4: Four contest templates, about 1 day
 Presets in "Launch contest" that fill scoring, prizes, length and quiz settings in one click (all still editable):
 1. **Trivia sprint**: quiz only, easy, 5 questions, 3 plays, 1–2 days. This is the Demo Day setup.
@@ -99,4 +107,6 @@ For Yash as the platform owner: one place to see how every client brand is doing
 - The player app picks the brand from `?brand=` (default: the first brand) until step 3 adds `/b/<slug>`; admin gets a brand picker in step 2 (step 1 keeps admin on the default brand).
 - Tests: two brands' quizzes never mix facts; editing A leaves B's pool; wallets don't leak across brands; migration keeps every contest, player and coin. Run `npm run speed` before and after.
 - Files: `server.js`, `lib/store.js` (migration hook if needed), `app/index.html` (brand from URL, wallet per brand), `tests/app.test.mjs`, `TECHNICAL.md`, `AGENTS.md` (key rules). One commit, tested locally, not deployed until you say.
-Rough total: about 11 working days, in 8 reviewable changes (one PR each).
+Order from here: Step 2 (admin brand picker + colors) → Step 3 (branded pages) → Step 3b (website) → Steps 4–5 (templates, four demo brands) → Step 6 (API docs) → Steps 7–8.
+
+Rough total: about 12.5 working days, in 9 reviewable changes (one PR each).
