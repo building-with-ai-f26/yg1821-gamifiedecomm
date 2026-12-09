@@ -1402,9 +1402,24 @@ const superRoutes = {
       },
       ai: { calls30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY).length,
         failed30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY && !a.ok).length },
+      onboarding: onboardingChecklist(B),
     };
   },
 };
+// What a new client brand still needs before its launch (shown in /super). Worked out from existing data only.
+function onboardingChecklist(B) {
+  const live = brandContests(B).filter((c) => c.status === "live"), quizLive = live.filter((c) => c.quiz?.enabled);
+  const placeholder = B.products.length === 1 && B.products[0].name === "First product";
+  return [
+    { id: "facts", label: "At least 3 brand facts (the quiz's brand questions use only these)", done: (B.facts || []).filter(Boolean).length >= 3 },
+    { id: "catalog", label: "Real product catalog (not the placeholder product)", done: B.products.length > 0 && !placeholder },
+    { id: "embed", label: "Websites allowed to embed the League", done: (B.api?.embedOrigins || []).length > 0, warn: "Empty: any https site can frame this brand's League" },
+    { id: "apikey", label: "Live API key issued (store tracking and sign-in)", done: (B.api?.keys || []).some((k) => !k.test) },
+    { id: "admin", label: "Brand admin invited", done: Object.values(db.brandAdmins).some((a) => a.brands.includes(B.id)) },
+    { id: "contest", label: "A live contest", done: live.length > 0 },
+    { id: "pool", label: "Question pool filled for every live quiz contest (at least half full)", done: quizLive.length > 0 && quizLive.every((c) => (db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0) >= POOL_TARGET / 2) },
+  ];
+}
 
 // ---------- Admin API (Credexon staff and brand admins; brand limits enforced in the HTTP handler) ----------
 // A brand admin's AI panel counts only their brand's calls (the in-memory log; staff see the all-time platform totals).

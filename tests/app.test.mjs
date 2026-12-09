@@ -147,6 +147,10 @@ test("brand admins manage only their own brand; staff keep every brand", async (
   assert.equal(pw.status, 200);
   assert.equal((await call("/api/admin/overview", null, pw.cookie, "reformation")).status, 200);
   assert.equal((await call("/api/auth/admin-login", { email: BA, password: ADMIN_PW })).status, 401, "the staff password isn't theirs");
+  // The launch checklist in /super counts the invited admin.
+  const check = (await call("/api/super/brand?id=reformation", null, admin)).data.onboarding;
+  assert.equal(check.find((x) => x.id === "admin").done, true);
+  assert.ok(check.every((x) => typeof x.done === "boolean" && x.label));
   // Removed: access ends at once.
   assert.equal((await call("/api/super/admins/remove", { email: BA }, admin)).status, 200);
   assert.equal((await call("/api/admin/overview", null, ba, "reformation")).status, 403);

@@ -162,6 +162,8 @@ async function openBrand(id) {
       <div class="kpi noprint"><small>AI cost, ${esc(month)}</small><b>$${u.aiCostUSD.toFixed(3)}</b></div>
       <div class="kpi noprint"><small>Errors / rate-limited, 7 days</small><b>${num(d.health.errors7d)} / ${num(d.health.rateLimited7d)}</b></div>
     </div></div>
+  <div class="card noprint"><h2>Launch checklist ${d.onboarding.every((x) => x.done) ? '<span class="tag live">ready</span>' : `<span class="tag">${d.onboarding.filter((x) => x.done).length} of ${d.onboarding.length}</span>`}</h2>
+    <table><tbody>${d.onboarding.map((x) => `<tr><td style="width:28px">${x.done ? "✅" : x.warn ? "🔴" : "⬜"}</td><td>${esc(x.label)}${!x.done && x.warn ? `<div class="mut" style="font-size:12px">${esc(x.warn)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
   <div class="card"><h2>Activity</h2>
     <div class="trends">${lineChart("c-active", "Active players", d.trend, "active")}${lineChart("c-quiz", "Quiz plays", d.trend, "quizPlays")}${lineChart("c-joins", "Contest joins", d.trend, "joins")}</div></div>
   <div class="card"><h2>Contests and question pools</h2><table><thead><tr><th>Contest</th><th>Status</th><th class="n">Players</th><th class="n">Quiz plays</th><th class="n">% right</th><th class="n">Ready question sets</th><th>Top players (names only)</th></tr></thead><tbody>
