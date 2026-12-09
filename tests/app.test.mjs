@@ -529,6 +529,8 @@ test("brands: admin adds a brand and sets its colors; players get them on /b/<sl
   assert.equal(save.status, 200);
   const b = (await state(alice, "test-outfitters")).brand;
   assert.deepEqual(b.theme, { acc: "#ff0000", bg: "#101010" }, "only hex colors are kept");
+  await call("/api/admin/brand", { name: ov.brand.name, industry: "Outdoor", market: ov.brand.market, currency: "USD", facts: ["a", "b", "c"], theme: { mode: "light", font: "serif", corners: "x;}", btnShape: "pill", side: "#000000", sideTxt: "red" } }, admin, "test-outfitters");
+  assert.deepEqual((await state(alice, "test-outfitters")).brand.theme, { side: "#000000", mode: "light", font: "serif", btnShape: "pill" }, "only known choices are kept");
   assert.equal(b.tagline, "Go outside");
   const page = await fetch(`${BASE}/b/test-outfitters`);
   assert.equal(page.status, 200); assert.match(await page.text(), /<html/i);
@@ -538,6 +540,7 @@ test("brands: the four demo brands come with live contests and real-brand notes"
   for (const id of ["bonobos", "reformation", "nike", "amazon"]) {
     const st = await state(null, id);
     assert.equal(st.brand.real, true);
+    assert.equal(st.brand.theme.mode, "light", "each demo brand has its website-style look");
     assert.equal(st.contests.filter((c) => c.status === "live").length, 2, id);
     assert.ok(st.contests.every((c) => c.leaderboard.length > 0), "demo players fill the boards");
   }

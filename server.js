@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
-import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, appleBrand } from "./lib/brands.js";
+import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
@@ -140,7 +140,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 10,
+    version: 11,
     pools: {},
     users: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
@@ -222,6 +222,12 @@ async function load() {
     const A = db.brands.apple, seedA = appleBrand();
     if (A && !A.real) Object.assign(A, { real: true, tagline: A.tagline || seedA.tagline, theme: Object.keys(A.theme || {}).length ? A.theme : seedA.theme });
     db.version = 10;
+  }
+  // v11: the demo brands' pages take the look of each brand's own website. A theme an admin already changed
+  // (it has a light/dark mode set) is left alone.
+  if (db.version < 11) {
+    for (const [id, look] of Object.entries(BRAND_LOOKS)) if (db.brands[id] && !db.brands[id].theme?.mode) db.brands[id].theme = { ...look };
+    db.version = 11;
   }
   save();
 }
@@ -323,9 +329,14 @@ const brandById = (id) => db.brands[id] || db.brands[db.defaultBrand] || Object.
 const brandOf = (c) => brandById(c.brandId);
 const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
 const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency] });
-// Brand colors (admin → Brand & products): page background, cards and the accent color; hex only, others ignored.
-const THEME_KEYS = ["acc", "bg", "card"];
-const cleanTheme = (t = {}) => Object.fromEntries(THEME_KEYS.filter((k) => /^#[0-9a-f]{6}$/i.test(t[k] || "")).map((k) => [k, t[k].toLowerCase()]));
+// Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
+// Anything else is dropped, so a theme can never inject CSS.
+const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
+const THEME_CHOICES = { mode: ["dark", "light"], font: ["system", "arial", "helvetica", "serif", "mono"], head: ["system", "arial", "helvetica", "serif", "mono"], hcase: ["none", "upper"], corners: ["sharp", "soft", "round"], btnShape: ["square", "rounded", "pill"] };
+const cleanTheme = (t = {}) => ({
+  ...Object.fromEntries(THEME_KEYS.filter((k) => /^#[0-9a-f]{6}$/i.test(t[k] || "")).map((k) => [k, t[k].toLowerCase()])),
+  ...Object.fromEntries(Object.entries(THEME_CHOICES).filter(([k, ok]) => ok.includes(t[k])).map(([k]) => [k, t[k]])),
+});
 // One Credexon coins wallet per brand: each brand runs League on its own site, so coins, coupons, the VIP pass,
 // the login streak and the daily ad count belong to that brand. A player's first visit to a brand opens its wallet
 // with the welcome coins.
