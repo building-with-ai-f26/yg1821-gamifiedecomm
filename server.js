@@ -258,6 +258,8 @@ function migrateToBrands() {
 // v6 (Build 5): the activity and AI-call logs live outside the state record (see lib/store.js).
 // Keep the newest LOG_KEEP lines of each in memory for the admin panel; older lines stay in the database.
 const LOG_KEEP = 5000;
+// Brand events (client API events feed) are kept longer: about 10 MB at most.
+const keepFor = (kind) => (kind === "track" ? 50_000 : LOG_KEEP);
 async function loadLogs() {
   const addAi = (t, a) => ({ calls: t.calls + 1, ok: t.ok + (a.ok ? 1 : 0), costUSD: t.costUSD + (a.ok ? a.costUSD || 0 : 0), okMs: t.okMs + (a.ok ? a.ms || 0 : 0) });
   const moved = {};
@@ -265,9 +267,9 @@ async function loadLogs() {
     // Lines still inside the state record (data from before Build 5, or written by an older version during a
     // rollback) move to the log table/file; the next save stores the state with empty lists, so they move once.
     const old = Array.isArray(db[kind]) ? db[kind] : [];
-    const kept = await store.loadLog(kind, LOG_KEEP);
+    const kept = await store.loadLog(kind, keepFor(kind));
     for (const row of old) store.append(kind, row);
-    db[kind] = [...kept, ...old].slice(-LOG_KEEP);
+    db[kind] = [...kept, ...old].slice(-keepFor(kind));
     moved[kind] = old;
   }
   // All-time AI totals, kept in the state so the admin cost panel stays right after old lines leave memory.
@@ -277,7 +279,7 @@ async function loadLogs() {
 }
 function keepLog(kind, row) {
   db[kind].push(row);
-  if (db[kind].length > LOG_KEEP) db[kind].splice(0, db[kind].length - LOG_KEEP);
+  if (db[kind].length > keepFor(kind)) db[kind].splice(0, db[kind].length - keepFor(kind));
   store.append(kind, row);
 }
 // `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
@@ -1604,7 +1606,7 @@ Object.assign(routes, {
 });
 
 // ---------- HTTP server ----------
-const TYPES = { ".mp4": "video/mp4", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
+const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
 
 // Throws 429 when a key goes over its limit (see lib/ratelimit.js).
 function limit(key, max, windowMs) {

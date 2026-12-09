@@ -699,3 +699,13 @@ test("embed: only the widget page can be framed, by the brand's listed websites"
   const js = await fetch(`${BASE}/embed.js`);
   assert.equal(js.status, 200); assert.match(js.headers.get("content-type"), /javascript/);
 });
+
+test("pages: every inline script in the app's pages parses", () => {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "app");
+  for (const f of ["index.html", "admin.html", "site.html", "embed.html", "developers.html", "verify.html"]) {
+    const html = fs.readFileSync(path.join(dir, f), "utf8");
+    for (const [, js] of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
+      assert.doesNotThrow(() => new Function(js), `${f} has a script that doesn't parse`);
+    }
+  }
+});
