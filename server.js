@@ -893,7 +893,7 @@ const routes = {
 
   // Step 2: the link's page posts the token here; we swap it for a session cookie.
   "POST /api/auth/verify": (_, b, ctx) => {
-    limit(`verify:ip:${ctx.ip}`, 20, 15 * 60_000);
+    limit(`verify:ip:${ctx.ip}`, 150, 15 * 60_000); // same as codes: a class or a store launch shares one Wi-Fi; link tokens are 32 random bytes, so nothing to guess
     const h = auth.hashToken(b.token);
     const t = db.loginTokens[h];
     delete db.loginTokens[h]; // one-time use
@@ -974,7 +974,9 @@ const routes = {
     if (!["review", "photo", "rating", "referral", "purchase"].includes(type)) fail(400, "Unknown action");
     const p = B.products.find((x) => x.id === b.productId) || fail(404, "Product not found");
     const doneKey = `${type}:${p.id}`;
-    if (["review", "photo", "rating"].includes(type) && u.done[doneKey]) fail(400, "Already done for this product");
+    // Every Earn action counts once per product per player (purchases and referrals too: repeating them used to farm
+    // contest points). Real store purchases come in through POST /api/v1/brand/purchases, de-duplicated by order id.
+    if (u.done[doneKey]) fail(400, "Already done for this product");
     if (type === "review") {
       const words = String(b.text || "").trim().split(/\s+/).filter(Boolean).length;
       if (words < 30) fail(400, `Reviews need 30+ words (you wrote ${words})`);

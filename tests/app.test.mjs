@@ -121,6 +121,17 @@ test("an Earn action credits every joined live contest that scores it, and no ot
   assert.equal(m.joined[b].points, 0);
   assert.equal((await call("/api/action", { type: "review", productId: product, text: "word ".repeat(31) }, alice)).status, 400, "one review per product");
 });
+test("purchases and referrals count once per product, so they can't be repeated to farm points", async () => {
+  const farmer = await player("farmer@test.local");
+  const id = await launch(admin, "Farm Test", { scoring: { purchase: 10, referral: 5 } });
+  assert.equal((await call("/api/join", { contestId: id }, farmer)).status, 200);
+  const product = (await call("/api/state")).data.products[2].id;
+  for (const type of ["purchase", "referral"]) {
+    assert.equal((await call("/api/action", { type, productId: product }, farmer)).status, 200);
+    assert.equal((await call("/api/action", { type, productId: product }, farmer)).status, 400, `second ${type} refused`);
+  }
+  assert.equal((await me(farmer)).joined[id].points, 15, "only the first of each counted");
+});
 test("reviews under 30 words earn nothing", async () => {
   const product = (await call("/api/state")).data.products[1].id;
   const r = await call("/api/action", { type: "review", productId: product, text: "too short" }, alice);
