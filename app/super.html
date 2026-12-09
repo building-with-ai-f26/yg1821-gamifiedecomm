@@ -25,6 +25,13 @@ tbody tr.row{cursor:pointer}tbody tr.row:hover,tbody tr.row.on{background:#23275
 .tip{position:absolute;pointer-events:none;background:#0d0f1e;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;white-space:nowrap;display:none;z-index:2}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
 .msg{max-width:520px;margin:80px auto;text-align:center}
+.tag.paused{background:#3a2e10;color:var(--gold)}.btn.warn{background:#3a1616;color:var(--red)}.printonly{display:none}
+/* Client report: Print → Save as PDF prints only the open brand, on white. */
+@media print{
+  :root{--bg:#fff;--card:#fff;--line:#d9dbe8;--txt:#14162b;--mut:#555a7a;--grid:#e3e5f0;--series:#1f6fd1}
+  body{font-size:12px}main{padding:0}#overview,.noprint{display:none!important}.printonly{display:block}
+  .card{break-inside:avoid;border-color:var(--line);overflow:visible}td,th{white-space:normal}
+}
 </style></head><body><main id="app"><p class="mut">Loading…</p></main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -34,8 +41,8 @@ const money = (n, cur) => n ? new Intl.NumberFormat("en-US", { style: "currency"
 const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 let O = null, selected = null;
 
-async function api(path) {
-  const r = await fetch(path, { credentials: "same-origin" });
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { credentials: "same-origin" });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(d.error || "Error"), { status: r.status });
   return d;
@@ -85,7 +92,8 @@ function wireChart(id, rows, key) {
 }
 
 const COLS = [
-  ["Brand", (b) => `<b>${esc(b.name)}</b>`, (b) => b.name],
+  ["Brand", (b) => `<b>${esc(b.name)}</b>${b.paused ? ' <span class="tag paused">paused</span>' : ""}`, (b) => b.name],
+  ["Plan", (b) => esc(b.usage.planLabel), null],
   ["Live / contests", (b) => `${b.liveContests} / ${b.contests}`, (b) => `${b.liveContests}/${b.contests}`, "n"],
   ["Players", (b) => num(b.players), (b) => b.players, "n"],
   ["New 7d", (b) => num(b.newPlayers7d), (b) => b.newPlayers7d, "n"],
@@ -100,16 +108,21 @@ const COLS = [
   ["Tracked sales", (b) => money(b.trackedSales, b.currency), (b) => `${b.trackedSales} ${b.currency}`, "n"],
   ["AI calls", (b) => num(b.aiCalls), (b) => b.aiCalls, "n"],
   ["AI cost", (b) => "$" + b.aiCostUSD.toFixed(3), (b) => b.aiCostUSD, "n"],
+  ["Active this month", (b) => num(b.usage.activePlayers), null, "n"],
+  ["Errors 7d", (b) => b.health.errors7d ? `<span class="tag bad">${b.health.errors7d}</span>` : "0", null, "n"],
+  ["Rate-limited 7d", (b) => num(b.health.rateLimited7d), null, "n"],
   ["Last activity", (b) => ago(b.lastActivity), (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""],
 ];
 
 function render() {
   const bs = O.brands, sum = (k) => bs.reduce((n, b) => n + (b[k] || 0), 0);
-  $("app").innerHTML = `
+  $("app").innerHTML = `<div id="overview">
   <header><img src="/media/credexon-logo.png" alt=""><h1>Super admin · all client brands</h1><span class="sp"></span>
     <button class="btn ghost" onclick="load()">Refresh</button><button class="btn" onclick="exportCsv()">Export CSV</button></header>
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
-    activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""}. Read-only.</p>
+    activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
+    error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
+    Read-only, except pausing a brand.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -122,7 +135,7 @@ function render() {
   <div class="card"><h2>Clients</h2><p class="mut" style="margin-top:-4px">Click a brand for its contests, question pools, top players and API health. Players count signed-in shoppers with a wallet at that brand (one person can play several brands).</p>
   <table><thead><tr>${COLS.map((c) => `<th class="${c[3] || ""}">${c[0]}</th>`).join("")}</tr></thead>
   <tbody>${bs.map((b) => `<tr class="row ${selected === b.id ? "on" : ""}" onclick="openBrand('${b.id}')">${COLS.map((c) => `<td class="${c[3] || ""}">${c[1](b)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-  <div id="detail"></div>`;
+  </div><div id="detail"></div>`;
   if (selected) openBrand(selected);
 }
 
@@ -130,8 +143,25 @@ async function openBrand(id) {
   selected = id;
   document.querySelectorAll("tr.row").forEach((r, i) => r.classList.toggle("on", O.brands[i].id === id));
   const d = await api(`/api/super/brand?id=${encodeURIComponent(id)}`);
+  const u = d.usage, month = new Date(u.month + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
   $("detail").innerHTML = `
-  <div class="card"><h2>${esc(d.name)}</h2>
+  <div class="printonly"><h1>${esc(d.name)} · Credexon League client report</h1><p class="mut">Prepared ${new Date().toLocaleDateString("en-US", { dateStyle: "long" })} by Credexon. Player names only; no emails.</p></div>
+  <div class="card"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h2 style="margin:0">${esc(d.name)}</h2>
+      ${d.paused ? `<span class="tag paused">paused since ${new Date(d.paused.at).toLocaleDateString()}${d.paused.reason ? ": " + esc(d.paused.reason) : ""}</span>` : '<span class="tag live">active</span>'}
+      <span class="sp"></span>
+      <button class="btn ghost noprint" onclick="window.print()">Client report (PDF)</button>
+      <button class="btn ${d.paused ? "" : "warn"} noprint" onclick="togglePause('${esc(d.id)}', ${!d.paused})">${d.paused ? "Resume League" : "Pause League"}</button></div>
+    <div class="kpis">
+      <div class="kpi"><small>Plan</small><b>${esc(u.planLabel)}</b></div>
+      <div class="kpi"><small>Active players, ${esc(month)}</small><b>${num(u.activePlayers)}</b></div>
+      <div class="kpi"><small>Quiz plays, ${esc(month)}</small><b>${num(u.quizPlays)}</b></div>
+      <div class="kpi"><small>Players / active 7 days</small><b>${num(d.players)} / ${num(d.active7d)}</b></div>
+      <div class="kpi"><small>Coupons used / issued</small><b>${num(d.couponsUsed)} / ${num(d.couponsIssued)}</b></div>
+      <div class="kpi"><small>Tracked sales</small><b>${money(d.trackedSales, d.currency)}</b></div>
+      <div class="kpi noprint"><small>AI cost, ${esc(month)}</small><b>$${u.aiCostUSD.toFixed(3)}</b></div>
+      <div class="kpi noprint"><small>Errors / rate-limited, 7 days</small><b>${num(d.health.errors7d)} / ${num(d.health.rateLimited7d)}</b></div>
+    </div></div>
+  <div class="card"><h2>Activity</h2>
     <div class="trends">${lineChart("c-active", "Active players", d.trend, "active")}${lineChart("c-quiz", "Quiz plays", d.trend, "quizPlays")}${lineChart("c-joins", "Contest joins", d.trend, "joins")}</div></div>
   <div class="card"><h2>Contests and question pools</h2><table><thead><tr><th>Contest</th><th>Status</th><th class="n">Players</th><th class="n">Quiz plays</th><th class="n">% right</th><th class="n">Ready question sets</th><th>Top players (names only)</th></tr></thead><tbody>
     ${d.contests.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td><span class="tag ${c.status === "live" ? "live" : ""}">${esc(c.status)}</span></td><td class="n">${num(c.players)}</td><td class="n">${c.quizEnabled ? num(c.quizPlays) : "no quiz"}</td>
@@ -148,22 +178,37 @@ async function openBrand(id) {
       <tr><td>Purchases reported / value</td><td class="n">${num(d.api.totals.purchases || 0)} / ${money(d.api.totals.purchaseValue, d.currency)}</td></tr>
     </tbody></table>
     ${d.api.deliveries.length ? `<h3 style="margin-top:12px">Recent webhook tries</h3><table><tbody>${d.api.deliveries.map((x) => `<tr><td>${esc(x.type)}</td><td>try ${x.attempt}</td><td class="n">${x.ok ? x.status : `<span class="tag bad">${esc(x.status)}</span>`}</td><td class="n mut">${ago(x.t)}</td></tr>`).join("")}</tbody></table>` : ""}</div>
-    <div class="card"><h2>AI quiz</h2><table><tbody>
+    <div class="card noprint"><h2>AI quiz</h2><table><tbody>
       <tr><td>AI calls, 30 days</td><td class="n">${num(d.ai.calls30d)}</td></tr>
       <tr><td>Failed AI calls, 30 days</td><td class="n">${d.ai.failed30d ? `<span class="tag bad">${d.ai.failed30d}</span>` : "0"}</td></tr>
       <tr><td>AI cost, all time</td><td class="n">$${d.aiCostUSD.toFixed(3)}</td></tr>
       <tr><td>Average quiz score</td><td class="n">${d.avgQuizScore == null ? "–" : d.avgQuizScore + "%"}</td></tr>
       <tr><td>All brands' AI calls today / daily cap</td><td class="n">${O.ai.callsToday} / ${O.ai.dailyLimit}</td></tr>
-    </tbody></table><p class="mut">Manage this brand in <a href="/admin?brand=${encodeURIComponent(d.id)}" style="color:var(--gold)">its admin</a>.</p></div>
+    </tbody></table><p class="mut noprint">Manage this brand in <a href="/admin?brand=${encodeURIComponent(d.id)}" style="color:var(--gold)">its admin</a>.</p></div>
   </div>`;
   wireChart("c-active", d.trend, "active"); wireChart("c-quiz", d.trend, "quizPlays"); wireChart("c-joins", d.trend, "joins");
+}
+
+// Pause stops players joining, playing, earning and redeeming at this brand; resume turns it back on.
+async function togglePause(id, pause) {
+  const name = O.brands.find((b) => b.id === id)?.name || id;
+  let reason = "";
+  if (pause) {
+    reason = prompt(`Pause ${name}'s League?\n\nPlayers can still look, but can't join, play quizzes, earn, check in or redeem. Contests keep their end dates and still pay prizes. The store's purchases are still tracked, without points.\n\nReason (shown only here):`, "");
+    if (reason === null) return;
+  } else if (!confirm(`Resume ${name}'s League? Players can join, play and earn again.`)) return;
+  try { await api("/api/super/brand/pause", { id, paused: pause, reason }); await load(); }
+  catch (e) { alert(e.message); }
 }
 
 // CSV: one plain value per column (no "a / b" pairs, which spreadsheets read as dates).
 const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Live contests", "liveContests"], ["Contests", "contests"], ["Players", "players"], ["New players 7d", "newPlayers7d"],
   ["Active players 7d", "active7d"], ["Active players prior 7d", "activePrev7d"], ["Joins", "joins"], ["Quiz plays", "quizPlays"], ["Avg quiz score %", "avgQuizScore"],
   ["Earn actions", "earnActions"], ["Coupons issued", "couponsIssued"], ["Coupons used", "couponsUsed"], ["Tracked sales", "trackedSales"], ["Currency", "currency"],
-  ["AI calls", "aiCalls"], ["AI cost USD", "aiCostUSD"], ["Last activity (UTC)", (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""]];
+  ["AI calls", "aiCalls"], ["AI cost USD", "aiCostUSD"],
+  ["Plan", (b) => b.usage.plan], ["Month", (b) => b.usage.month], ["Active players this month", (b) => b.usage.activePlayers], ["Quiz plays this month", (b) => b.usage.quizPlays],
+  ["AI cost USD this month", (b) => b.usage.aiCostUSD], ["Errors 7d", (b) => b.health.errors7d], ["Rate-limited 7d", (b) => b.health.rateLimited7d], ["Paused", (b) => b.paused ? "yes" : "no"],
+  ["Last activity (UTC)", (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""]];
 function exportCsv() {
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const val = (b, k) => typeof k === "function" ? k(b) : b[k];

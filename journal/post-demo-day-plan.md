@@ -79,7 +79,7 @@ Presets in "Launch contest" that fill scoring, prizes, length and quiz settings 
 - A 3-minute client demo script and video per brand, plus a one-page PDF: what it is, how brands use it, pricing placeholder, API quick-start link.
 
 ## Step 8: Super admin dashboard (Credexon's view of all clients), about 2 days
-> **Status (Dec 8):** first batch built (read-only): `/super` with the all-clients table, 30-day trends, per-brand drill-down (contests, pool health, top players by name, API and webhook health, AI) and CSV export. Still to do (second batch): pause a brand, read-only view of a brand's admin, error and rate-limit counts, plan/usage column, PDF client report.
+> **Status (Dec 8):** first batch built (read-only): `/super` with the all-clients table, 30-day trends, per-brand drill-down (contests, pool health, top players by name, API and webhook health, AI) and CSV export. **Second batch (Dec 9):** pause/resume a brand, error and rate-limit counts (in memory, since the last restart), plan and this month's usage, printable client report (PDF). Live: `/super` for yash@credexon.com (added to `ADMIN_EMAILS` and `SUPER_ADMIN_EMAILS` in Render). Left for later: a read-only view of a brand's admin (only matters once brand-only admin logins exist; super admins are full admins today), billing, PostHog `brand` property.
 
 For Yash as the platform owner: one place to see how every client brand is doing, separate from any single brand's admin.
 - **Who:** a `SUPER_ADMIN_EMAILS` list (env variable, like `ADMIN_EMAILS`), behind its own `/super` page and `/api/super/*` routes with the same guard pattern. Brand admins can never open it.

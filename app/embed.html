@@ -58,6 +58,7 @@ async function load() {
   $("title").textContent = `${D.brand.name} League`;
   $("sub").textContent = D.brand.tagline || "";
   $("note").textContent = D.brand.real ? `Demo: not affiliated with ${D.brand.name}.` : "";
+  if (D.brand.paused) { $("list").innerHTML = '<p class="mut">This League is paused for now. Check back soon.</p>'; height(); return; }
   const live = D.contests.filter((c) => c.status === "live");
   $("list").innerHTML = live.length ? live.map((c) => `<div class="card"><span class="tag">${esc(c.tag || "Live")}</span><h3>${esc(c.name)}</h3>
     <span class="mut">${esc(c.desc || "")}</span><span class="mut">${left(c.endsAt - Date.now())} · ${c.players} playing${c.prizes?.[0]?.note ? ` · 🏆 ${esc(c.prizes[0].note)}` : ""}</span>

@@ -84,6 +84,8 @@ if (!LIVE) {
   check("Non-admin can't edit the brand facts the quiz uses (403)", r.status === 403, `got ${r.status}`);
   r = await call("/api/super/brand?id=glowcart", { cookie: B.cookie });
   check("Non-admin player refused from super admin API (403)", r.status === 403, `got ${r.status}`);
+  r = await call("/api/super/brand/pause", { cookie: B.cookie, body: { id: "glowcart", paused: true } });
+  check("Non-admin player can't pause a brand (403)", r.status === 403, `got ${r.status}`);
   if (process.env.ADMIN_EMAIL) {
     const ADM = await signIn(process.env.ADMIN_EMAIL);
     r = await call("/api/admin/overview", { cookie: ADM.cookie });

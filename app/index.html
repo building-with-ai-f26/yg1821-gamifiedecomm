@@ -134,6 +134,7 @@ tr.demo td{opacity:.6}
 <section class="screen on" id="s-contests">
  <h1>🏅 Contests</h1>
  <p class="mut">Join up to <b id="maxc">5</b> live contests at a time. Each contest has its own <b>points</b> leaderboard; top players win <b>coins</b> when it ends.</p>
+ <div id="pausednote"></div>
  <div id="newhere"></div>
  <div id="needreg" class="card" style="display:none"><div class="row"><span>Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="signIn()">Sign in</button></div></div>
  <div id="streakcard"></div>
@@ -497,6 +498,7 @@ function scoringRows(c) {
 
 function render() {
   if (!D) return;
+  $("pausednote").innerHTML = D.brand.paused ? `<div class="banner">⏸️ <b>${esc(D.brand.name)}'s League is paused for now.</b> You can look around; joining, quizzes and earning are off until it's back. Your points and coins are safe.</div>` : "";
   $("brandname").textContent = D.brand.name; $("maxc").textContent = D.maxActiveContests;
   applyBrand(D.brand);
   const me = D.me;

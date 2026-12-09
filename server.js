@@ -335,7 +335,7 @@ const isSuperAdmin = (u) => isAdmin(u) && SUPER_ADMIN_EMAILS.has(u.email);
 const brandById = (id) => db.brands[id] || db.brands[db.defaultBrand] || Object.values(db.brands)[0];
 const brandOf = (c) => brandById(c.brandId);
 const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency] });
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -727,7 +727,7 @@ const v1Routes = {
     B.api.orders ??= [];
     if (B.api.orders.includes(line) || B.api.orders.includes(orderId)) return { ok: true, duplicate: true, player: Boolean(u), credited: [] };
     const credited = [];
-    if (u) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = c.scoring.purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); }
+    if (u && !B.paused) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = c.scoring.purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); } // paused brand: sales still tracked, no points
     if (ctx.apiTest) return { ok: true, duplicate: false, player: Boolean(u), credited, test: true };
     B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
     B.productStats[p.id].purchases++;
@@ -1254,16 +1254,54 @@ function brandSummary(B, now = Date.now()) {
     couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length,
     trackedSales: Math.round(((t.couponSales || 0) + (t.purchaseValue || 0)) * 100) / 100,
     aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
-    lastActivity: ev.at(-1)?.t ?? null,
+    lastActivity: ev.filter((e) => e.user).at(-1)?.t ?? null,
+    paused: B.paused || null, health: healthOf(B.id, now), usage: usageOf(B, now),
     trend: days.map((d) => ({ day: d, active: trend[d].active.size, quizPlays: trend[d].quizPlays, joins: trend[d].joins })),
   };
 }
+// Health counts per brand per UTC day: server errors (500) and refused-for-rate-limit (429) API calls.
+// Kept in memory only (they restart from zero when the server restarts or wakes); `healthSince` says from when.
+const healthSince = Date.now();
+const health = {}; // brandId -> { "YYYY-MM-DD": { errors, rateLimited } }
+function countHealth(brandId, status) {
+  if (status !== 500 && status !== 429) return;
+  const d = ((health[brandId || "none"] ??= {})[utcDay(Date.now())] ??= { errors: 0, rateLimited: 0 });
+  if (status === 500) d.errors++; else d.rateLimited++;
+  for (const k of Object.keys(health[brandId || "none"])) if (k < utcDay(Date.now() - 30 * DAY)) delete health[brandId || "none"][k];
+}
+function healthOf(id, now = Date.now()) {
+  const rows = Object.entries(health[id] || {}).filter(([d]) => d >= utcDay(now - 6 * DAY)).map(([, v]) => v);
+  return { errors7d: rows.reduce((n, v) => n + v.errors, 0), rateLimited7d: rows.reduce((n, v) => n + v.rateLimited, 0) };
+}
+// Plan and this month's usage (UTC calendar month): ready for pricing; billing itself comes later.
+const PLANS = { pilot: "Pilot (free)" };
+function usageOf(B, now = Date.now()) {
+  const from = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1);
+  const ev = brandEvents(B).filter((e) => e.t >= from), ai = db.aiUsage.filter((a) => a.brandId === B.id && a.t >= from);
+  return {
+    plan: B.plan || "pilot", planLabel: PLANS[B.plan || "pilot"] || B.plan, month: utcDay(from).slice(0, 7),
+    activePlayers: new Set(ev.filter((e) => e.user).map((e) => e.user)).size,
+    quizPlays: ev.filter((e) => e.type === "quiz_started").length,
+    aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
+  };
+}
 const superRoutes = {
+  // Pause or resume a brand's League. Paused: players can look but not join, play, earn, check in or redeem;
+  // contests keep their end dates and still pay earned prizes; the store's purchases are still tracked (no points).
+  "POST /api/super/brand/pause": (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    if (b.paused) B.paused = { at: Date.now(), reason: String(b.reason || "").trim().slice(0, 200) };
+    else delete B.paused;
+    log(b.paused ? "brand_paused" : "brand_resumed", { brandId: B.id, by: ctx.user.key });
+    save();
+    return { ok: true, paused: B.paused || null };
+  },
   "GET /api/super/overview": () => {
     const now = Date.now(), dayStart = new Date(now).setUTCHours(0, 0, 0, 0);
     return {
       generatedAt: now, storage: store.kind, model: MODEL,
       eventsFrom: db.events[0]?.t ?? null, // the activity log keeps the newest events only
+      healthSince, unbranded: healthOf("none", now),
       ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
       brands: Object.values(db.brands).map((B) => brandSummary(B, now)),
     };
@@ -1695,6 +1733,9 @@ Object.assign(routes, {
 // ---------- HTTP server ----------
 const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
 
+// What a paused brand refuses (423). Reading, signing in, finishing a quiz already started and the store's coupons still work.
+const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/quiz/start", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem"]);
+
 // Throws 429 when a key goes over its limit (see lib/ratelimit.js).
 function limit(key, max, windowMs) {
   const r = hit(key, max, windowMs);
@@ -1807,6 +1848,7 @@ const server = http.createServer(async (req, res) => {
         ctx.brand = B; ctx.apiKey = k.id; ctx.apiTest = Boolean(k.test);
         B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 };
       }
+      if (ctx.brand?.paused && PAUSED_BLOCKS.has(`${req.method} ${url.pathname}`)) fail(423, `${ctx.brand.name}'s League is paused for now. Your points and coins are safe.`);
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : {};
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
@@ -1814,6 +1856,9 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error(err);
+      // Count against a brand only when the call named one (page, store sign-in or API key); otherwise "no brand".
+      const named = req.headers["x-brand"] || url.searchParams.get("brand") || ctx.brandScope || url.pathname.startsWith("/api/v1/");
+      countHealth(named ? ctx.brand?.id : null, status);
       if (err.retryAfter) res.setHeader("Retry-After", String(err.retryAfter));
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
       res.writeHead(status); res.end(JSON.stringify({ error: status === 500 ? "Server error" : err.message }));

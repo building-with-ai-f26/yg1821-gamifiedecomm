@@ -736,3 +736,32 @@ test("super admin: only Credexon super admins see all brands, with no player ema
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
 });
+
+test("super admin: plan, monthly usage and health counts; pausing a brand stops play but not looking", async () => {
+  const g = (await call("/api/super/overview", null, admin)).data.brands.find((b) => b.id === "glowcart");
+  assert.equal(g.usage.plan, "pilot");
+  assert.match(g.usage.month, /^\d{4}-\d{2}$/);
+  assert.ok(g.usage.activePlayers >= 1 && g.usage.quizPlays >= 1);
+  assert.equal(typeof g.health.errors7d, "number"); assert.equal(typeof g.health.rateLimited7d, "number");
+  assert.equal(g.paused, null);
+  for (const [who, cookie] of [["player", alice], ["brand admin, not super", brandAdmin]])
+    assert.equal((await call("/api/super/brand/pause", { id: "glowcart", paused: true }, cookie)).status, 403, who);
+  assert.equal((await call("/api/super/brand/pause", { id: "constructor", paused: true }, admin)).status, 404);
+  const p = await call("/api/super/brand/pause", { id: "glowcart", paused: true, reason: "Contract renewal" }, admin);
+  try {
+    assert.equal(p.status, 200);
+    const st = await call("/api/state", null, alice, "glowcart");
+    assert.equal(st.status, 200, "players can still look");
+    assert.equal(st.data.brand.paused, true);
+    for (const [path, body] of [["/api/join", { contestId: demoId }], ["/api/action", { action: "review", productId: "x" }], ["/api/quiz/start", { contestId: quizId }], ["/api/checkin", {}], ["/api/redeem", { itemId: "x" }]])
+      assert.equal((await call(path, body, alice, "glowcart")).status, 423, path);
+    const other = await call("/api/state", null, alice, "apple");
+    assert.equal(other.data.brand.paused, false, "other brands keep running");
+    const row = (await call("/api/super/overview", null, admin)).data.brands.find((b) => b.id === "glowcart");
+    assert.equal(row.paused.reason, "Contract renewal");
+  } finally {
+    assert.equal((await call("/api/super/brand/pause", { id: "glowcart", paused: false }, admin)).status, 200);
+  }
+  assert.equal((await call("/api/state", null, alice, "glowcart")).data.brand.paused, false);
+  assert.notEqual((await call("/api/join", { contestId: demoId }, alice, "glowcart")).status, 423, "resumed");
+});
