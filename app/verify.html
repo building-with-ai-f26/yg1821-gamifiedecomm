@@ -29,7 +29,7 @@ else btn.onclick = async () => {
     const res = await fetch("/api/auth/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, next }) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Sign-in failed");
-    let home = "/play"; try { home = localStorage.getItem("crx_home") || "/"; } catch (e) {}
+    let home = "/play"; try { home = localStorage.getItem("crx_home") || "/play"; } catch (e) {}
     location.href = data.next && data.next !== "/" ? data.next : home; // back to the brand page the player came from
   } catch (e) {
     msg.innerHTML = ""; const p = document.createElement("span"); p.className = "err"; p.textContent = e.message; msg.appendChild(p);

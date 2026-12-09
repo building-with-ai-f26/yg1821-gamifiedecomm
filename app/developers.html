@@ -1,40 +1,158 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Developers · Credexon League API</title>
+<title>Developers · Credexon League API v1</title>
 <style>
-:root{--bg:#0d0f1e;--card:#181b38;--line:#2b2f57;--txt:#f1f2fb;--mut:#a3a7cf;--acc2:#a48bff;--gold:#ffc24b}
-body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Inter,system-ui,sans-serif;line-height:1.6}
-.wrap{max-width:860px;margin:0 auto;padding:40px 24px 80px}
-a{color:var(--gold)}h1{font-size:44px;margin:10px 0}h2{margin-top:40px}
-.pill{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:999px;padding:3px 12px;font-size:13px;font-weight:800}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin:14px 0}
+:root{--bg:#0d0f1e;--card:#181b38;--line:#2b2f57;--txt:#f1f2fb;--mut:#a3a7cf;--acc2:#a48bff;--gold:#ffc24b;--ok:#3ddc97}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Inter,system-ui,sans-serif;line-height:1.6;font-size:16px}
+a{color:var(--gold)}
+.layout{display:grid;grid-template-columns:230px 1fr;max-width:1180px;margin:0 auto}
+nav{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 18px;border-right:1px solid var(--line);font-size:14px}
+nav a{display:block;color:var(--mut);text-decoration:none;padding:4px 0}nav a:hover{color:var(--txt)}
+nav b{display:block;margin:16px 0 4px;color:var(--txt);font-size:12px;letter-spacing:.1em;text-transform:uppercase}
+main{padding:36px 40px 100px;min-width:0}
+h1{font-size:40px;margin:6px 0}h2{margin-top:48px;padding-top:12px;border-top:1px solid var(--line)}h3{margin-top:28px}
+.mut{color:var(--mut)}
 code{background:#0a0c18;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:14px}
-li{margin:6px 0;color:var(--mut)}li b{color:var(--txt)}
-</style></head><body><div class="wrap">
-<a href="/">← Credexon</a>
-<p><span class="pill">In development</span></p>
-<h1>Credexon League API</h1>
-<p style="color:var(--mut)">Plug Credexon League into your store. This page describes the planned API so you can see how an integration will work. The endpoints aren't live yet; the full reference, keys and examples will appear here when they are.</p>
+pre{background:#0a0c18;border:1px solid var(--line);border-radius:12px;padding:16px;overflow:auto;font-size:13.5px;line-height:1.5}
+pre code{border:0;padding:0;background:none}
+.ep{display:inline-block;font-weight:800;font-size:12px;border-radius:6px;padding:2px 8px;margin-right:6px;vertical-align:middle}
+.GET{background:#123a2a;color:var(--ok)}.POST{background:#3a2a10;color:var(--gold)}.PUT{background:#24204a;color:var(--acc2)}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:600}
+.note{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--gold);border-radius:10px;padding:12px 16px;margin:14px 0}
+@media (max-width:850px){.layout{grid-template-columns:1fr}nav{display:none}main{padding:24px 18px}}
+</style></head><body><div class="layout">
+<nav>
+ <a href="/">← Credexon</a>
+ <b>Start</b><a href="#overview">Overview</a><a href="#auth">Authentication</a><a href="#errors">Errors and limits</a>
+ <b>Endpoints</b><a href="#brand">Get your brand</a><a href="#catalog">Sync your catalog</a><a href="#purchases">Report a purchase</a><a href="#signin">Sign a shopper in</a><a href="#contests">List contests</a><a href="#leaderboard">Read a leaderboard</a>
+ <b>Webhooks</b><a href="#webhooks">contest.ended</a><a href="#verify">Verify a signature</a>
+ <b>More</b><a href="#flow">A full integration</a><a href="#coming">Coming next</a>
+</nav>
+<main>
+<p class="mut" style="margin:0">Credexon League · Client API</p>
+<h1>API reference, version 1</h1>
+<p class="mut">Plug Credexon League into your store: keep the quiz in step with your catalog, give purchase points, sign shoppers in from your site, and get the winners when a contest ends.</p>
 
-<h2>How an integration will work</h2>
-<div class="card"><ol>
- <li><b>Get an API key</b> for your brand in the admin panel (shown once, stored hashed, revocable).</li>
- <li><b>Sync your catalog</b>: send your products, prices and details; the AI quiz uses them as brand facts.</li>
- <li><b>Sign shoppers in</b> with a signed token from your store, so they play without a second sign-in.</li>
- <li><b>Report purchases</b> from your order webhook, so purchase points and coupon use are counted.</li>
- <li><b>Show contests</b> on your site with one embed tag, in your brand colors.</li>
- <li><b>Get winners</b> by webhook when a contest ends (signed with HMAC), and issue the rewards in your store.</li>
-</ol></div>
+<h2 id="overview">Overview</h2>
+<p>Base URL: <code>https://credexon-league.onrender.com/api/v1</code>. Requests and responses are JSON. Every call is <b>server to server</b>: call the API from your store's backend, never from a web page or app, because the key gives full access to your brand.</p>
+<p>Shoppers play on your League page, <code>https://credexon-league.onrender.com/b/&lt;your-brand-id&gt;</code>, in your colors.</p>
 
-<h2>Planned endpoints (version 1)</h2>
-<div class="card"><ul>
- <li><code>PUT /api/v1/brand/catalog</code>: sync products</li>
- <li><code>POST /api/v1/brand/purchases</code>: report an order</li>
- <li><code>POST /api/v1/brand/shoppers/token</code>: sign a shopper in from your store</li>
- <li><code>GET /api/v1/brand/contests</code>, <code>GET /api/v1/brand/contests/{id}/leaderboard</code>: read contests and standings</li>
- <li>Webhook <code>contest.ended</code>: winners and their prizes</li>
-</ul></div>
+<h2 id="auth">Authentication</h2>
+<p>A brand admin creates a key in <b>Admin → 🔌 Developers → Create API key</b>. The key is shown once; we keep only a hash of it. Send it in the <code>Authorization</code> header:</p>
+<pre><code>Authorization: Bearer crx_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</code></pre>
+<p>The key decides the brand: a key can only read and change its own brand. A brand can have up to 5 keys (one per store or environment), and any of them can be revoked at once.</p>
 
-<p style="color:var(--mut)">Want early access for a pilot? <a href="mailto:yash@credexon.com?subject=Credexon%20API">Email us</a>.</p>
-</div></body></html>
+<h2 id="errors">Errors and limits</h2>
+<table><tr><th>Status</th><th>Meaning</th></tr>
+<tr><td>200</td><td>OK</td></tr>
+<tr><td>400</td><td>Something in the request is wrong; <code>error</code> says what</td></tr>
+<tr><td>401</td><td>Missing, wrong or revoked API key</td></tr>
+<tr><td>403</td><td>Not allowed (for example, signing in an admin account)</td></tr>
+<tr><td>404</td><td>The product or contest isn't in your brand</td></tr>
+<tr><td>415</td><td>Send <code>Content-Type: application/json</code> with a body</td></tr>
+<tr><td>429</td><td>Too many calls: 120 a minute per brand. Wait <code>Retry-After</code> seconds</td></tr></table>
+<pre><code>{ "error": "productId isn't in your catalog" }</code></pre>
+
+<h2 id="brand"><span class="ep GET">GET</span>/brand</h2>
+<p>Your brand profile, colors, catalog and number of contests. A quick way to check a key works.</p>
+<pre><code>curl https://credexon-league.onrender.com/api/v1/brand \
+  -H "Authorization: Bearer $CREDEXON_KEY"</code></pre>
+<pre><code>{ "id": "amazon", "name": "Amazon", "currency": "USD", "timeZone": "America/New_York",
+  "theme": { "acc": "#ff9900", "bg": "#0f1419", "card": "#1c2530" },
+  "products": [ { "id": "echo-dot", "name": "Echo Dot", "price": 49.99, "category": "Devices" } ],
+  "contests": 2 }</code></pre>
+
+<h2 id="catalog"><span class="ep PUT">PUT</span>/brand/catalog</h2>
+<p>Replaces your whole catalog (1 to 100 products). The AI quiz uses these products as brand facts, so it starts fresh question sets after a sync. Review and purchase counts are kept for products whose <code>id</code> stays the same.</p>
+<table><tr><th>Field</th><th>Type</th><th></th></tr>
+<tr><td><code>products[].id</code></td><td>string</td><td>Required. Your SKU or product id: letters, numbers, <code>_ . -</code>, up to 40</td></tr>
+<tr><td><code>products[].name</code></td><td>string</td><td>Required. Up to 60 characters</td></tr>
+<tr><td><code>products[].price</code></td><td>number</td><td>Required. In your brand's currency</td></tr>
+<tr><td><code>products[].category</code></td><td>string</td><td>Optional, up to 30</td></tr>
+<tr><td><code>products[].details</code></td><td>string</td><td>Optional, up to 400. Facts the quiz may ask about, so keep them accurate</td></tr>
+<tr><td><code>products[].emoji</code></td><td>string</td><td>Optional icon shown to players</td></tr></table>
+<pre><code>curl -X PUT https://credexon-league.onrender.com/api/v1/brand/catalog \
+  -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
+  -d '{"products":[{"id":"echo-dot","name":"Echo Dot","price":49.99,"category":"Devices",
+       "details":"Smart speaker with Alexa."}]}'</code></pre>
+<pre><code>{ "ok": true, "products": 1 }</code></pre>
+
+<h2 id="purchases"><span class="ep POST">POST</span>/brand/purchases</h2>
+<p>Call this from your order webhook. If the shopper has a League account with that email, every live contest they joined that scores purchases gets the points. Each <code>orderId</code> counts once, so retries are safe.</p>
+<table><tr><th>Field</th><th>Type</th><th></th></tr>
+<tr><td><code>orderId</code></td><td>string</td><td>Required. Your order id</td></tr>
+<tr><td><code>email</code></td><td>string</td><td>Required. The shopper's email</td></tr>
+<tr><td><code>productId</code></td><td>string</td><td>Required. A product id from your synced catalog</td></tr></table>
+<pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/purchases \
+  -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
+  -d '{"orderId":"ORD-10045","email":"shopper@example.com","productId":"echo-dot"}'</code></pre>
+<pre><code>{ "ok": true, "duplicate": false, "player": true,
+  "credited": [ { "contestId": "amazon-league", "points": 100 } ] }</code></pre>
+<p class="mut"><code>player: false</code> means no League account uses that email yet; the purchase still counts in your product stats. A repeated <code>orderId</code> returns <code>duplicate: true</code> and gives no points.</p>
+
+<h2 id="signin"><span class="ep POST">POST</span>/brand/shoppers/token</h2>
+<p>Sign a shopper who is already signed in to your store straight into your League, with no second sign-in. You get a one-time link valid for 15 minutes; send the shopper's browser to it (for example from a "Play &amp; win" button).</p>
+<pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/shoppers/token \
+  -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
+  -d '{"email":"shopper@example.com"}'</code></pre>
+<pre><code>{ "url": "https://credexon-league.onrender.com/auth/verify?token=…", "expiresAt": 1765300000000 }</code></pre>
+<div class="note">Only ask for a link for a shopper your store has already signed in and verified. A session made this way plays only your brand's League. Credexon admin accounts can't be signed in this way.</div>
+
+<h2 id="contests"><span class="ep GET">GET</span>/brand/contests</h2>
+<p>Your contests with status, dates, real player counts, prizes and points rules. Ended contests include their winners.</p>
+<pre><code>{ "contests": [ { "id": "amazon-league", "name": "Amazon Deal Hunter League", "status": "live",
+    "endsAt": 1767900000000, "players": 42,
+    "prizes": [ { "upTo": 1, "coins": 0, "note": "Amazon gift card (demo prize)" } ],
+    "scoring": { "review": 30, "purchase": 100, "ad": 15, "streak": 5 } } ] }</code></pre>
+
+<h2 id="leaderboard"><span class="ep GET">GET</span>/brand/leaderboard?contestId=…&amp;limit=20</h2>
+<p>Current standings of real players (demo players are left out), by rank. Names and points only, no emails. <code>limit</code> is 1 to 100.</p>
+<pre><code>{ "contest": { "id": "amazon-league", "status": "live" },
+  "leaderboard": [ { "rank": 1, "name": "Maya", "points": 340, "prize": { "coins": 0, "note": "Amazon gift card (demo prize)" } } ] }</code></pre>
+
+<h2 id="webhooks">Webhook: contest.ended</h2>
+<p>Set your webhook URL in <b>Admin → 🔌 Developers</b> (https only). When a contest ends, on its end date or when an admin clicks End &amp; pay, we POST the winners so your store can issue the rewards. The body includes the winners' emails, so keep your endpoint private.</p>
+<pre><code>POST https://your-store.com/credexon/webhook
+Content-Type: application/json
+X-Credexon-Signature: t=1765300000,v1=5f2b…
+
+{ "id": "evt_8c1d…", "type": "contest.ended", "brandId": "amazon", "created": 1765300000123,
+  "data": { "contest": { "id": "amazon-league", "name": "Amazon Deal Hunter League", "endedAt": 1765300000000 },
+    "winners": [ { "rank": 1, "name": "Maya", "email": "maya@example.com", "coins": 0,
+                   "reward": "Amazon gift card", "code": "WIN-3FA91C" } ] } }</code></pre>
+<p>Answer with any 2xx status within 5 seconds. Each event is sent once with no retries yet, so also check <code>GET /brand/contests</code> for ended contests. <b>Send a test event</b> in the admin sends <code>webhook.test</code>.</p>
+
+<h3 id="verify">Verify a signature</h3>
+<p>The signature is HMAC-SHA256 of <code>&lt;t&gt;.&lt;raw body&gt;</code> with your signing secret (<code>whsec_…</code>). Recompute it from the raw body, compare in constant time, and reject timestamps more than 5 minutes old.</p>
+<pre><code>// Node.js (Express): use the raw body, not the parsed JSON
+import crypto from "node:crypto";
+app.post("/credexon/webhook", express.raw({ type: "application/json" }), (req, res) => {
+  const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(req.get("X-Credexon-Signature") || "") || [];
+  const want = t &amp;&amp; crypto.createHmac("sha256", process.env.CREDEXON_WEBHOOK_SECRET).update(`${t}.${req.body}`).digest("hex");
+  const fresh = t &amp;&amp; Math.abs(Date.now() / 1000 - Number(t)) &lt; 300;
+  if (!want || !fresh || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(v1))) return res.sendStatus(400);
+  const event = JSON.parse(req.body);
+  if (event.type === "contest.ended") for (const w of event.data.winners) issueReward(w.email, w.reward, w.code);
+  res.sendStatus(200);
+});</code></pre>
+
+<h2 id="flow">A full integration</h2>
+<ol>
+ <li>Create an API key and set your webhook URL in the admin.</li>
+ <li>Sync your catalog nightly, or whenever products change, with <code>PUT /brand/catalog</code>.</li>
+ <li>Add a "Play &amp; win" link on your site. Signed-in shoppers get a link from <code>POST /brand/shoppers/token</code>; others go to your League page and sign in with an email code.</li>
+ <li>From your order webhook, call <code>POST /brand/purchases</code> for each product bought.</li>
+ <li>When <code>contest.ended</code> arrives, issue each winner's reward using their <code>code</code>.</li>
+</ol>
+
+<h2 id="coming">Coming next</h2>
+<ul class="mut">
+ <li>An embed tag to show contests inside your own pages</li>
+ <li>Webhook retries and a delivery log in the admin</li>
+ <li>Review and rating events from your store</li>
+ <li>A sandbox brand for testing without touching live contests</li>
+</ul>
+<p class="mut">Questions or early access for a pilot: <a href="mailto:yash@credexon.com?subject=Credexon%20API">email us</a>.</p>
+</main></div></body></html>

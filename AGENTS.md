@@ -67,6 +67,7 @@
 - Every AI call is logged in `db.aiUsage` with tokens, cost and time; keep that when changing the AI code.
 - Model is set by `ANTHROPIC_MODEL` in `.env` (default `claude-haiku-5-5`); never hardcode keys.
 - **Identity comes only from the session cookie** (`ctx.user`). Never read who the player is from the request body or query string.
+- **Client API** (`/api/v1/*`, `lib/brandapi.js`): the API key decides the brand, never a header or body; keys are stored only as hashes; a store sign-in link makes a session locked to that brand and never for an `ADMIN_EMAILS` account; the webhook sends winners' emails only to the brand's own https URL. Keep `/developers` in step with any change.
 - Every `/api/admin/*` route is guarded in the HTTP handler (signed in + email in `ADMIN_EMAILS`); new admin routes must keep the `/api/admin/` prefix.
 - Never send emails, sign-in links or session tokens to the browser, PostHog or logs (except the local-dev sign-in code and link when `BREVO_API_KEY` is empty).
 

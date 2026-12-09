@@ -60,7 +60,7 @@ Presets in "Launch contest" that fill scoring, prizes, length and quiz settings 
 - **Use fictional brand names** for the client demos, with the industry style Yash wants (e.g. an Amazon-style marketplace with its own name). Real company names in a product we sell to brands can read as endorsement or impersonation, and sign-in emails must never carry them (already fixed: emails always say "Credexon League").
 - Run the quiz eval per brand (`npm run eval`, about $0.13 each) and record the scores in `evals/README.md`.
 
-## Step 6: Client API and its documentation, about 2 days
+## Step 6: Client API and its documentation, about 2 days (done Dec 8: v1 API, keys, webhook, admin Developers tab, /developers reference; embed tag, webhook retries and sandbox still to do)
 - Versioned plug-in API under `/api/v1/brand/…`, with a per-brand **API key** (stored hashed, shown once, revocable in admin):
   - sync the catalog (products in, price and details);
   - report a purchase (order webhook → purchase points, coupon check);

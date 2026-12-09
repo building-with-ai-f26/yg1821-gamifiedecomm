@@ -58,6 +58,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
   <button data-s="players" onclick="go('players')">👥 Players</button>
   <button data-s="products" onclick="go('products')">🛍️ Brand & products</button>
   <button data-s="ai" onclick="go('ai')">🧠 AI quiz & cost</button>
+  <button data-s="dev" onclick="go('dev')">🔌 Developers</button>
  </div>
  <div class="side-foot"><a href="/play">← Player app</a> · <a href="/">Website</a> · <a href="#" onclick="adminSignOut(event)">Sign out</a><br><br>Signed-in brand admins only.<br><br><button class="btn danger" onclick="resetDemo()" title="Works locally only; disabled on the live site">Reset demo data</button></div>
 </aside>
@@ -110,6 +111,11 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <h1>🛍️ Brand & products</h1><p class="mut">Brand quiz questions may only use this brand profile and catalog. Saving a change clears the ready-made question pools, so new quizzes use the new facts.</p>
  <div class="row"><h2>Brand profile</h2><button class="btn ghost" onclick="editBrand()">Edit brand facts</button></div><div id="brandform"></div><div class="card" id="brandfacts"></div>
  <div class="row"><h2>Product catalog</h2><button class="btn" onclick="editProduct()">+ Add product</button></div><div id="productform"></div><div class="card" id="producttable"></div>
+</section>
+
+<section class="screen" id="s-dev">
+ <h1>🔌 Developers</h1><p class="mut">Connect your store to this brand's League with the <a href="/developers" target="_blank">client API</a>: sync your catalog, report purchases, sign shoppers in from your site and get winners by webhook.</p>
+ <div id="devbox"></div>
 </section>
 
 <section class="screen" id="s-ai">
@@ -236,7 +242,34 @@ async function adminLogin(e) {
   try { await api("/api/auth/admin-login", { email: $("al-email").value, password: $("al-pw").value }); location.reload(); }
   catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Sign in to admin"; }
 }
-function go(s) { document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on"); document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); refresh(); }
+// Developers tab: API keys are shown once (only a hash is stored) and the winners webhook.
+let newKey = "";
+async function renderDev() {
+  const A = await api("/api/admin/api");
+  $("devbox").innerHTML = `<div class="card"><h2 style="margin-top:0">API keys for ${esc(O.brand.name)}</h2>
+   ${newKey ? `<p style="background:#10301f;border:1px solid var(--ok);border-radius:10px;padding:10px"><b>Copy this key now; it won't be shown again:</b><br><code style="user-select:all;word-break:break-all">${esc(newKey)}</code></p>` : ""}
+   ${A.keys.length ? `<table><tr><th>Key</th><th>Label</th><th>Created</th><th>Last used</th><th></th></tr>${A.keys.map((k) => `<tr><td><code>crx_…${esc(k.last4)}</code></td><td>${esc(k.label || "")}</td><td>${ago(k.createdAt)}</td><td>${k.lastUsedAt ? ago(k.lastUsedAt) : "never"}</td><td><button class="btn danger" onclick="revokeKey('${k.id}')">Revoke</button></td></tr>`).join("")}</table>` : '<p class="mut">No keys yet.</p>'}
+   <button class="btn" onclick="makeKey()">+ Create API key</button> <small class="mut">Keep keys on your server only, never in a web page or app.</small></div>
+   <div class="card"><h2 style="margin-top:0">Winners webhook</h2><p class="mut">When a contest ends we POST the winners (rank, name, email, coins, reward and its WIN- code) to this address, signed with your secret.</p>
+   <div class="row" style="gap:8px"><input id="wh-url" style="flex:1" placeholder="https://your-store.com/credexon/webhook" value="${esc(A.webhookUrl)}"><button class="btn" onclick="saveHook()">Save</button><button class="btn ghost" onclick="testHook()" ${A.webhookUrl ? "" : "disabled"}>Send a test event</button></div>
+   ${A.webhookSecret ? `<p style="margin-bottom:0">Signing secret: <code style="user-select:all">${esc(A.webhookSecret)}</code> <button class="btn ghost sm" onclick="saveHook(true)">New secret</button></p>` : ""}</div>`;
+}
+async function makeKey() {
+  const label = prompt("Label for this key (e.g. 'Shopify store'):", "") ?? null;
+  if (label === null) return;
+  try { const r = await api("/api/admin/api/key/new", { label }); newKey = r.key; renderDev(); } catch (e) { toast(e.message, true); }
+}
+async function revokeKey(id) {
+  if (!confirm("Revoke this key? Anything using it stops working at once.")) return;
+  try { await api("/api/admin/api/key/revoke", { id }); newKey = ""; renderDev(); toast("Key revoked"); } catch (e) { toast(e.message, true); }
+}
+async function saveHook(newSecret) {
+  try { await api("/api/admin/api/webhook", { url: $("wh-url").value, newSecret: Boolean(newSecret) }); renderDev(); toast("Webhook saved"); } catch (e) { toast(e.message, true); }
+}
+async function testHook() {
+  try { const r = await api("/api/admin/api/webhook/test", {}); toast(r.sent ? `Sent: your server answered ${r.status}` : `Couldn't reach it (${r.error || "no answer"})`, !r.sent || r.status >= 300); } catch (e) { toast(e.message, true); }
+}
+function go(s) { document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on"); document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); if (s !== "dev") newKey = ""; refresh().then(() => s === "dev" && renderDev()); }
 
 const EVENT_TEXT = {
   registered: (e) => `${e.user} registered`, joined: (e) => `${e.user} joined ${cname(e.contestId)}${e.fee ? ` (paid ${e.fee} coins)` : ""}`,

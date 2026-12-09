@@ -542,3 +542,90 @@ test("brands: the four demo brands come with live contests and real-brand notes"
     assert.ok(st.contests.every((c) => c.leaderboard.length > 0), "demo players fill the boards");
   }
 });
+// ---------- Client API v1 ----------
+async function v1(method, p, key, body) {
+  const res = await fetch(BASE + p, { method, headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+test("client API: keys are per brand, shown once, revocable", async () => {
+  assert.equal((await call("/api/admin/api/key/new", { label: "x" }, alice, "nike")).status, 403);
+  const made = await call("/api/admin/api/key/new", { label: "Store" }, admin, "nike");
+  assert.equal(made.status, 200); assert.match(made.data.key, /^crx_/);
+  const key = made.data.key;
+  const list = (await call("/api/admin/api", null, admin, "nike")).data;
+  assert.ok(!JSON.stringify(list).includes(key), "the key itself is never shown again");
+  assert.equal((await v1("GET", "/api/v1/brand", null)).status, 401);
+  assert.equal((await v1("GET", "/api/v1/brand", "crx_wrongwrongwrongwrongwrong")).status, 401);
+  const me = await v1("GET", "/api/v1/brand", key);
+  assert.equal(me.status, 200); assert.equal(me.data.id, "nike", "the key decides the brand");
+  assert.equal((await fetch(BASE + "/api/v1/brand", { headers: { Authorization: `Bearer ${key}`, "X-Brand": "apple" } }).then((r) => r.json())).id, "nike", "X-Brand can't switch brands");
+  assert.equal((await v1("GET", "/api/v1/brand/leaderboard?contestId=apple-trivia", key)).status, 404, "can't read another brand's contest");
+  await call("/api/admin/api/key/revoke", { id: list.keys[0].id }, admin, "nike");
+  assert.equal((await v1("GET", "/api/v1/brand", key)).status, 401, "revoked keys stop working");
+});
+test("client API: catalog sync, purchases once per order, contests and leaderboard", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "amazon")).data.key;
+  const bad = await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "a b", name: "X", price: 1 }] });
+  assert.equal(bad.status, 400);
+  const sync = await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "chino-1", name: "Stretch Chino", price: 98, category: "Pants" }, { id: "shirt-1", name: "Oxford Shirt", price: 79 }] });
+  assert.equal(sync.status, 200); assert.equal(sync.data.products, 2);
+  assert.deepEqual((await state(null, "amazon")).products.map((p) => p.id), ["chino-1", "shirt-1"]);
+  const shopper = await player("buyer@test.local");
+  await call("/api/join", { contestId: "amazon-league" }, shopper, "amazon");
+  const before = (await state(shopper, "amazon")).me.joined["amazon-league"].points;
+  const p1 = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "ORD-1", email: "Buyer@Test.local", productId: "chino-1" });
+  assert.equal(p1.status, 200); assert.equal(p1.data.player, true);
+  const again = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "ORD-1", email: "buyer@test.local", productId: "chino-1" });
+  assert.equal(again.data.duplicate, true);
+  const after = (await state(shopper, "amazon")).me.joined["amazon-league"].points;
+  assert.ok(p1.data.credited.length > 0, "the league scores purchases");
+  assert.equal(after - before, p1.data.credited.reduce((s, c) => s + c.points, 0), "credited once");
+  const cs = await v1("GET", "/api/v1/brand/contests", key);
+  assert.deepEqual(cs.data.contests.map((c) => c.id).sort(), ["amazon-league", "amazon-trivia"]);
+  const lb = await v1("GET", "/api/v1/brand/leaderboard?contestId=amazon-league", key);
+  assert.ok(lb.data.leaderboard.every((r) => !("email" in r) && !("user" in r)), "no emails or ids");
+  assert.ok(lb.data.leaderboard.some((r) => r.name), "real players only");
+});
+test("client API: store sign-in link opens only that brand's League; admins refused", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "reformation")).data.key;
+  assert.equal((await v1("POST", "/api/v1/brand/shoppers/token", key, { email: ADMIN })).status, 403);
+  const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email: "storeshopper@test.local" });
+  assert.equal(t.status, 200);
+  const token = new URL(t.data.url).searchParams.get("token");
+  const v = await call("/api/auth/verify", { token });
+  assert.equal(v.data.next, "/b/reformation");
+  const st = await state(v.cookie, "apple");
+  assert.equal(st.brand.id, "reformation", "a store session stays in its brand");
+  assert.equal((await call("/api/auth/verify", { token })).status, 400, "one-time link");
+});
+test("client API: webhook URL must be public https; signatures verify", async () => {
+  assert.equal((await call("/api/admin/api/webhook", { url: "http://example.com/hook" }, admin, "amazon")).status, 400);
+  assert.equal((await call("/api/admin/api/webhook", { url: "https://10.0.0.5/hook" }, admin, "amazon")).status, 400);
+  const ok = await call("/api/admin/api/webhook", { url: "https://example.com/hook" }, admin, "amazon");
+  assert.equal(ok.status, 200); assert.match(ok.data.webhookSecret, /^whsec_/);
+  const { signWebhook, verifyWebhook } = await import("../lib/brandapi.js");
+  const sig = signWebhook("whsec_x", '{"a":1}');
+  assert.equal(verifyWebhook("whsec_x", '{"a":1}', sig), true);
+  assert.equal(verifyWebhook("whsec_x", '{"a":2}', sig), false);
+  assert.equal(verifyWebhook("whsec_y", '{"a":1}', sig), false);
+  await call("/api/admin/api/webhook", { url: "" }, admin, "amazon");
+});
+test("client API: contest end posts signed winners to the webhook", async () => {
+  const http = await import("node:http");
+  let got = null;
+  const srv = http.createServer((req, res) => { let d = ""; req.on("data", (c) => (d += c)).on("end", () => { got = { body: d, sig: req.headers["x-credexon-signature"] }; res.end("ok"); }); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const hook = await call("/api/admin/api/webhook", { url: `http://127.0.0.1:${srv.address().port}/hook` }, admin, "nike");
+  assert.equal(hook.status, 200, "local http allowed outside production");
+  const winner = await player("nikewinner@test.local");
+  await call("/api/join", { contestId: "nike-league" }, winner, "nike");
+  await call("/api/admin/contest/end", { id: "nike-league" }, admin, "nike");
+  for (let i = 0; i < 40 && !got; i++) await new Promise((r) => setTimeout(r, 50));
+  srv.close();
+  assert.ok(got, "webhook arrived");
+  const { verifyWebhook } = await import("../lib/brandapi.js");
+  assert.equal(verifyWebhook(hook.data.webhookSecret, got.body, got.sig), true);
+  const ev = JSON.parse(got.body);
+  assert.equal(ev.type, "contest.ended"); assert.equal(ev.data.contest.id, "nike-league");
+  assert.ok(Array.isArray(ev.data.winners));
+});
