@@ -24,7 +24,8 @@ let server;
 function start() {
   const env = {
     ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DB_FILE, NODE_ENV: "test", APP_URL: BASE,
-    DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: ADMIN, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW),
+    DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: `${ADMIN},brand-admin@test.local`, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW),
+    SUPER_ADMIN_EMAILS: `${ADMIN},not-an-admin@test.local`, // a super admin must also be an admin
   };
   server = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
@@ -56,7 +57,7 @@ async function launch(admin, name, extra = {}) {
   return (await call("/api/state", null, admin)).data.contests.find((c) => c.name === name).id;
 }
 
-let admin, alice, bob, quizId, demoId, bigId;
+let admin, alice, bob, brandAdmin, notAdminSuper, quizId, demoId, bigId;
 const bigCookies = [];
 const Q = (n) => ({ question: `Test question ${n}?`, options: ["RIGHT", `wrong a${n}`, `wrong b${n}`, `wrong c${n}`], correct: 0, explanation: "test", difficulty: "easy", category: "general" });
 
@@ -65,6 +66,8 @@ before(async () => {
   admin = (await call("/api/auth/admin-login", { email: ADMIN, password: ADMIN_PW })).cookie;
   alice = await player("alice@test.local");
   bob = await player("bob@test.local");
+  brandAdmin = await player("brand-admin@test.local"); // signed in early: later tests use up the sign-in allowance
+  notAdminSuper = await player("not-an-admin@test.local");
   await me(bob); // opens Bob's GlowCart wallet (his streak is set below)
   // A quiz contest, then stop the server and put two ready-made question sets in its pool (so no AI call is needed).
   quizId = await launch(admin, "Quiz Test", { scoring: { quiz_correct: 10, quiz_perfect: 5 }, quiz: { enabled: true, topic: "general", difficulty: "easy", questions: 3, maxPlays: 2 } });
@@ -702,10 +705,34 @@ test("embed: only the widget page can be framed, by the brand's listed websites"
 
 test("pages: every inline script in the app's pages parses", () => {
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "app");
-  for (const f of ["index.html", "admin.html", "site.html", "embed.html", "developers.html", "verify.html"]) {
+  for (const f of ["index.html", "admin.html", "site.html", "embed.html", "developers.html", "verify.html", "super.html"]) {
     const html = fs.readFileSync(path.join(dir, f), "utf8");
     for (const [, js] of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
       assert.doesNotThrow(() => new Function(js), `${f} has a script that doesn't parse`);
     }
   }
+});
+
+test("super admin: only Credexon super admins see all brands, with no player emails", async () => {
+  for (const [who, cookie, want] of [["signed out", null, 401], ["player", alice, 403], ["brand admin, not super", brandAdmin, 403], ["on the super list but not an admin", notAdminSuper, 403]]) {
+    assert.equal((await call("/api/super/overview", null, cookie)).status, want, who);
+    assert.equal((await call("/api/super/brand?id=glowcart", null, cookie)).status, want, who);
+  }
+  const o = await call("/api/super/overview", null, admin);
+  assert.equal(o.status, 200);
+  assert.ok(o.data.brands.length >= 6, "every brand has a row");
+  const g = o.data.brands.find((b) => b.id === "glowcart");
+  assert.ok(g.players >= 2, "alice and bob have GlowCart wallets");
+  assert.equal(g.trend.length, 30);
+  assert.ok(g.quizPlays >= 1 && g.joins >= 1);
+  assert.equal(typeof o.data.ai.dailyLimit, "number");
+  const d = await call("/api/super/brand?id=glowcart", null, admin);
+  assert.equal(d.status, 200);
+  const quiz = d.data.contests.find((c) => c.id === quizId);
+  assert.ok(quiz && quiz.top.every((p) => p.name && !("user" in p) && !("email" in p)));
+  for (const body of [o.data, d.data]) assert.doesNotMatch(JSON.stringify(body), /@test\.local/, "no emails in the super admin view");
+  for (const id of ["nope", "constructor", "__proto__"]) assert.equal((await call(`/api/super/brand?id=${id}`, null, admin)).status, 404, id);
+  const page = await fetch(`${BASE}/super`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
 });

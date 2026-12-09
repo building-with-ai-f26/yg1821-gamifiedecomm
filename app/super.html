@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Credexon · Super admin</title>
+<link rel="icon" type="image/png" href="/media/credexon-icon.png">
+<style>
+:root{--bg:#0d0f1e;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--gold:#ffc24b;--ok:#34d399;--red:#f87171;--series:#338ced;--grid:#2b2f57}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:14px}
+main{max-width:1400px;margin:0 auto;padding:24px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+header img{width:34px;height:34px;border-radius:50%}h1{font-size:24px;margin:0}h2{font-size:17px;margin:0 0 10px}h3{font-size:14px;margin:0 0 6px;color:var(--mut);font-weight:600}
+.mut{color:var(--mut)}.sp{flex:1}
+.btn{border:0;border-radius:10px;padding:8px 13px;font-weight:700;background:var(--gold);color:#241700;cursor:pointer;font-size:13px}.btn.ghost{background:#2a2d52;color:var(--txt)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px;overflow-x:auto}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin:14px 0}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}.kpi small{color:var(--mut);display:block}.kpi b{font-size:22px;display:block;margin-top:4px}
+table{width:100%;border-collapse:collapse}td,th{padding:8px 7px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}
+th{color:var(--mut);font-weight:500;font-size:12px}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tbody tr.row{cursor:pointer}tbody tr.row:hover,tbody tr.row.on{background:#232750}
+.up{color:var(--ok)}.down{color:var(--red)}
+.tag{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;background:#2a2d52}.tag.live{background:#123a2a;color:var(--ok)}.tag.bad{background:#3a1616;color:var(--red)}
+.trends{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.chart{position:relative}.chart svg{display:block;width:100%;height:150px}
+.tip{position:absolute;pointer-events:none;background:#0d0f1e;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;white-space:nowrap;display:none;z-index:2}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.msg{max-width:520px;margin:80px auto;text-align:center}
+</style></head><body><main id="app"><p class="mut">Loading…</p></main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const num = (n) => n == null ? "–" : Number(n).toLocaleString("en-US");
+const money = (n, cur) => n ? new Intl.NumberFormat("en-US", { style: "currency", currency: cur || "USD", maximumFractionDigits: 0 }).format(n) : "–";
+const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+let O = null, selected = null;
+
+async function api(path) {
+  const r = await fetch(path, { credentials: "same-origin" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || "Error"), { status: r.status });
+  return d;
+}
+
+// Week-on-week change in active players.
+function wow(b) {
+  if (!b.activePrev7d) return b.active7d ? '<span class="up">new</span>' : '<span class="mut">–</span>';
+  const p = Math.round(((b.active7d - b.activePrev7d) / b.activePrev7d) * 100);
+  return `<span class="${p >= 0 ? "up" : "down"}">${p >= 0 ? "▲" : "▼"} ${Math.abs(p)}%</span>`;
+}
+
+// Sparkline: one series, no axes; the table row carries the numbers.
+function spark(values) {
+  const w = 90, h = 24, max = Math.max(1, ...values);
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - 2 - (v / max) * (h - 4)}`).join(" ");
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+}
+
+// One measure over 30 days: line, recessive grid, crosshair + tooltip on hover.
+function lineChart(id, title, rows, key) {
+  const W = 420, H = 150, L = 30, R = 8, T = 8, B = 22, max = Math.max(1, ...rows.map((r) => r[key]));
+  const top = Math.ceil(max / (max > 10 ? 5 : 1)) * (max > 10 ? 5 : 1);
+  const x = (i) => L + (i / (rows.length - 1)) * (W - L - R), y = (v) => T + (1 - v / top) * (H - T - B);
+  const pts = rows.map((r, i) => `${x(i)},${y(r[key])}`).join(" ");
+  const ticks = (top % 2 ? [0, top] : [0, top / 2, top]).map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--mut)" font-size="10">${Math.round(v)}</text>`).join("");
+  const labels = [0, 14, 29].map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${i ? i === 29 ? "end" : "middle" : "start"}" fill="var(--mut)" font-size="10">${rows[i].day.slice(5)}</text>`).join("");
+  return `<div class="chart" id="${id}" data-key="${key}"><h3>${title} · last 30 days (UTC dates)</h3>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} per day, last 30 days">${ticks}${labels}
+      <polyline points="${pts}" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <line class="xh" y1="${T}" y2="${H - B}" stroke="var(--mut)" stroke-width="1" visibility="hidden"/>
+      <circle class="dot" r="4" fill="var(--series)" stroke="var(--card)" stroke-width="2" visibility="hidden"/>
+      <rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/></svg><div class="tip"></div></div>`;
+}
+function wireChart(id, rows, key) {
+  const box = $(id), svg = box.querySelector("svg"), tip = box.querySelector(".tip"), xh = svg.querySelector(".xh"), dot = svg.querySelector(".dot");
+  const pl = svg.querySelector("polyline").getAttribute("points").split(" ").map((p) => p.split(",").map(Number));
+  svg.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), vx = ((e.clientX - r.left) / r.width) * 420;
+    let i = 0; pl.forEach((p, k) => { if (Math.abs(p[0] - vx) < Math.abs(pl[i][0] - vx)) i = k; });
+    xh.setAttribute("x1", pl[i][0]); xh.setAttribute("x2", pl[i][0]); xh.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", pl[i][0]); dot.setAttribute("cy", pl[i][1]); dot.setAttribute("visibility", "visible");
+    tip.innerHTML = `${rows[i].day}: <b>${num(rows[i][key])}</b>`; tip.style.display = "block";
+    tip.style.left = Math.min(r.width - 120, (pl[i][0] / 420) * r.width + 8) + "px"; tip.style.top = "30px";
+  });
+  svg.addEventListener("mouseleave", () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
+}
+
+const COLS = [
+  ["Brand", (b) => `<b>${esc(b.name)}</b>`, (b) => b.name],
+  ["Live / contests", (b) => `${b.liveContests} / ${b.contests}`, (b) => `${b.liveContests}/${b.contests}`, "n"],
+  ["Players", (b) => num(b.players), (b) => b.players, "n"],
+  ["New 7d", (b) => num(b.newPlayers7d), (b) => b.newPlayers7d, "n"],
+  ["Active 7d", (b) => num(b.active7d), (b) => b.active7d, "n"],
+  ["vs prior 7d", wow, (b) => b.activePrev7d, "n"],
+  ["Active, 30d", (b) => spark(b.trend.map((d) => d.active)), null],
+  ["Joins", (b) => num(b.joins), (b) => b.joins, "n"],
+  ["Quiz plays", (b) => num(b.quizPlays), (b) => b.quizPlays, "n"],
+  ["Avg score", (b) => b.avgQuizScore == null ? "–" : b.avgQuizScore + "%", (b) => b.avgQuizScore ?? "", "n"],
+  ["Earn actions", (b) => num(b.earnActions), (b) => b.earnActions, "n"],
+  ["Coupons used / issued", (b) => `${num(b.couponsUsed)} / ${num(b.couponsIssued)}`, (b) => `${b.couponsUsed}/${b.couponsIssued}`, "n"],
+  ["Tracked sales", (b) => money(b.trackedSales, b.currency), (b) => `${b.trackedSales} ${b.currency}`, "n"],
+  ["AI calls", (b) => num(b.aiCalls), (b) => b.aiCalls, "n"],
+  ["AI cost", (b) => "$" + b.aiCostUSD.toFixed(3), (b) => b.aiCostUSD, "n"],
+  ["Last activity", (b) => ago(b.lastActivity), (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""],
+];
+
+function render() {
+  const bs = O.brands, sum = (k) => bs.reduce((n, b) => n + (b[k] || 0), 0);
+  $("app").innerHTML = `
+  <header><img src="/media/credexon-logo.png" alt=""><h1>Super admin · all client brands</h1><span class="sp"></span>
+    <button class="btn ghost" onclick="load()">Refresh</button><button class="btn" onclick="exportCsv()">Export CSV</button></header>
+  <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
+    activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""}. Read-only.</p>
+  <div class="kpis">
+    <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
+    <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
+    <div class="kpi"><small>Players, summed across brands</small><b>${num(sum("players"))}</b></div>
+    <div class="kpi"><small>Active players, 7 days</small><b>${num(sum("active7d"))}</b></div>
+    <div class="kpi"><small>Quiz plays</small><b>${num(sum("quizPlays"))}</b></div>
+    <div class="kpi"><small>AI calls today / daily cap</small><b>${O.ai.callsToday} / ${O.ai.dailyLimit}</b></div>
+    <div class="kpi"><small>AI cost, all time</small><b>$${sum("aiCostUSD").toFixed(2)}</b></div>
+  </div>
+  <div class="card"><h2>Clients</h2><p class="mut" style="margin-top:-4px">Click a brand for its contests, question pools, top players and API health. Players count signed-in shoppers with a wallet at that brand (one person can play several brands).</p>
+  <table><thead><tr>${COLS.map((c) => `<th class="${c[3] || ""}">${c[0]}</th>`).join("")}</tr></thead>
+  <tbody>${bs.map((b) => `<tr class="row ${selected === b.id ? "on" : ""}" onclick="openBrand('${b.id}')">${COLS.map((c) => `<td class="${c[3] || ""}">${c[1](b)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+  <div id="detail"></div>`;
+  if (selected) openBrand(selected);
+}
+
+async function openBrand(id) {
+  selected = id;
+  document.querySelectorAll("tr.row").forEach((r, i) => r.classList.toggle("on", O.brands[i].id === id));
+  const d = await api(`/api/super/brand?id=${encodeURIComponent(id)}`);
+  $("detail").innerHTML = `
+  <div class="card"><h2>${esc(d.name)}</h2>
+    <div class="trends">${lineChart("c-active", "Active players", d.trend, "active")}${lineChart("c-quiz", "Quiz plays", d.trend, "quizPlays")}${lineChart("c-joins", "Contest joins", d.trend, "joins")}</div></div>
+  <div class="card"><h2>Contests and question pools</h2><table><thead><tr><th>Contest</th><th>Status</th><th class="n">Players</th><th class="n">Quiz plays</th><th class="n">% right</th><th class="n">Ready question sets</th><th>Top players (names only)</th></tr></thead><tbody>
+    ${d.contests.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td><span class="tag ${c.status === "live" ? "live" : ""}">${esc(c.status)}</span></td><td class="n">${num(c.players)}</td><td class="n">${c.quizEnabled ? num(c.quizPlays) : "no quiz"}</td>
+      <td class="n">${c.pctRight == null ? "–" : c.pctRight + "%"}</td><td class="n">${c.quizEnabled ? `${c.pool.sets} / ${c.pool.target}${c.status === "live" && c.pool.sets === 0 ? ' <span class="tag bad">empty</span>' : ""}` : "–"}</td>
+      <td>${c.top.map((p) => `${p.rank}. ${esc(p.name)} (${num(p.points)})`).join(" · ") || '<span class="mut">no real players yet</span>'}</td></tr>`).join("")}</tbody></table></div>
+  <div class="cols">
+    <div class="card"><h2>API and website</h2><table><tbody>
+      <tr><td>Live keys / test keys</td><td class="n">${d.api.liveKeys} / ${d.api.testKeys}</td></tr>
+      <tr><td>A key last used</td><td class="n">${ago(d.api.keyLastUsed)}</td></tr>
+      <tr><td>Webhook set</td><td class="n">${d.api.webhook ? "yes" : "no"}</td></tr>
+      <tr><td>Failed webhook tries, 7 days</td><td class="n">${d.api.failed7d ? `<span class="tag bad">${d.api.failed7d}</span>` : "0"}</td></tr>
+      <tr><td>Websites allowed to embed</td><td class="n">${d.api.embedSites || "any https site"}</td></tr>
+      <tr><td>Coupon orders / sales</td><td class="n">${num(d.api.totals.couponOrders || 0)} / ${money(d.api.totals.couponSales, d.currency)}</td></tr>
+      <tr><td>Purchases reported / value</td><td class="n">${num(d.api.totals.purchases || 0)} / ${money(d.api.totals.purchaseValue, d.currency)}</td></tr>
+    </tbody></table>
+    ${d.api.deliveries.length ? `<h3 style="margin-top:12px">Recent webhook tries</h3><table><tbody>${d.api.deliveries.map((x) => `<tr><td>${esc(x.type)}</td><td>try ${x.attempt}</td><td class="n">${x.ok ? x.status : `<span class="tag bad">${esc(x.status)}</span>`}</td><td class="n mut">${ago(x.t)}</td></tr>`).join("")}</tbody></table>` : ""}</div>
+    <div class="card"><h2>AI quiz</h2><table><tbody>
+      <tr><td>AI calls, 30 days</td><td class="n">${num(d.ai.calls30d)}</td></tr>
+      <tr><td>Failed AI calls, 30 days</td><td class="n">${d.ai.failed30d ? `<span class="tag bad">${d.ai.failed30d}</span>` : "0"}</td></tr>
+      <tr><td>AI cost, all time</td><td class="n">$${d.aiCostUSD.toFixed(3)}</td></tr>
+      <tr><td>Average quiz score</td><td class="n">${d.avgQuizScore == null ? "–" : d.avgQuizScore + "%"}</td></tr>
+      <tr><td>All brands' AI calls today / daily cap</td><td class="n">${O.ai.callsToday} / ${O.ai.dailyLimit}</td></tr>
+    </tbody></table><p class="mut">Manage this brand in <a href="/admin?brand=${encodeURIComponent(d.id)}" style="color:var(--gold)">its admin</a>.</p></div>
+  </div>`;
+  wireChart("c-active", d.trend, "active"); wireChart("c-quiz", d.trend, "quizPlays"); wireChart("c-joins", d.trend, "joins");
+}
+
+// CSV: one plain value per column (no "a / b" pairs, which spreadsheets read as dates).
+const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Live contests", "liveContests"], ["Contests", "contests"], ["Players", "players"], ["New players 7d", "newPlayers7d"],
+  ["Active players 7d", "active7d"], ["Active players prior 7d", "activePrev7d"], ["Joins", "joins"], ["Quiz plays", "quizPlays"], ["Avg quiz score %", "avgQuizScore"],
+  ["Earn actions", "earnActions"], ["Coupons issued", "couponsIssued"], ["Coupons used", "couponsUsed"], ["Tracked sales", "trackedSales"], ["Currency", "currency"],
+  ["AI calls", "aiCalls"], ["AI cost USD", "aiCostUSD"], ["Last activity (UTC)", (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""]];
+function exportCsv() {
+  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const val = (b, k) => typeof k === "function" ? k(b) : b[k];
+  const csv = [CSV_COLS.map((c) => cell(c[0])).join(","), ...O.brands.map((b) => CSV_COLS.map((c) => cell(val(b, c[1]))).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `credexon-clients-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+}
+
+async function load() {
+  try { O = await api("/api/super/overview"); render(); }
+  catch (e) {
+    $("app").innerHTML = `<div class="msg"><img src="/media/credexon-logo.png" alt="" style="width:56px;border-radius:50%"><h1 style="margin:14px 0">Super admin</h1>
+      <p class="mut">${e.status === 401 ? "Sign in to the brand admin first, then come back to this page." : e.status === 403 ? "This account isn't a Credexon super admin." : esc(e.message)}</p>
+      ${e.status === 401 ? '<p><a class="btn" href="/admin" style="text-decoration:none">Sign in at /admin</a></p>' : ""}</div>`;
+  }
+}
+load();
+</script></body></html>

@@ -57,6 +57,7 @@ Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, f
 | Setting | What it is | Where it lives |
 | --- | --- | --- |
 | `ADMIN_EMAILS` | Comma-separated emails allowed into `/admin` | Render; `.env` |
+| `SUPER_ADMIN_EMAILS` | Comma-separated Credexon staff emails allowed into `/super` (all client brands); each must also be in `ADMIN_EMAILS`. Empty = nobody | Render; `.env` |
 | `ADMIN_PASSWORD_HASH` | scrypt hash of the admin password (never the password). Make it with `node scripts/hash-password.js` | Render; `.env` |
 | `APP_URL` | Public address used in sign-in links (`https://credexon-league.onrender.com` live) | Render; `.env` |
 | `AI_DAILY_LIMIT` | Max AI quiz generations per day (default 300) | Render (optional) |
@@ -94,6 +95,8 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `POST /api/redeem` | Spend coins in the Rewards Shop |
 | `POST /api/ads/start`, `/api/ads/play`, `/api/ads/click`, `/api/ads/complete` | Watch a sponsored ad (simulated). Start serves an active campaign (impression); play starts the timer; click returns the ad's https link; complete gives points only after the ad's full length since play, once per view, max 5 a day per player per brand (the brand's time zone) |
 | `GET /api/me/history` | My Profile game history: the player's own recent activity from the in-memory log (newest 60 lines) |
+
+**Super admin** (`/super`, `app/super.html`; every `/api/super/*` route needs an admin sign-in whose email is also in `SUPER_ADMIN_EMAILS`: 401 signed out, 403 otherwise; sessions from a brand's store sign-in never count): `GET overview` (one row per brand: contests, players, new and active players, joins, quiz plays and average score, earn actions, coupons, tracked sales, AI calls and cost, last activity, 30-day daily trend; plus AI calls today vs `AI_DAILY_LIMIT`), `GET brand?id=` (that brand's contests with question-pool health, % right and top 5 players by name, API keys and webhook health, AI calls and failures). Read-only; never returns emails. Activity counts come from the `events` log, which keeps the newest 5,000 events.
 
 **Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `GET reports` (coins economy, coupons with status, points per Earn action per contest, winners), `POST coupon` (mark a coupon used/issued), `POST ad` (launch/edit an ad campaign: own or partner network, card/image/video, https links only), `POST ad/status` (pause/resume), `POST contest` (create/edit), `POST contest/end`, `POST contest/demo-players` (sample players tagged Demo: no rank, never paid), `POST pool/refill`, `GET questions?id=` (a contest's pool questions with answers and per-question play stats), `POST brand` (name, industry, market, currency USD/GBP/INR, facts), `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
 

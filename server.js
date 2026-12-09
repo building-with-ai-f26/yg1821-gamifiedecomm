@@ -325,6 +325,10 @@ function requireUser(ctx) {
   return ctx.user || fail(401, "Please sign in first");
 }
 const isAdmin = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
+// Super admins (Credexon staff) see every client brand at /super. They must also be admins, so they sign in through the
+// admin sign-in, and a brand's store sign-in link (which refuses admin emails) can never reach /super.
+const SUPER_ADMIN_EMAILS = new Set(String(process.env.SUPER_ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean));
+const isSuperAdmin = (u) => isAdmin(u) && SUPER_ADMIN_EMAILS.has(u.email);
 // ---------- Brands (Post-Demo Day Step 1) ----------
 // Each request works on one brand: the player app and admin send it in the X-Brand header (from the page's ?brand=
 // link); without one, the default brand. Contests belong to the brand in their brandId.
@@ -1212,6 +1216,89 @@ function generalLeaderboard(me = null, B) {
   };
 }
 
+// ---------- Super admin API (Credexon's view of all client brands; SUPER_ADMIN_EMAILS, enforced in the HTTP handler) ----------
+const DAY = 86_400_000;
+const utcDay = (t) => new Date(t).toISOString().slice(0, 10);
+// Events of one brand: by the contest they belong to, or the brand they name. Events with neither are left out.
+function brandEvents(B) {
+  const ids = new Set(brandContests(B).map((c) => c.id));
+  return db.events.filter((e) => (e.contestId ? ids.has(e.contestId) : e.brandId === B.id));
+}
+function brandSummary(B, now = Date.now()) {
+  const contests = brandContests(B), ev = brandEvents(B);
+  const players = Object.values(db.users).filter((u) => u.email && u.wallets?.[B.id]);
+  const coupons = players.flatMap((u) => u.wallets[B.id].coupons || []);
+  const quizDone = ev.filter((e) => e.type === "quiz_completed");
+  const ai = db.aiUsage.filter((a) => a.brandId === B.id);
+  const activeIn = (from, to) => new Set(ev.filter((e) => e.user && e.t >= from && e.t < to).map((e) => e.user)).size;
+  const days = Array.from({ length: 30 }, (_, i) => utcDay(now - (29 - i) * DAY));
+  const trend = Object.fromEntries(days.map((d) => [d, { active: new Set(), quizPlays: 0, joins: 0 }]));
+  for (const e of ev) {
+    const d = trend[utcDay(e.t)];
+    if (!d) continue;
+    if (e.user) d.active.add(e.user);
+    if (e.type === "quiz_started") d.quizPlays++;
+    if (e.type === "joined") d.joins++;
+  }
+  const t = B.api?.totals || {};
+  return {
+    id: B.id, name: B.name, currency: B.currency || "USD",
+    contests: contests.length, liveContests: contests.filter((c) => c.status === "live").length,
+    players: players.length,
+    newPlayers7d: ev.filter((e) => e.type === "wallet_opened" && e.t >= now - 7 * DAY).length,
+    active7d: activeIn(now - 7 * DAY, now + 1), activePrev7d: activeIn(now - 14 * DAY, now - 7 * DAY),
+    joins: ev.filter((e) => e.type === "joined").length,
+    quizPlays: ev.filter((e) => e.type === "quiz_started").length,
+    avgQuizScore: quizDone.length ? Math.round((quizDone.reduce((n, e) => n + e.correct / e.total, 0) / quizDone.length) * 100) : null,
+    earnActions: ev.filter((e) => e.type === "action" || e.type === "ad_completed").length,
+    couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length,
+    trackedSales: Math.round(((t.couponSales || 0) + (t.purchaseValue || 0)) * 100) / 100,
+    aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
+    lastActivity: ev.at(-1)?.t ?? null,
+    trend: days.map((d) => ({ day: d, active: trend[d].active.size, quizPlays: trend[d].quizPlays, joins: trend[d].joins })),
+  };
+}
+const superRoutes = {
+  "GET /api/super/overview": () => {
+    const now = Date.now(), dayStart = new Date(now).setUTCHours(0, 0, 0, 0);
+    return {
+      generatedAt: now, storage: store.kind, model: MODEL,
+      eventsFrom: db.events[0]?.t ?? null, // the activity log keeps the newest events only
+      ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
+      brands: Object.values(db.brands).map((B) => brandSummary(B, now)),
+    };
+  },
+  "GET /api/super/brand": (q) => {
+    const B = Object.hasOwn(db.brands, String(q.id)) ? db.brands[q.id] : null;
+    if (!B) fail(404, "No such brand");
+    const ev = brandEvents(B), now = Date.now();
+    return {
+      ...brandSummary(B, now),
+      contests: brandContests(B).map((c) => {
+        const ce = ev.filter((e) => e.contestId === c.id), done = ce.filter((e) => e.type === "quiz_completed");
+        const real = standings(c).filter((p) => p.user);
+        return {
+          id: c.id, name: c.name, status: c.status, endsAt: c.endsAt, players: real.length, quizEnabled: Boolean(c.quiz?.enabled),
+          quizPlays: ce.filter((e) => e.type === "quiz_started").length,
+          pctRight: done.length ? Math.round((done.reduce((n, e) => n + e.correct, 0) / done.reduce((n, e) => n + e.total, 0)) * 100) : null,
+          pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET },
+          top: real.slice(0, 5).map((p) => ({ rank: p.rank, name: p.name, points: p.points })), // names only, never emails
+        };
+      }),
+      api: {
+        liveKeys: (B.api?.keys || []).filter((k) => !k.test).length, testKeys: (B.api?.keys || []).filter((k) => k.test).length,
+        keyLastUsed: Math.max(0, ...(B.api?.keys || []).map((k) => k.lastUsedAt || 0)) || null,
+        webhook: Boolean(B.api?.webhookUrl), embedSites: (B.api?.embedOrigins || []).length,
+        deliveries: (B.api?.deliveries || []).slice(0, 10).map(({ type, attempt, status, ok, t }) => ({ type, attempt, status, ok, t })),
+        failed7d: (B.api?.deliveries || []).filter((d) => !d.ok && d.t >= now - 7 * DAY).length,
+        totals: B.api?.totals || {},
+      },
+      ai: { calls30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY).length,
+        failed30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY && !a.ok).length },
+    };
+  },
+};
+
 // ---------- Admin API (only signed-in emails listed in ADMIN_EMAILS; enforced in the HTTP handler) ----------
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
@@ -1677,7 +1764,7 @@ const server = http.createServer(async (req, res) => {
     return openLive(req, res, ip);
   }
   if (url.pathname.startsWith("/api/")) {
-    const handler = routes[`${req.method} ${url.pathname}`] || v1Routes[`${req.method} ${url.pathname}`];
+    const handler = routes[`${req.method} ${url.pathname}`] || v1Routes[`${req.method} ${url.pathname}`] || superRoutes[`${req.method} ${url.pathname}`];
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "no-store");
     if (!handler) { res.writeHead(404); return res.end(JSON.stringify({ error: "Not found" })); }
@@ -1699,6 +1786,13 @@ const server = http.createServer(async (req, res) => {
         if (ctx.admin.user && isAdmin(ctx.admin.user)) ctx.user = ctx.admin.user;
         if (!ctx.user) fail(401, "Sign in to use the admin panel");
         if (!isAdmin(ctx.user)) fail(403, "This account isn't a brand admin");
+      }
+      // Super admin: admin sign-in, and the email must also be in SUPER_ADMIN_EMAILS. Store-locked sessions never count.
+      if (url.pathname.startsWith("/api/super/")) {
+        const u = ctx.admin.user && isAdmin(ctx.admin.user) ? ctx.admin.user : ctx.brandScope ? null : ctx.user;
+        if (!u) fail(401, "Sign in at /admin first");
+        if (!isSuperAdmin(u)) fail(403, "This account isn't a Credexon super admin");
+        ctx.user = u;
       }
       // Client API (/api/v1/*): the brand's API key decides the brand; cookies are ignored.
       if (url.pathname.startsWith("/api/v1/")) {
@@ -1728,7 +1822,7 @@ const server = http.createServer(async (req, res) => {
   }
   // "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.
   // Old player links with ?brand= still open the player app.
-  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html" };
+  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html", "/super": "/super.html" };
   // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
   // Embed widget (/embed.js puts it in an iframe on the brand's site): framing allowed only for this page, by the
   // websites the brand listed in admin → Developers (any https site while the list is empty; it is read-only).
@@ -1767,6 +1861,7 @@ server.on("error", (err) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Credexon League running (${IS_PROD ? "production" : "development"}, storage: ${store.kind}):\n  Player app:  ${APP_URL}\n  Brand admin: ${APP_URL}/admin`);
+  console.log(`  Super admins: ${SUPER_ADMIN_EMAILS.size ? [...SUPER_ADMIN_EMAILS].filter((e) => ADMIN_EMAILS.has(e)).join(", ") || "none (each must also be in ADMIN_EMAILS)" : "none set (SUPER_ADMIN_EMAILS)"}`);
   console.log(`  Admins: ${ADMIN_EMAILS.size ? [...ADMIN_EMAILS].join(", ") : "none set (add ADMIN_EMAILS to .env)"} · email: ${process.env.BREVO_API_KEY ? "Brevo" : "links printed here (no BREVO_API_KEY)"}`);
   console.log(`  AI quiz model: ${MODEL} (${process.env.ANTHROPIC_API_KEY ? "API key loaded" : "NO API KEY — add ANTHROPIC_API_KEY to .env"})`);
 });

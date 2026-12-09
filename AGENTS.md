@@ -39,6 +39,7 @@
 | `tests/security-test.mjs` | Security test suite (second account, admin lock, CSRF, headers, rate limit) |
 | `SECURITY.md` | Security audit: what was checked, found, fixed and left |
 | `app/index.html` | Player app: contests, contest tabs, quiz player, Rewards Shop (Earn/Redeem), leaderboards, wallet |
+| `app/super.html` | Super admin (Credexon staff, `SUPER_ADMIN_EMAILS`): every client brand's players, activity, coupons, tracked sales and AI cost, 30-day trends, per-brand drill-down, CSV export |
 | `app/admin.html` | Brand admin panel (sign-in + `ADMIN_EMAILS` required): analytics, Reports (coins, coupons, earn actions, winners), launch/edit/end contests, quiz settings and question pools, brand facts and product catalog editors, shop items, player list, AI cost |
 | `data/db.json` | Local demo database, created on first run (git-ignored) |
 | `scripts/usage-report.js` | Prints AI calls, tokens, cost per quiz and latency from the local log |
@@ -70,6 +71,7 @@
 - **Identity comes only from the session cookie** (`ctx.user`). Never read who the player is from the request body or query string.
 - **Client API** (`/api/v1/*`, `lib/brandapi.js`): the API key decides the brand, never a header or body; keys are stored only as hashes; test keys (`crx_test_`) must never change data or send events; a store sign-in link makes a session locked to that brand and never for an `ADMIN_EMAILS` account. Brand events (`track` log) hold player keys, never emails; emails are added only in API/webhook responses to that brand. Only `/embed/<brand>` may be framed. When the API changes, update `/developers` and run `node scripts/make-openapi.mjs`.
 - Every `/api/admin/*` route is guarded in the HTTP handler (signed in + email in `ADMIN_EMAILS`); new admin routes must keep the `/api/admin/` prefix.
+- **Super admin** (`/super`, `/api/super/*`): Credexon staff only: admin sign-in **and** email in `SUPER_ADMIN_EMAILS`; a brand's store sign-in session never counts. Read-only, and it never returns player emails (names only). New cross-brand views go here, not in `/api/admin/`.
 - Never send emails, sign-in links or session tokens to the browser, PostHog or logs (except the local-dev sign-in code and link when `BREVO_API_KEY` is empty).
 
 ## Shipping
