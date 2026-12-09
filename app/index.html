@@ -100,7 +100,7 @@ tr.demo td{opacity:.6}
 </head><body>
 <div class="app">
 <aside>
- <div class="logo"><span>CX</span><span id="brandname" style="background:none;padding:0">GlowCart</span> League</div>
+ <div class="logo"><span>CX</span><span id="brandname" style="background:none;padding:0"></span> League</div>
  <div class="live" title="Leaderboards update live"><i id="livedot"></i>Live leaderboards</div>
  <div class="me"><b id="uname" onclick="D && D.me && go('profile')" style="cursor:pointer" title="My Profile">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && D.me ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
  <div class="nav">
@@ -190,7 +190,7 @@ tr.demo td{opacity:.6}
  <h1>ℹ️ About Credexon League</h1>
  <div id="aboutbody"></div>
 </section>
-<p class="consent">This demo uses PostHog analytics (pageviews, clicks and session recordings) for class user testing. Brand and products are fictional.</p>
+<p class="consent">This demo uses PostHog analytics (pageviews, clicks and session recordings) for user testing. <span id="brandnote">Brand and products are fictional.</span></p>
 </main></div>
 
 <div class="toast" id="toast"></div>
@@ -212,13 +212,22 @@ const track = (event, props) => { try { window.posthog && posthog.capture(event,
 function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), 2600); }
 
 // Which brand's League this page shows: ?brand=apple in the link (Step 3 adds /b/<slug> pages); none = the default brand.
-const BRAND = new URLSearchParams(location.search).get("brand") || "";
+const BRAND = (location.pathname.match(/^\/b\/([a-z0-9-]+)/) || [])[1] || new URLSearchParams(location.search).get("brand") || "";
+// After an emailed sign-in link, come back to this brand's page.
+try { localStorage.setItem("crx_home", location.pathname + location.search); } catch (e) {}
 async function api(path, body) {
   const headers = { ...(body ? { "Content-Type": "application/json" } : {}), ...(BRAND ? { "X-Brand": BRAND } : {}) };
   const res = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
+}
+// Brand colors from the admin (accent, background, cards) and the demo note for real brands.
+function applyBrand(b) {
+  const r = document.documentElement.style, t = b.theme || {};
+  for (const [k, v] of [["--acc", t.acc], ["--bg", t.bg], ["--card", t.card], ["--side", t.card]]) v ? r.setProperty(k, v) : r.removeProperty(k);
+  document.title = `${b.name} League · Credexon`;
+  $("brandnote").textContent = b.real ? `Demo only: not affiliated with or endorsed by ${b.name}. Products, prices and prizes are examples.` : "Brand and products are fictional.";
 }
 async function refresh() {
   D = await api("/api/state");
@@ -460,6 +469,7 @@ function scoringRows(c) {
 function render() {
   if (!D) return;
   $("brandname").textContent = D.brand.name; $("maxc").textContent = D.maxActiveContests;
+  applyBrand(D.brand);
   const me = D.me;
   $("uname").textContent = me ? me.name : "Guest";
   $("usub").textContent = me ? `${liveJoined()}/${D.maxActiveContests} live contests joined` : "Not signed in";
@@ -804,7 +814,7 @@ function renderHelp() {
     <div class="card"><h2 style="margin-top:0">For shoppers</h2><p class="mut" style="margin:0">A reason to come back: learn about products through a quick quiz, get rewarded for honest reviews and referrals, and win real rewards. Free to play; no password.</p></div>
     <div class="card"><h2 style="margin-top:0">For brands</h2><p class="mut" style="margin:0">A plug-in for the store: launch contests from an admin panel, choose the scoring, prizes, length and quiz topics, and see who's engaging. Quiz questions are written from the brand's own facts and catalog.</p></div>
   </div>
-  <div class="card"><h2 style="margin-top:0">About this demo</h2><p class="mut" style="margin-top:0"><b>${brand}</b> is a fictional brand used to show how Credexon League works inside a store. Products, purchases and referrals are simulated; no payment is ever taken. "Demo" players on leaderboards are sample scores.</p>
+  <div class="card"><h2 style="margin-top:0">About this demo</h2><p class="mut" style="margin-top:0"><b>${brand}</b> is ${D.brand.real ? "a real brand used as a demo (not affiliated with or endorsed by it)" : "a fictional brand"} to show how Credexon League works inside a store. Products, purchases and referrals are simulated; no payment is ever taken. "Demo" players on leaderboards are sample scores.</p>
     <p class="mut">Built as a class project (Building with AI, Fall 2026). Quiz questions are written by Claude (Anthropic). The app uses PostHog analytics (page views, clicks and session recordings) to improve the game; your email is never shown to other players.</p>
     <p><a href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/" target="_blank" rel="noopener" style="color:var(--gold)">Product page and build log →</a></p></div>`;
 }

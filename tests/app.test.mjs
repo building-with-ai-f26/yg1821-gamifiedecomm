@@ -506,15 +506,39 @@ test("brands: one-time migration keeps every contest, player and coin", async ()
   srv.kill("SIGTERM"); await new Promise((r) => srv.on("exit", r));
   const db = JSON.parse(fs.readFileSync(file, "utf8"));
   fs.rmSync(dir, { recursive: true, force: true });
-  assert.deepEqual(Object.keys(db.brands).sort(), ["apple", "glowcart"]);
+  assert.deepEqual(Object.keys(db.brands).sort(), ["amazon", "apple", "bonobos", "glowcart", "nike", "reformation"]);
+  assert.ok(db.contests.some((c) => c.id === "nike-trivia" && c.brandId === "nike" && c.status === "live"), "v10 adds the demo brands' contests");
   assert.equal(db.defaultBrand, "apple");
   assert.equal(db.brands.apple.timeZone, "America/New_York");
   assert.equal(db.brands.apple.productStats.x1.reviews, 2, "the live brand keeps its catalog stats");
   assert.equal(db.brands.glowcart.products.length, 6, "GlowCart rebuilt from its seed");
-  assert.deepEqual(db.contests.map((c) => [c.id, c.brandId]), [["winter", "glowcart"], ["apple-trivia", "apple"]]);
+  assert.deepEqual(db.contests.slice(0, 2).map((c) => [c.id, c.brandId]), [["winter", "glowcart"], ["apple-trivia", "apple"]]);
   const u = db.users.u_old;
   assert.equal(u.wallets.apple.coins, 735); assert.equal(u.wallets.apple.coupons[0].code, "CRX-1");
   assert.equal(u.wallets.apple.hasVipPass, true); assert.equal(u.wallets.apple.streak.best, 6);
   assert.equal(u.coins, undefined); assert.equal(u.joined["apple-trivia"].points, 40);
   for (const k of ["brand", "products", "productStats", "shop", "ads"]) assert.equal(db[k], undefined);
+});
+test("brands: admin adds a brand and sets its colors; players get them on /b/<slug>", async () => {
+  const r = await call("/api/admin/brand/new", { name: "Test Outfitters" }, admin);
+  assert.equal(r.status, 200); assert.equal(r.data.id, "test-outfitters");
+  assert.equal((await call("/api/admin/brand/new", { name: "Test Outfitters" }, admin)).status, 409);
+  assert.equal((await call("/api/admin/brand/new", { name: "Nope" }, alice)).status, 403);
+  const ov = (await call("/api/admin/overview", null, admin, "test-outfitters")).data;
+  const save = await call("/api/admin/brand", { name: ov.brand.name, industry: "Outdoor", market: ov.brand.market, currency: "USD", facts: ["a", "b", "c"], tagline: "Go outside", theme: { acc: "#FF0000", bg: "#101010", card: "javascript:x" } }, admin, "test-outfitters");
+  assert.equal(save.status, 200);
+  const b = (await state(alice, "test-outfitters")).brand;
+  assert.deepEqual(b.theme, { acc: "#ff0000", bg: "#101010" }, "only hex colors are kept");
+  assert.equal(b.tagline, "Go outside");
+  const page = await fetch(`${BASE}/b/test-outfitters`);
+  assert.equal(page.status, 200); assert.match(await page.text(), /<html/i);
+  assert.equal((await fetch(`${BASE}/b/../server.js`)).status, 404);
+});
+test("brands: the four demo brands come with live contests and real-brand notes", async () => {
+  for (const id of ["bonobos", "reformation", "nike", "amazon"]) {
+    const st = await state(null, id);
+    assert.equal(st.brand.real, true);
+    assert.equal(st.contests.filter((c) => c.status === "live").length, 2, id);
+    assert.ok(st.contests.every((c) => c.leaderboard.length > 0), "demo players fill the boards");
+  }
 });

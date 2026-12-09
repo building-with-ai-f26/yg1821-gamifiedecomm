@@ -29,13 +29,13 @@ Four ready-to-show brand demos, plus the Apple one. Each demo has its own colors
 - Tests: two brands' quizzes never mix facts; editing brand A leaves brand B's pool alone; the migration keeps every old contest and player.
 - Run `npm run speed` before and after (storage shape changes).
 
-## Step 2: Brand switcher, brand colors and currency in admin, about 1 day
+## Step 2: Brand switcher, brand colors and currency in admin, about 1 day (done Dec 8: picker, add brand, colors with contrast check, tagline; brand-admin roles still to do)
 - Admin header: pick the brand you're managing; the contest form, catalog, facts, shop and reports follow it.
 - Brand page: primary, accent and background colors (color pickers with a contrast check), logo URL, short tagline, plus a live preview of a contest card and the quiz screen.
 - Market, currency (USD / GBP / INR, already live) and time zone on the same page.
 - Brand admin vs super admin roles: a brand admin sees only their brand (see Step 8 for the super admin view).
 
-## Step 3: Branded player pages, about 1 day
+## Step 3: Branded player pages, about 1 day (done Dec 8: /b/<slug>, colors, real-brand note; logos not used)
 - `/b/<slug>`, e.g. `/b/apple`, shows only that brand's contests, in its colors and with its logo. This is the demo link and QR for a given brand, so other brands never show up mid-demo.
 - Colors are applied through the CSS variables that already exist (`--acc`, `--bg`, `--card` …), so no page rewrite is needed.
 - The general leaderboard keeps all-time stats across brands; each contest board stays per contest (as now).
@@ -55,7 +55,7 @@ Presets in "Launch contest" that fill scoring, prizes, length and quiz settings 
 3. **Referral race**: referrals and streaks; 14 days.
 4. **Shopping league**: purchases with a brand coupon, plus ads and streaks; 30 days.
 
-## Step 5: The four demo brands, about 1.5 days
+## Step 5: The four demo brands, about 1.5 days (seeded Dec 8: Bonobos, Reformation, Nike, Amazon with facts, catalogs, 2 contests each; catalog prices are approximate and need checking; quiz eval per brand still to run)
 - For each: brand facts (15–20), catalog (5–8 products), colors and logo, one trivia sprint, one other template, and a few seeded demo players so boards don't look empty.
 - **Use fictional brand names** for the client demos, with the industry style Yash wants (e.g. an Amazon-style marketplace with its own name). Real company names in a product we sell to brands can read as endorsement or impersonation, and sign-in emails must never carry them (already fixed: emails always say "Credexon League").
 - Run the quiz eval per brand (`npm run eval`, about $0.13 each) and record the scores in `evals/README.md`.
@@ -93,7 +93,7 @@ For Yash as the platform owner: one place to see how every client brand is doing
 - **Auto-deploy** from GitHub, once access is sorted.
 
 ## Decisions (Yash, Dec 8)
-1. **Brand names: real brands** for the four demos (Yash's call). Because these are real companies: brand facts must be accurate public facts only, no invented prices or claims, logos not copied (name in text only), each demo page carries a "Demo, not affiliated with <brand>" note, and sign-in emails keep saying "Credexon League".
+1. **Brand names: real brands** (Yash's call). The five demos: **Apple** (electronics), **Bonobos** (men's fashion), **Reformation** (women's fashion), **Nike** (apparel & gear), **Amazon** (marketplace). GlowCart stays in the data but isn't shown. Because these are real companies: brand facts must be accurate public facts only, no invented prices or claims, logos not copied (name in text only), each demo page carries a "Demo, not affiliated with <brand>" note, and sign-in emails keep saying "Credexon League".
 2. **Wallet: one Credexon coins wallet per brand.** Each brand runs League on its own website, so a player's coins belong to that brand's League. There are no multi-brand games on one site; that is only for brand aggregators later. First target: direct brands.
 3. **GlowCart: start fresh** from the seed data. No Neon restore.
 4. **Time zone: per brand.** US brands default to America/New_York; streaks and the daily ad cap follow it.

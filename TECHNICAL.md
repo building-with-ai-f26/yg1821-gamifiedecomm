@@ -75,6 +75,8 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | --- | --- |
 | `GET /api/health` | `{ ok, storage }`: `file` locally, `postgres` live. No sign-in |
 | `GET /api/live` | Live updates (Server-Sent Events): sends `change` after points or contests change, at most once a second, with no player data. 20 connections per IP, 500 in total. No sign-in |
+| Pages `/`, `/play`, `/b/<slug>` | Player app; `/b/<slug>` (e.g. `/b/nike`) shows only that brand's League in its colors |
+| `POST /api/admin/brand/new` | Add a brand (admin); then edit its profile, colors (`theme`: acc, bg, card as hex), tagline and catalog with `POST /api/admin/brand` and the product routes, using the `X-Brand` header |
 | `GET /api/state` | Brand, contests with leaderboards, products, shop, general leaderboards; `me` and your own ranks when signed in. No sign-in needed |
 | `POST /api/auth/request` | Email a 4-digit sign-in code plus a backup sign-in link (3 per email and 40 per connection per 15 min; junk 5) |
 | `POST /api/auth/code` | Swap the emailed 4-digit code for a player session cookie (code lasts 10 min, works once, void after 5 wrong tries; 30 tries per connection per 15 min) |

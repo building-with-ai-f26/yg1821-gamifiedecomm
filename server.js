@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
-import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES } from "./lib/brands.js";
+import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
@@ -139,7 +139,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 9,
+    version: 10,
     pools: {},
     users: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
@@ -156,7 +156,7 @@ const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABA
 let db;
 async function load() {
   db = await store.load();
-  if (!db) { db = seed(); await loadLogs(); save(); return; }
+  if (!db) { db = seed(); for (const make of NEW_DEMO_BRANDS) db.contests.push(...demoContests(db.brands[make().id])); await loadLogs(); save(); return; }
   // Upgrade older demo data: brand profile + brand-only quiz topics.
   if (!db.brands) {
     if (!Array.isArray(db.brand?.facts)) db.brand = glowcartProfile();
@@ -209,6 +209,16 @@ async function load() {
     db.version = 8;
   }
   if (db.version < 9) migrateToBrands();
+  // v10: the four new demo brands (Bonobos, Reformation, Nike, Amazon) and their demo contests, added once.
+  if (db.version < 10) {
+    for (const make of NEW_DEMO_BRANDS) {
+      const B = make();
+      if (db.brands[B.id]) continue;
+      db.brands[B.id] = B;
+      for (const c of demoContests(B)) if (!db.contests.some((x) => x.id === c.id)) db.contests.push(c);
+    }
+    db.version = 10;
+  }
   save();
 }
 // v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
@@ -308,7 +318,10 @@ const isAdmin = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
 const brandById = (id) => db.brands[id] || db.brands[db.defaultBrand] || Object.values(db.brands)[0];
 const brandOf = (c) => brandById(c.brandId);
 const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme, facts: B.facts, symbol: CURRENCIES[B.currency] });
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency] });
+// Brand colors (admin → Brand & products): page background, cards and the accent color; hex only, others ignored.
+const THEME_KEYS = ["acc", "bg", "card"];
+const cleanTheme = (t = {}) => Object.fromEntries(THEME_KEYS.filter((k) => /^#[0-9a-f]{6}$/i.test(t[k] || "")).map((k) => [k, t[k].toLowerCase()]));
 // One Credexon coins wallet per brand: each brand runs League on its own site, so coins, coupons, the VIP pass,
 // the login streak and the daily ad count belong to that brand. A player's first visit to a brand opens its wallet
 // with the welcome coins.
@@ -1141,11 +1154,27 @@ Object.assign(routes, {
     if (CURRENCIES[b.currency]) B.currency = b.currency;
     if (b.timeZone && validTz(b.timeZone)) B.timeZone = b.timeZone;
     B.market = String(b.market || "").trim().slice(0, 40) || B.market;
+    if (b.theme) B.theme = cleanTheme(b.theme);
+    if (b.tagline !== undefined) B.tagline = String(b.tagline || "").trim().slice(0, 80);
     B.facts = facts;
     clearPools(B);
     log("brand_updated", { brandId: B.id, facts: facts.length });
     save();
     return { ok: true };
+  },
+
+  // Add a brand (Step 2). It starts with a placeholder product and no contests; the admin then edits its profile,
+  // colors and catalog. Admin pages switch brand with the brand picker (X-Brand header).
+  "POST /api/admin/brand/new": (_, b) => {
+    const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
+    if (db.brands[id]) fail(409, "A brand with this name already exists");
+    db.brands[id] = { id, slug: id, real: false, tagline: "", name, industry: String(b.industry || "Retail").slice(0, 100), market: "the United States", currency: "USD", timeZone: "America/New_York",
+      theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
+      productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
+    log("brand_added", { brandId: id });
+    save();
+    return { ok: true, id };
   },
 
   // Product catalog editor: products players review/rate/buy, and the brand quiz's product facts.
@@ -1417,8 +1446,9 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  const pages = { "/": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html" };
-  const file = pages[url.pathname] || url.pathname;
+  const pages = { "/": "/index.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html" };
+  // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
+  const file = pages[url.pathname] || (/^\/b\/[a-z0-9-]+\/?$/.test(url.pathname) ? "/index.html" : url.pathname);
   const full = path.join(APP_DIR, path.normalize(decodeURIComponent(file)));
   if (!full.startsWith(APP_DIR + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(full, (err, data) => {
