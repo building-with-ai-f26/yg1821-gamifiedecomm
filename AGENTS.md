@@ -42,6 +42,7 @@
 | `app/admin.html` | Brand admin panel (sign-in + `ADMIN_EMAILS` required): analytics, Reports (coins, coupons, earn actions, winners), launch/edit/end contests, quiz settings and question pools, brand facts and product catalog editors, shop items, player list, AI cost |
 | `data/db.json` | Local demo database, created on first run (git-ignored) |
 | `scripts/usage-report.js` | Prints AI calls, tokens, cost per quiz and latency from the local log |
+| `docs/demo/` | Client demo kit on GitHub Pages: mock store per demo brand with the live embed (`scripts/make-demo-stores.mjs`), one-pager PDF (`scripts/html-to-pdf.swift`), recorded tour; talk tracks in `journal/client-demo-scripts.md` |
 | `docs/` | Public Product Page (`index.html`) and the Build 1 static prototype (`prototype.html`) on GitHub Pages |
 | `BACKLOG.md` | Pending functionality for the next builds |
 | `journal/` | Working build notes (costs, problems, time) |

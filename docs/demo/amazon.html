@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Amazon demo store · Credexon League sales demo</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eaeded;color:#0f1111;font-family:Arial,Helvetica,sans-serif;line-height:1.5}
+h1,h2,h3{font-family:Arial,Helvetica,sans-serif;text-transform:none;letter-spacing:normal}
+.demo{background:#fff3cd;color:#5c4400;font:14px/1.4 -apple-system,Arial,sans-serif;padding:8px 16px;text-align:center;border-bottom:1px solid #e8d48a}
+header{background:#131921;color:#ffffff;border-bottom:1px solid #d5d9d9}
+.bar{max-width:1120px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:22px}
+.name{font-weight:800;font-size:22px;font-family:Arial,Helvetica,sans-serif}.name small{font-weight:600;font-size:12px;opacity:.7;margin-left:6px}
+.bar nav{display:flex;gap:18px;font-size:15px;opacity:.9}.bar .cart{margin-left:auto;font-size:15px}
+main{max-width:1120px;margin:0 auto;padding:24px 20px 60px}
+.hero{background:#ffffff;border:1px solid #d5d9d9;border-radius:6px;padding:40px 32px;display:flex;justify-content:space-between;align-items:center;gap:24px;flex-wrap:wrap}
+.hero h1{font-size:40px;margin:0 0 6px}.hero p{color:#565959;margin:0;font-size:18px}
+.btn{display:inline-block;background:#ffd814;color:#0f1111;border:0;border-radius:999px;padding:12px 22px;font-weight:700;font-size:15px;text-decoration:none;cursor:pointer;font-family:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px;margin:16px 0 40px}
+.p{background:#ffffff;border:1px solid #d5d9d9;border-radius:4px;padding:18px;display:flex;flex-direction:column;gap:6px}
+.p .em{font-size:54px;text-align:center;padding:14px 0}.p b{font-size:16px}.p .cat{color:#565959;font-size:13px}.p .pr{font-size:18px;font-weight:700}
+.p .btn{margin-top:auto;padding:9px 14px;font-size:14px;opacity:.95}
+.tag{display:inline-block;background:#ff9900;color:#0f1111;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.league{border-top:1px solid #d5d9d9;padding-top:8px}
+.note{color:#565959;font-size:14px}
+footer{border-top:1px solid #d5d9d9;color:#565959;font-size:13px;text-align:center;padding:24px}
+footer a{color:inherit}
+</style></head><body>
+<div class="demo">Mock store made by Credexon for a sales demo. Not affiliated with or endorsed by Amazon. Nothing here is for sale. The contests below are the real, live Credexon League.</div>
+<header><div class="bar"><span class="name">Amazon<small>demo store</small></span>
+<nav><span>Devices</span><span>Smart home</span><span>Membership</span></nav><span class="cart">🛒 Cart (0)</span></div></header>
+<main>
+<section class="hero"><div><span class="tag">New: Amazon League</span><h1>Today's deals, plus a game.</h1><p>Deal-hunter trivia and shopping leagues. Play free, climb the leaderboard, win rewards.</p></div>
+<a class="btn" href="#league">Play the League ↓</a></section>
+<h2>Popular right now</h2>
+<div class="grid"><div class="p"><div class="em">🔊</div><span class="cat">Devices</span><b>Echo Dot (5th Gen)</b><span class="pr">$50</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">📖</div><span class="cat">Devices</span><b>Kindle Paperwhite</b><span class="pr">$160</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">📺</div><span class="cat">Devices</span><b>Fire TV Stick 4K</b><span class="pr">$50</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">🔔</div><span class="cat">Smart home</span><b>Ring Battery Doorbell</b><span class="pr">$100</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">📦</div><span class="cat">Membership</span><b>Prime membership (1 year)</b><span class="pr">$139</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div></div>
+<section class="league" id="league"><h2>Amazon League</h2>
+<p class="note">This box is the Credexon embed: one script tag on the store's page. It shows the brand's live contests and leaderboards and refreshes every minute.</p>
+<div id="credexon-league"></div>
+<script src="https://credexon-league.onrender.com/embed.js" data-brand="amazon" async></script>
+</section>
+</main>
+<footer>Credexon League demo · <a href="https://credexon-league.onrender.com/developers">How the embed works</a> · <a href="./">All demo stores</a> · <a href="https://credexon-league.onrender.com">credexon-league.onrender.com</a></footer>
+</body></html>

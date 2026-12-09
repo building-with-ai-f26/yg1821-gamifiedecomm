@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Apple demo store · Credexon League sales demo</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#ffffff;color:#1d1d1f;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',sans-serif;line-height:1.5}
+h1,h2,h3{font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',sans-serif;text-transform:none;letter-spacing:normal}
+.demo{background:#fff3cd;color:#5c4400;font:14px/1.4 -apple-system,Arial,sans-serif;padding:8px 16px;text-align:center;border-bottom:1px solid #e8d48a}
+header{background:#000000;color:#f5f5f7;border-bottom:1px solid #d2d2d7}
+.bar{max-width:1120px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:22px}
+.name{font-weight:800;font-size:22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',sans-serif}.name small{font-weight:600;font-size:12px;opacity:.7;margin-left:6px}
+.bar nav{display:flex;gap:18px;font-size:15px;opacity:.9}.bar .cart{margin-left:auto;font-size:15px}
+main{max-width:1120px;margin:0 auto;padding:24px 20px 60px}
+.hero{background:#f5f5f7;border:1px solid #d2d2d7;border-radius:27px;padding:40px 32px;display:flex;justify-content:space-between;align-items:center;gap:24px;flex-wrap:wrap}
+.hero h1{font-size:40px;margin:0 0 6px}.hero p{color:#6e6e73;margin:0;font-size:18px}
+.btn{display:inline-block;background:#0071e3;color:#ffffff;border:0;border-radius:999px;padding:12px 22px;font-weight:700;font-size:15px;text-decoration:none;cursor:pointer;font-family:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px;margin:16px 0 40px}
+.p{background:#f5f5f7;border:1px solid #d2d2d7;border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:6px}
+.p .em{font-size:54px;text-align:center;padding:14px 0}.p b{font-size:16px}.p .cat{color:#6e6e73;font-size:13px}.p .pr{font-size:18px;font-weight:700}
+.p .btn{margin-top:auto;padding:9px 14px;font-size:14px;opacity:.95}
+.tag{display:inline-block;background:#0071e3;color:#ffffff;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.league{border-top:1px solid #d2d2d7;padding-top:8px}
+.note{color:#6e6e73;font-size:14px}
+footer{border-top:1px solid #d2d2d7;color:#6e6e73;font-size:13px;text-align:center;padding:24px}
+footer a{color:inherit}
+</style></head><body>
+<div class="demo">Mock store made by Credexon for a sales demo. Not affiliated with or endorsed by Apple. Nothing here is for sale. The contests below are the real, live Credexon League.</div>
+<header><div class="bar"><span class="name">Apple<small>demo store</small></span>
+<nav><span>iPhone</span><span>Mac</span><span>Audio</span><span>Watch</span><span>iPad</span></nav><span class="cart">🛒 Cart (0)</span></div></header>
+<main>
+<section class="hero"><div><span class="tag">New: Apple League</span><h1>Know your gear. Win rewards.</h1><p>Play Apple trivia. Win Apple rewards. Play free, climb the leaderboard, win rewards.</p></div>
+<a class="btn" href="#league">Play the League ↓</a></section>
+<h2>Popular right now</h2>
+<div class="grid"><div class="p"><div class="em">📱</div><span class="cat">iPhone</span><b>iPhone 16</b><span class="pr">$799</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">💻</div><span class="cat">Mac</span><b>MacBook Air M3</b><span class="pr">$1099</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">🎧</div><span class="cat">Audio</span><b>AirPods Pro 2</b><span class="pr">$249</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">⌚</div><span class="cat">Watch</span><b>Apple Watch Series 10</b><span class="pr">$399</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div>
+<div class="p"><div class="em">📲</div><span class="cat">iPad</span><b>iPad Air M2</b><span class="pr">$599</span>
+<button class="btn" type="button" onclick="this.textContent='Demo only'">Add to cart</button></div></div>
+<section class="league" id="league"><h2>Apple League</h2>
+<p class="note">This box is the Credexon embed: one script tag on the store's page. It shows the brand's live contests and leaderboards and refreshes every minute.</p>
+<div id="credexon-league"></div>
+<script src="https://credexon-league.onrender.com/embed.js" data-brand="apple" async></script>
+</section>
+</main>
+<footer>Credexon League demo · <a href="https://credexon-league.onrender.com/developers">How the embed works</a> · <a href="./">All demo stores</a> · <a href="https://credexon-league.onrender.com">credexon-league.onrender.com</a></footer>
+</body></html>

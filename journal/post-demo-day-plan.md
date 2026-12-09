@@ -72,6 +72,8 @@ Presets in "Launch contest" that fill scoring, prizes, length and quiz settings 
 - Security: extend `tests/security-test.mjs` (wrong key, other brand's key, replayed webhook) and update `SECURITY.md` and `TECHNICAL.md`.
 
 ## Step 7: Client demo kit, about 1 day
+> **Status (Dec 8):** done except the sandbox. Demo stores in `docs/demo/` (made by `scripts/make-demo-stores.mjs`), one-pager PDF, talk tracks in `journal/client-demo-scripts.md`, and a 2:12 recorded tour of the Amazon-style store. Sandbox postponed by Yash until a real client trial starts. Recording the tour caught two bugs, now fixed: the player's name was invisible in light looks with a dark sidebar, and the admin colour pickers showed as thin lines.
+
 - A mock storefront page per demo brand (static HTML in `docs/demo/`) with the embed running live, so a client sees League inside "their" store.
 - A sandbox: a second Render service with its own Neon branch for client demos, so demo traffic never touches the live board. Free tiers, if they still fit.
 - A 3-minute client demo script and video per brand, plus a one-page PDF: what it is, how brands use it, pricing placeholder, API quick-start link.
