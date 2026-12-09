@@ -155,7 +155,7 @@ tr.demo td{opacity:.6}
 </section>
 
 <section class="screen" id="s-general">
- <h1>🥇 Leaderboards</h1><p class="mut">Across all contests and the Rewards Shop.</p>
+ <h1>🥇 Leaderboards</h1><p class="mut">Across this brand's contests and Rewards Shop.</p>
  <div class="grid" id="generalboards"></div>
 </section>
 
@@ -567,10 +567,10 @@ function render() {
   // Player boards highlight you and show your own rank even when you're outside the top 5.
   const mineRow = (k, unit) => { const m = G.mine?.[k]; if (!m || (G[k] || []).some((r) => r.you)) return ""; return `<tr class="you"><td>${m.rank ?? "—"}</td><td>You</td><td class="price">${m.value}${unit}</td></tr>`; };
   const board = (k, title, unit, hint) => `<div class="card"><b>${title}</b><br><small class="mut">${hint}</small>${(G[k] || []).length || G.mine?.[k] ? `<table>${(G[k] || []).map((r, i) => `<tr class="${r.you ? "you" : ""}"><td>${["🥇", "🥈", "🥉"][i] || i + 1}</td><td>${esc(r.name)}${r.you ? " (You)" : ""}</td><td class="price">${fmt(r.value)}${unit}</td></tr>`).join("")}${mineRow(k, unit)}</table>` : '<p class="mut">No data yet</p>'}</div>`;
-  $("generalboards").innerHTML = board("mostPoints", "🏅 Most contest points", " pts", "All points earned across every contest")
+  $("generalboards").innerHTML = board("mostPoints", "🏅 Most contest points", " pts", "All points earned in this brand's contests")
     + board("rewards", "🪙 Rewards leaderboard", " coins", "Coins won from contest prizes")
     + board("longestStreak", "🔥 Longest login streak", " days", "Open the app on back-to-back days")
-    + board("mostQuizPlays", "🧠 Most quiz plays", "", "Quiz plays across all contests")
+    + board("mostQuizPlays", "🧠 Most quiz plays", "", "Quiz plays in this brand's contests")
     + list("✍️ Most-reviewed products", G.mostReviewedProducts, "") + list("⭐ Top-rated products", G.topRatedProducts, "★");
 
   // Streak card on the Contests screen

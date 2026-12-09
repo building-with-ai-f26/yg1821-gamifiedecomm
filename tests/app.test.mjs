@@ -340,6 +340,18 @@ test("live updates: an open page is told when points change, with no player data
   assert.match(text, /event: change\ndata: \d+/);
   assert.ok(!/@|u_|points/.test(text), "the message carries no player data");
 });
+test("general leaderboards count one brand only: points at brand A don't show on brand B's boards", async () => {
+  const dana = await player("dana@test.local");
+  const id = await launch(admin, "Board Brand Test", { scoring: { purchase: 25 } }); // default brand
+  assert.equal((await call("/api/join", { contestId: id }, dana)).status, 200);
+  await call("/api/action", { type: "purchase", productId: (await call("/api/state")).data.products[4].id }, dana);
+  const home = (await call("/api/state", null, dana)).data.general;
+  assert.ok(home.mine.mostPoints.value >= 25 && home.mine.mostPoints.rank >= 1);
+  const other = (await call("/api/state", null, dana, "nike")).data.general;
+  assert.equal(other.mine.mostPoints.value, 0, "no points at Nike");
+  assert.equal(other.mine.mostPoints.rank, null);
+  assert.ok(!other.mostPoints.some((r) => r.you), "not on Nike's board");
+});
 test("leaderboards show rewards and streaks, and your own rank", async () => {
   const g = (await call("/api/state", null, bob)).data.general;
   assert.ok(Array.isArray(g.rewards) && Array.isArray(g.longestStreak));

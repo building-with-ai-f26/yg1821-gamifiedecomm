@@ -384,7 +384,6 @@ function moveCoins(u, B, amount, kind, what, ref) {
   if (W.coins + amount < 0) fail(400, "Not enough coins");
   W.coins += amount;
   if (amount > 0) u.stats.coinsEarned += amount; else u.stats.coinsSpent -= amount;
-  if (kind === "prize") W.prizeCoins = (W.prizeCoins || 0) + amount; // the Rewards leaderboard, per brand
   W.history.unshift({ t: Date.now(), what, coins: amount });
   keepLog("ledger", { t: Date.now(), user: u.key, brandId: B.id, amount, balance: W.coins, kind, what, ...(ref ? { ref } : {}) });
   return W;
@@ -1248,24 +1247,27 @@ const routes = {
   },
 };
 
-// Player boards across all contests. Each one also says where the signed-in player stands, even outside the top 5.
+// Player boards for one brand (Dec 10: they used to add up every brand). Only players with a wallet at the brand,
+// counting only that brand's contests and wallet. Each one also says where the signed-in player stands, even outside the top 5.
+const joinedAt = (u, B) => Object.entries(u.joined).filter(([id]) => contestBrand.get(id) === B.id).map(([, j]) => j);
 const PLAYER_BOARDS = {
-  mostPoints: (u) => u.stats.pointsEarned,
-  rewards: (u) => u.stats.coinsEarned - WELCOME_COINS * Object.keys(u.wallets || {}).length, // coins won from contest prizes (the Rewards leaderboard)
-  mostQuizPlays: (u) => u.stats.quizPlays,
-  longestStreak: (u) => Math.max(0, ...Object.values(u.wallets || {}).map((w) => w.streak?.best || 0)),
+  mostPoints: (u, B) => joinedAt(u, B).reduce((s, j) => s + (j.points || 0), 0),
+  rewards: (u, B) => u.wallets[B.id].history.filter((h) => h.what.startsWith("Prize")).reduce((s, h) => s + (h.coins || 0), 0), // coins won from contest prizes
+  mostQuizPlays: (u, B) => joinedAt(u, B).reduce((s, j) => s + (j.plays || 0), 0),
+  longestStreak: (u, B) => u.wallets[B.id].streak?.best || 0,
 };
-// Each board's full ranking is worked out once per change (like contest leaderboards) and reused.
-let generalCache = { v: -1, boards: new Map() };
+// Each brand's boards are worked out once per change (like contest leaderboards) and reused.
+let generalCache = { v: -1, boards: new Map() }, contestBrand = new Map();
 function generalLeaderboard(me = null, B) {
-  const users = Object.values(db.users);
-  if (generalCache.v !== changes) generalCache = { v: changes, boards: new Map() };
+  if (generalCache.v !== changes) { generalCache = { v: changes, boards: new Map() }; contestBrand = new Map(db.contests.map((c) => [c.id, c.brandId])); }
+  const users = Object.values(db.users).filter((u) => u.wallets?.[B.id]);
   const ranked = (fn) => {
-    if (!generalCache.boards.has(fn)) generalCache.boards.set(fn, users.map((u) => ({ name: u.name, value: fn(u), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value));
-    return generalCache.boards.get(fn);
+    const k = B.id + ":" + Object.keys(PLAYER_BOARDS).find((x) => PLAYER_BOARDS[x] === fn);
+    if (!generalCache.boards.has(k)) generalCache.boards.set(k, users.map((u) => ({ name: u.name, value: fn(u, B), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value));
+    return generalCache.boards.get(k);
   };
   const top = (fn, n = 5) => ranked(fn).slice(0, n).map(({ user, ...r }) => ({ ...r, you: Boolean(me && user === me.key) }));
-  const mine = (fn) => { if (!me) return null; const all = ranked(fn); const i = all.findIndex((r) => r.user === me.key); return i < 0 ? { rank: null, value: fn(me), of: all.length } : { rank: i + 1, value: all[i].value, of: all.length }; };
+  const mine = (fn) => { if (!me) return null; const all = ranked(fn); const i = all.findIndex((r) => r.user === me.key); return i < 0 ? { rank: null, value: me.wallets?.[B.id] ? fn(me, B) : 0, of: all.length } : { rank: i + 1, value: all[i].value, of: all.length }; };
   const prods = B.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: B.productStats[p.id] }));
   return {
     ...Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, top(fn)])),
