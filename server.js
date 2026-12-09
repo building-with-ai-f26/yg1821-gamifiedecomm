@@ -2022,7 +2022,7 @@ const server = http.createServer(async (req, res) => {
   }
   // "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.
   // Old player links with ?brand= still open the player app.
-  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html", "/super": "/super.html" };
+  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html", "/super": "/super.html", "/terms": "/legal.html", "/privacy": "/legal.html", "/rules": "/legal.html" };
   // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
   // Embed widget (/embed.js puts it in an iframe on the brand's site): framing allowed only for this page, by the
   // websites the brand listed in admin → Developers (any https site while the list is empty; it is read-only).

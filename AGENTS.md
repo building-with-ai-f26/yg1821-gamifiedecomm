@@ -35,6 +35,8 @@
 | `TECHNICAL.md` | Architecture, API reference, third-party services and credentials inventory |
 | `lib/ratelimit.js` | In-memory fixed-window rate limiter |
 | `app/verify.html` | Page the sign-in email links to ("Sign me in" button) |
+| `app/legal.html` | Draft terms, official contest rules and privacy at `/terms`, `/rules`, `/privacy` (marked "pending legal review") |
+| `.github/workflows/test.yml` | Runs `npm test` on every push and pull request (no secrets) |
 | `render.yaml` | Render blueprint: build/start commands and which environment variables the live app needs |
 | `tests/security-test.mjs` | Security test suite (second account, admin lock, CSRF, headers, rate limit) |
 | `SECURITY.md` | Security audit: what was checked, found, fixed and left |
