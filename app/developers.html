@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Developers · Credexon League API</title>
+<style>
+:root{--bg:#0d0f1e;--card:#181b38;--line:#2b2f57;--txt:#f1f2fb;--mut:#a3a7cf;--acc2:#a48bff;--gold:#ffc24b}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Inter,system-ui,sans-serif;line-height:1.6}
+.wrap{max-width:860px;margin:0 auto;padding:40px 24px 80px}
+a{color:var(--gold)}h1{font-size:44px;margin:10px 0}h2{margin-top:40px}
+.pill{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:999px;padding:3px 12px;font-size:13px;font-weight:800}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin:14px 0}
+code{background:#0a0c18;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:14px}
+li{margin:6px 0;color:var(--mut)}li b{color:var(--txt)}
+</style></head><body><div class="wrap">
+<a href="/">← Credexon</a>
+<p><span class="pill">In development</span></p>
+<h1>Credexon League API</h1>
+<p style="color:var(--mut)">Plug Credexon League into your store. This page describes the planned API so you can see how an integration will work. The endpoints aren't live yet; the full reference, keys and examples will appear here when they are.</p>
+
+<h2>How an integration will work</h2>
+<div class="card"><ol>
+ <li><b>Get an API key</b> for your brand in the admin panel (shown once, stored hashed, revocable).</li>
+ <li><b>Sync your catalog</b>: send your products, prices and details; the AI quiz uses them as brand facts.</li>
+ <li><b>Sign shoppers in</b> with a signed token from your store, so they play without a second sign-in.</li>
+ <li><b>Report purchases</b> from your order webhook, so purchase points and coupon use are counted.</li>
+ <li><b>Show contests</b> on your site with one embed tag, in your brand colors.</li>
+ <li><b>Get winners</b> by webhook when a contest ends (signed with HMAC), and issue the rewards in your store.</li>
+</ol></div>
+
+<h2>Planned endpoints (version 1)</h2>
+<div class="card"><ul>
+ <li><code>PUT /api/v1/brand/catalog</code>: sync products</li>
+ <li><code>POST /api/v1/brand/purchases</code>: report an order</li>
+ <li><code>POST /api/v1/brand/shoppers/token</code>: sign a shopper in from your store</li>
+ <li><code>GET /api/v1/brand/contests</code>, <code>GET /api/v1/brand/contests/{id}/leaderboard</code>: read contests and standings</li>
+ <li>Webhook <code>contest.ended</code>: winners and their prizes</li>
+</ul></div>
+
+<p style="color:var(--mut)">Want early access for a pilot? <a href="mailto:yash@credexon.com?subject=Credexon%20API">Email us</a>.</p>
+</div></body></html>

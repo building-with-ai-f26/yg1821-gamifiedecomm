@@ -40,7 +40,7 @@ Four ready-to-show brand demos, plus the Apple one. Each demo has its own colors
 - Colors are applied through the CSS variables that already exist (`--acc`, `--bg`, `--card` …), so no page rewrite is needed.
 - The general leaderboard keeps all-time stats across brands; each contest board stays per contest (as now).
 
-## Step 3b: The Credexon website, about 1.5 days (Yash, Dec 8)
+## Step 3b: The Credexon website, about 1.5 days (Yash, Dec 8) (done Dec 8: app/site.html at /, player app at /play, /developers preview)
 The main website about Credexon's product, with the demos plugged in. Served by the League app for now (Render); moves to credexon.com later.
 - **Where:** the site becomes the home page (`/`); the player app moves to `/play` (and `/b/<slug>` per brand from Step 3). Old links keep working: `/?brand=…` and QR codes that point at the home page get a big "Play the demo" button at the top. The admin stays at `/admin`.
 - **Pages / sections:** Home (hero, one-liner, how it works in 3 steps, the 90 s video), **Why Credexon** (features: AI quiz, live leaderboards, contests, Rewards Shop, Earn actions, ads, admin analytics), **For brands** (repeat visits, reviews, first-party data, plug-in in a day; the load-test, speed and cost numbers), **Plans**, **Demos** (the 4 brand demos + Apple, each a card linking to its branded page), **About us** (team from the Application Fact Sheet: Yash, Mayank, Shalu, Vishal; DepX as development partner), **Contact** (email link; no form yet).

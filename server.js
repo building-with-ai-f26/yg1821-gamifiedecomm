@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
-import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests } from "./lib/brands.js";
+import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, appleBrand } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
@@ -217,6 +217,9 @@ async function load() {
       db.brands[B.id] = B;
       for (const c of demoContests(B)) if (!db.contests.some((x) => x.id === c.id)) db.contests.push(c);
     }
+    // Apple came from the single-brand data (Demo Day): give it its colors, tagline and real-brand note.
+    const A = db.brands.apple, seedA = appleBrand();
+    if (A && !A.real) Object.assign(A, { real: true, tagline: A.tagline || seedA.tagline, theme: Object.keys(A.theme || {}).length ? A.theme : seedA.theme });
     db.version = 10;
   }
   save();
@@ -1342,7 +1345,7 @@ Object.assign(routes, {
 });
 
 // ---------- HTTP server ----------
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
+const TYPES = { ".mp4": "video/mp4", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
 
 // Throws 429 when a key goes over its limit (see lib/ratelimit.js).
 function limit(key, max, windowMs) {
@@ -1446,11 +1449,24 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  const pages = { "/": "/index.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html" };
+  // "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.
+  // Old player links with ?brand= still open the player app.
+  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html" };
   // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
   const file = pages[url.pathname] || (/^\/b\/[a-z0-9-]+\/?$/.test(url.pathname) ? "/index.html" : url.pathname);
   const full = path.join(APP_DIR, path.normalize(decodeURIComponent(file)));
   if (!full.startsWith(APP_DIR + path.sep)) { res.writeHead(403); return res.end(); }
+  // Videos: answer Range requests (Safari won't play a video without them) and don't load the whole file into memory.
+  if (path.extname(full) === ".mp4") {
+    return fs.stat(full, (err, st) => {
+      if (err) { res.writeHead(404); return res.end("Not found"); }
+      const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+      const start = m && m[1] ? Number(m[1]) : 0, end = m && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
+      if (m && (start > end || start >= st.size)) { res.writeHead(416, { "Content-Range": `bytes */${st.size}` }); return res.end(); }
+      res.writeHead(m ? 206 : 200, { "Content-Type": "video/mp4", "Accept-Ranges": "bytes", "Content-Length": end - start + 1, "Cache-Control": "public, max-age=86400", ...(m ? { "Content-Range": `bytes ${start}-${end}/${st.size}` } : {}) });
+      fs.createReadStream(full, { start, end }).pipe(res);
+    });
+  }
   fs.readFile(full, (err, data) => {
     if (err) { res.writeHead(404); return res.end("Not found"); }
     send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": "no-cache" });
