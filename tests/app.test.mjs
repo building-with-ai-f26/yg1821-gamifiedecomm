@@ -181,6 +181,24 @@ test("purchases and referrals count once per product, so they can't be repeated 
   }
   assert.equal((await me(farmer)).joined[id].points, 15, "only the first of each counted");
 });
+test("coin ledger: welcome, entry fee, prize and redemption each write one line, and the check finds no mismatch", async () => {
+  const ledgy = await player("ledgy@test.local");
+  const key = (await me(ledgy)).key; // opens the wallet: welcome coins
+  const id = await launch(admin, "Ledger Test", { entry: { type: "coins", fee: 20 }, scoring: { purchase: 10 }, prizes: [{ upTo: 1, coins: 50 }] });
+  assert.equal((await call("/api/join", { contestId: id }, ledgy)).status, 200);
+  await call("/api/action", { type: "purchase", productId: (await call("/api/state")).data.products[3].id }, ledgy);
+  assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
+  const item = (await call("/api/state", null, ledgy)).data.shop.find((i) => i.stock > 0 && i.cost <= 530);
+  assert.equal((await call("/api/redeem", { itemId: item.id }, ledgy)).status, 200);
+  await new Promise((r) => setTimeout(r, 400)); // log lines are written in batches every 250 ms
+  const lines = fs.readFileSync(DB_FILE + ".log.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    .filter((x) => x.kind === "ledger" && x.data.user === key).map((x) => x.data);
+  assert.deepEqual(lines.map((l) => [l.kind, l.amount]), [["welcome", 500], ["entry_fee", -20], ["prize", 50], ["redeem", -item.cost]]);
+  assert.equal(lines.at(-1).balance, (await me(ledgy)).coins, "the newest line shows the wallet balance");
+  const check = (await call("/api/super/overview", null, admin)).data.ledger;
+  assert.ok(check.checked > 0);
+  assert.deepEqual(check.mismatches, []);
+});
 test("reviews under 30 words earn nothing", async () => {
   const product = (await call("/api/state")).data.products[1].id;
   const r = await call("/api/action", { type: "review", productId: product, text: "too short" }, alice);

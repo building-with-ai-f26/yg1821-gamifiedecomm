@@ -140,7 +140,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 12,
+    version: 13,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -233,6 +233,12 @@ async function load() {
   }
   // v12: brand admins, invited per brand from /super.
   if (db.version < 12) { db.brandAdmins ??= {}; db.version = 12; }
+  // v13: the coin ledger starts with each wallet's current balance, so later lines add up from here. Only adds log lines.
+  if (db.version < 13) {
+    for (const u of Object.values(db.users)) for (const [brandId, W] of Object.entries(u.wallets || {}))
+      keepLog("ledger", { t: Date.now(), user: u.key, brandId, amount: W.coins, balance: W.coins, kind: "opening", what: "Opening balance (ledger started)" });
+    db.version = 13;
+  }
   save();
 }
 // v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
@@ -262,7 +268,7 @@ function migrateToBrands() {
 // Keep the newest LOG_KEEP lines of each in memory for the admin panel; older lines stay in the database.
 const LOG_KEEP = 5000;
 // Brand events (client API events feed) are kept longer: about 10 MB at most.
-const keepFor = (kind) => (kind === "track" ? 50_000 : LOG_KEEP);
+const keepFor = (kind) => (kind === "track" || kind === "ledger" ? 50_000 : LOG_KEEP);
 async function loadLogs() {
   const addAi = (t, a) => ({ calls: t.calls + 1, ok: t.ok + (a.ok ? 1 : 0), costUSD: t.costUSD + (a.ok ? a.costUSD || 0 : 0), okMs: t.okMs + (a.ok ? a.ms || 0 : 0) });
   const moved = {};
@@ -361,13 +367,50 @@ const cleanTheme = (t = {}) => ({
 function walletOf(u, B) {
   u.wallets ??= {};
   if (!u.wallets[B.id]) {
-    u.wallets[B.id] = { coins: WELCOME_COINS, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [{ t: Date.now(), what: "Welcome bonus", coins: WELCOME_COINS }] };
-    u.stats.coinsEarned += WELCOME_COINS;
+    u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [] };
+    moveCoins(u, B, WELCOME_COINS, "welcome", "Welcome bonus");
     log("wallet_opened", { user: u.key, brandId: B.id, coins: WELCOME_COINS });
     save();
   }
   return u.wallets[B.id];
 }
+// Every coin change in a wallet goes through here (Dec 10): it updates the balance, the player's coin history and
+// stats, and writes one ledger line with the balance after it. Nothing else may change W.coins (checkLedger finds it).
+// kind: welcome | prize | entry_fee | redeem | game_cost | game_win. Returns the wallet.
+function moveCoins(u, B, amount, kind, what, ref) {
+  const W = u.wallets[B.id];
+  amount = Math.round(amount);
+  if (!amount) return W;
+  if (W.coins + amount < 0) fail(400, "Not enough coins");
+  W.coins += amount;
+  if (amount > 0) u.stats.coinsEarned += amount; else u.stats.coinsSpent -= amount;
+  if (kind === "prize") W.prizeCoins = (W.prizeCoins || 0) + amount; // the Rewards leaderboard, per brand
+  W.history.unshift({ t: Date.now(), what, coins: amount });
+  keepLog("ledger", { t: Date.now(), user: u.key, brandId: B.id, amount, balance: W.coins, kind, what, ...(ref ? { ref } : {}) });
+  return W;
+}
+// The ledger check: each wallet's newest ledger line must show its current balance, and each line must follow from the
+// one before it (balance before + amount = balance after). A wallet with no line in memory (only the newest 50,000 are
+// held) is counted as not checked. Names only, never emails.
+function checkLedger() {
+  const last = new Map(), broken = new Map();
+  for (const r of db.ledger) {
+    const k = r.user + "|" + r.brandId, prev = last.get(k);
+    if (prev && r.kind !== "opening" && prev.balance + r.amount !== r.balance) broken.set(k, r.t);
+    last.set(k, r);
+  }
+  const mismatches = [];
+  let checked = 0, unchecked = 0;
+  for (const u of Object.values(db.users)) for (const [brandId, W] of Object.entries(u.wallets || {})) {
+    const k = u.key + "|" + brandId, r = last.get(k);
+    if (!r) { unchecked++; continue; }
+    checked++;
+    if (r.balance !== W.coins || broken.has(k)) mismatches.push({ name: u.name, brandId, wallet: W.coins, ledger: r.balance, chainBroken: broken.has(k) });
+  }
+  return { at: Date.now(), checked, unchecked, mismatches };
+}
+// Once a day the server runs the check and logs any mismatch (shown in /super too, worked out fresh on each visit).
+setInterval(() => { const r = checkLedger(); if (r.mismatches.length) { console.error(`[ledger] ${r.mismatches.length} wallet(s) don't match the ledger`); log("ledger_mismatch", { count: r.mismatches.length }); save(); } }, 86_400_000).unref();
 function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = email.split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
@@ -590,11 +633,11 @@ function endContest(c, how = "manual") {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user], W = walletOf(u, brandOf(c));
     const coins = p.prize.coins || 0, note = p.prize.note || "";
-    W.coins += coins; u.stats.coinsEarned += coins;
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
     const code = note ? "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase() : null;
     if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
-    W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, coins });
+    if (coins) moveCoins(u, brandOf(c), coins, "prize", `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, c.id);
+    else W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name} ${note}`, coins: 0 });
     log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code });
     paid.push({ name: u.name, rank: p.rank, coins, note, user: u.key, code });
   }
@@ -963,8 +1006,7 @@ const routes = {
     if (c.entry.type === "pass" && !W.hasVipPass) fail(400, "Needs a VIP Contest Entry Pass from the Rewards Shop");
     if (c.entry.type === "coins") {
       if (W.coins < c.entry.fee) fail(400, `Need ${c.entry.fee} coins to enter`);
-      W.coins -= c.entry.fee; u.stats.coinsSpent += c.entry.fee;
-      W.history.unshift({ t: Date.now(), what: `Entry fee: ${c.name}`, coins: -c.entry.fee });
+      moveCoins(u, B, -c.entry.fee, "entry_fee", `Entry fee: ${c.name}`, c.id);
     }
     u.joined[c.id] = { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() };
     u.stats.contestsJoined++;
@@ -1195,11 +1237,11 @@ const routes = {
     const item = B.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
     if (item.stock <= 0) fail(400, "Out of stock");
     if (W.coins < item.cost) fail(400, `Need ${item.cost - W.coins} more coins`);
-    W.coins -= item.cost; u.stats.coinsSpent += item.cost; item.stock--;
     const code = "CRX-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+    moveCoins(u, B, -item.cost, "redeem", `Redeemed: ${item.name}`, code);
+    item.stock--;
     W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued" });
     if (item.grantsPass) W.hasVipPass = true;
-    W.history.unshift({ t: Date.now(), what: `Redeemed: ${item.name}`, coins: -item.cost });
     log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, item: item.name, coins: item.cost, code });
     save();
     return { me: publicUser(u, B), code };
@@ -1372,6 +1414,7 @@ const superRoutes = {
       eventsFrom: db.events[0]?.t ?? null, // the activity log keeps the newest events only
       healthSince, unbranded: healthOf("none", now),
       ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
+      ledger: checkLedger(), // coins in every wallet vs the coin ledger
       brands: Object.values(db.brands).map((B) => brandSummary(B, now)),
     };
   },

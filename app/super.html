@@ -130,8 +130,11 @@ function render() {
     <div class="kpi"><small>Active players, 7 days</small><b>${num(sum("active7d"))}</b></div>
     <div class="kpi"><small>Quiz plays</small><b>${num(sum("quizPlays"))}</b></div>
     <div class="kpi"><small>AI calls today / daily cap</small><b>${O.ai.callsToday} / ${O.ai.dailyLimit}</b></div>
+    <div class="kpi"><small>Coin ledger check (${num(O.ledger.checked)} wallets)</small><b>${O.ledger.mismatches.length ? `<span class="tag bad">${O.ledger.mismatches.length} mismatch${O.ledger.mismatches.length > 1 ? "es" : ""}</span>` : "✅ all match"}</b></div>
     <div class="kpi"><small>AI cost, all time</small><b>$${sum("aiCostUSD").toFixed(2)}</b></div>
   </div>
+  ${O.ledger.mismatches.length ? `<div class="card"><h2>Wallets that don't match the coin ledger</h2><p class="mut" style="margin-top:-4px">Coins changed without a ledger line: a bug to fix before more payouts. Names only.</p>
+    <table><thead><tr><th>Player</th><th>Brand</th><th class="n">Wallet</th><th class="n">Ledger says</th><th>Chain</th></tr></thead><tbody>${O.ledger.mismatches.slice(0, 50).map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.brandId)}</td><td class="n">${num(m.wallet)}</td><td class="n">${num(m.ledger)}</td><td>${m.chainBroken ? "broken" : "ok"}</td></tr>`).join("")}</tbody></table></div>` : ""}
   <div class="card"><h2>Clients</h2><p class="mut" style="margin-top:-4px">Click a brand for its contests, question pools, top players and API health. Players count signed-in shoppers with a wallet at that brand (one person can play several brands).</p>
   <table><thead><tr>${COLS.map((c) => `<th class="${c[3] || ""}">${c[0]}</th>`).join("")}</tr></thead>
   <tbody>${bs.map((b) => `<tr class="row ${selected === b.id ? "on" : ""}" onclick="openBrand('${b.id}')">${COLS.map((c) => `<td class="${c[3] || ""}">${c[1](b)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
