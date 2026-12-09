@@ -48,7 +48,7 @@ The main website about Credexon's product, with the demos plugged in. Served by 
 - **Look:** the video's style (navy arena, purple glow, gold for wins), plain HTML/CSS like the rest of the app, no new dependencies.
 - **Docs link:** the API docs page (Step 6) gets a "Developers" link here once it exists.
 
-## Step 4: Four contest templates, about 1 day
+## Step 4: Four contest templates, about 1 day (done Dec 8: picker in admin → Launch new contest; Trivia sprint 2 days, Review 7, Referral 14, Shopping 30; prizes 1000/500/200 coins for #1/#2–3/#4–10)
 Presets in "Launch contest" that fill scoring, prizes, length and quiz settings in one click (all still editable):
 1. **Trivia sprint**: quiz only, easy, 5 questions, 3 plays, 1–2 days. This is the Demo Day setup.
 2. **Review & rate league**: reviews, photo reviews and ratings; 7 days.

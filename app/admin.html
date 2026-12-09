@@ -362,6 +362,28 @@ function render() {
 }
 
 // ---------- Contest form ----------
+// Contest templates (Post-Demo Day Step 4): one click fills the launch form; everything stays editable.
+const NO_POINTS = { review: 0, photo: 0, rating: 0, referral: 0, purchase: 0, ad: 0, quiz_correct: 0, quiz_perfect: 0, streak: 0 };
+const QUIZ_OFF = { enabled: false, topic: "mix", difficulty: "balanced", questions: 5, maxPlays: 3 };
+const TEMPLATES = {
+  trivia: { icon: "🧠", label: "Trivia sprint", hint: "Quiz only · 2 days", days: 2,
+    make: (b) => ({ name: `${b} Trivia Sprint`, desc: "Answer 5 quick questions about us. Up to 3 plays; your best scores add up. Top players win.",
+      scoring: { ...NO_POINTS, quiz_correct: 20, quiz_perfect: 50 }, quiz: { enabled: true, topic: "mix", difficulty: "easy", questions: 5, maxPlays: 3 } }) },
+  reviews: { icon: "⭐", label: "Review & rate league", hint: "Reviews, photos, ratings · 7 days", days: 7,
+    make: (b) => ({ name: `${b} Review League`, desc: "Review, rate and post photos of products you own. Every review climbs the board.",
+      scoring: { ...NO_POINTS, review: 30, photo: 40, rating: 10, streak: 5 }, quiz: QUIZ_OFF }) },
+  referral: { icon: "🤝", label: "Referral race", hint: "Referrals, streaks · 14 days", days: 14,
+    make: (b) => ({ name: `${b} Referral Race`, desc: "Invite friends and come back daily. Each friend who signs up through your link scores.",
+      scoring: { ...NO_POINTS, referral: 50, streak: 5 }, quiz: QUIZ_OFF }) },
+  shopping: { icon: "🛍️", label: "Shopping league", hint: "Purchases, ads, streaks · 30 days", days: 30,
+    make: (b) => ({ name: `${b} Shopping League`, desc: "Shop with your League coupon, watch our launches and keep your streak. Top shoppers win.",
+      scoring: { ...NO_POINTS, purchase: 100, ad: 15, streak: 5 }, quiz: QUIZ_OFF }) },
+};
+function useTemplate(k) {
+  const T = TEMPLATES[k];
+  editingContest = { name: "", desc: "", entry: { type: "free", fee: 0 }, prizes: [{ upTo: 1, coins: 1000, note: "" }, { upTo: 3, coins: 500, note: "" }, { upTo: 10, coins: 200, note: "" }], ...T.make(O.brand.name), template: k, days: T.days };
+  render(); window.scrollTo(0, 0);
+}
 function editContest(id) {
   const c = id ? O.contests.find((x) => x.id === id) : { name: "", desc: "", entry: { type: "free", fee: 0 }, scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, quiz_correct: 10, quiz_perfect: 25, streak: 5 }, quiz: { enabled: true, topic: "mix", difficulty: "mixed", questions: 5, maxPlays: 5 }, prizes: [{ upTo: 1, coins: 1000, note: "" }, { upTo: 2, coins: 500, note: "" }, { upTo: 3, coins: 250, note: "" }] };
   editingContest = JSON.parse(JSON.stringify(c)); render(); window.scrollTo(0, 0);
@@ -371,11 +393,13 @@ function contestForm(c) {
   const prizes = [...c.prizes, ...Array(Math.max(0, 5 - c.prizes.length)).fill({ upTo: "", coins: "", note: "" })].slice(0, 5);
   return `<div class="card"><form onsubmit="saveContest(event)">
    <h2 style="margin-top:0">${isNew ? "Launch a new contest" : "Edit " + esc(c.name)}</h2>
+   ${isNew ? `<p class="mut" style="margin:0 0 8px">Start from a template (fills the form below; change anything before launching):</p>
+   <div class="grid" style="margin-bottom:12px">${Object.entries(TEMPLATES).map(([k, T]) => `<button type="button" class="btn ${c.template === k ? "" : "ghost"}" style="text-align:left;line-height:1.3" onclick="useTemplate('${k}')">${T.icon} <b>${T.label}</b><br><small>${T.hint}</small></button>`).join("")}</div>` : ""}
    <div class="grid">
     <label>Name<input id="f-name" required value="${esc(c.name)}" placeholder="e.g. Diwali Glow Quiz"></label>
     <label>Entry<select id="f-entry"><option value="free" ${c.entry.type === "free" ? "selected" : ""}>Free</option><option value="coins" ${c.entry.type === "coins" ? "selected" : ""}>Coin entry fee</option><option value="pass" ${c.entry.type === "pass" ? "selected" : ""}>VIP pass only</option></select></label>
     <label>Entry fee (coins)<input id="f-fee" type="number" min="0" value="${c.entry.fee || 50}"></label>
-    <label>Duration (days)<input id="f-days" type="number" min="1" max="90" value="${isNew ? 7 : ""}" placeholder="${isNew ? "" : "leave blank to keep"}"></label>
+    <label>Duration (days)<input id="f-days" type="number" min="1" max="90" value="${isNew ? c.days || 7 : ""}" placeholder="${isNew ? "" : "leave blank to keep"}"></label>
    </div>
    <label style="margin-top:10px">Description<input id="f-desc" value="${esc(c.desc)}" placeholder="What players do and win"></label>
    <fieldset><legend>Points: which actions count in this contest (0 = off)</legend><div class="grid">
