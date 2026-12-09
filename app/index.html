@@ -211,8 +211,11 @@ const track = (event, props) => { try { window.posthog && posthog.capture(event,
 
 function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), 2600); }
 
+// Which brand's League this page shows: ?brand=apple in the link (Step 3 adds /b/<slug> pages); none = the default brand.
+const BRAND = new URLSearchParams(location.search).get("brand") || "";
 async function api(path, body) {
-  const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const headers = { ...(body ? { "Content-Type": "application/json" } : {}), ...(BRAND ? { "X-Brand": BRAND } : {}) };
+  const res = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;

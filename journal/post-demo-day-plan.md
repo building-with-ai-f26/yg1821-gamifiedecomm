@@ -91,10 +91,10 @@ For Yash as the platform owner: one place to see how every client brand is doing
 4. **Time zone: per brand.** US brands default to America/New_York; streaks and the daily ad cap follow it.
 5. Still open: sandbox and paid Render plan (step 7), and the super admin's first screen (step 8). Not needed until those steps.
 
-## Step 1 in detail (proposed, waiting for OK)
+## Step 1 in detail (done Dec 8, not deployed)
 - `db.brands[id]` = name, slug, industry, facts, market, currency, timeZone, theme. Products, contests, shop items, ad campaigns and pools each carry a `brandId`.
 - Migration (runs once on start): today's `db.brand` → `brands.apple`; GlowCart rebuilt from `seedBrand()` as `brands.glowcart` with fresh products; every existing contest gets the brand it was made for (GlowCart's ended contests → glowcart, the two Apple ones → apple). Nothing is deleted.
-- Wallets: `user.wallets[brandId] = { coins, coupons }`. Existing coins and coupons go to the brand they were earned with (coupons by their item's brand; leftover coins to apple). The 500 welcome coins are given per brand on first visit.
+- Wallets: `user.wallets[brandId]` = coins, coupons, VIP pass, streak, ad count, history. Existing coins and coupons all move to the brand the app held at migration (Apple on the live site). The 500 welcome coins are given per brand on first visit.
 - Per-brand: quiz brief and pools, catalog, Earn actions, streak and ad-cap day (brand time zone), shop, reports. Changing brand A's facts or catalog clears only A's pools.
 - The player app picks the brand from `?brand=` (default: the first brand) until step 3 adds `/b/<slug>`; admin gets a brand picker in step 2 (step 1 keeps admin on the default brand).
 - Tests: two brands' quizzes never mix facts; editing A leaves B's pool; wallets don't leak across brands; migration keeps every contest, player and coin. Run `npm run speed` before and after.

@@ -35,10 +35,10 @@ function start() {
 }
 function stop() { return new Promise((r) => { server.removeAllListeners("exit"); server.on("exit", r); server.kill("SIGTERM"); }); }
 
-async function call(p, body, cookie) {
-  const res = await fetch(BASE + p, {
+async function call(p, body, cookie, brand, base = BASE) {
+  const res = await fetch(base + p, {
     method: body ? "POST" : "GET",
-    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(cookie ? { Cookie: cookie } : {}) },
+    headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(cookie ? { Cookie: cookie } : {}), ...(brand ? { "X-Brand": brand } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, data: await res.json().catch(() => null), cookie: (res.headers.get("set-cookie") || "").split(";")[0] };
@@ -65,6 +65,7 @@ before(async () => {
   admin = (await call("/api/auth/admin-login", { email: ADMIN, password: ADMIN_PW })).cookie;
   alice = await player("alice@test.local");
   bob = await player("bob@test.local");
+  await me(bob); // opens Bob's GlowCart wallet (his streak is set below)
   // A quiz contest, then stop the server and put two ready-made question sets in its pool (so no AI call is needed).
   quizId = await launch(admin, "Quiz Test", { scoring: { quiz_correct: 10, quiz_perfect: 5 }, quiz: { enabled: true, topic: "general", difficulty: "easy", questions: 3, maxPlays: 2 } });
   // A contest with one demo player far ahead (demo players are seeded; admins can't add them).
@@ -83,7 +84,8 @@ before(async () => {
   db.pools[quizId] = { key: "general|easy|3", sets: [{ questions: [Q(1), Q(2), Q(3)], uses: 0, t: 0 }, { questions: [Q(4), Q(5), Q(6)], uses: 0, t: 0 }] };
   // Bob opened the app yesterday on day 2 of his streak, so today is day 3.
   const bobUser = Object.values(db.users).find((u) => u.email === "bob@test.local");
-  bobUser.streak = { day: 2, last: new Date(Date.now() - 86_400_000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), best: 2 };
+  // Streaks live in the player's wallet for the brand (GlowCart, the default brand of a fresh database: India time).
+  bobUser.wallets.glowcart.streak = { day: 2, last: new Date(Date.now() - 86_400_000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), best: 2 };
   fs.writeFileSync(DB_FILE, JSON.stringify(db));
   await start();
 });
@@ -445,4 +447,74 @@ test("admin can add demo players to a contest: shown with no rank, never paid", 
   assert.equal((await call("/api/admin/contest/demo-players", { id, count: 5 }, alice)).status, 403);
   const end = await call("/api/admin/contest/end", { id }, admin);
   assert.deepEqual(end.data.paid, [], "demo players are never paid");
+});
+
+// ----- Brands side by side (Post-Demo Day Step 1) -----
+const state = async (cookie, brand) => (await call("/api/state", null, cookie, brand)).data;
+test("brands: each brand shows only its own contests, catalog and currency", async () => {
+  const id = await launch(admin, "Ignored", {}); // GlowCart (default brand)
+  const r = await call("/api/admin/contest", { name: "Apple Only Contest", days: 3, scoring: { review: 5 }, quiz: { enabled: false } }, admin, "apple");
+  assert.equal(r.status, 200);
+  const glow = await state(alice), apple = await state(alice, "apple");
+  assert.equal(glow.brand.id, "glowcart"); assert.equal(apple.brand.id, "apple");
+  assert.equal(apple.brand.symbol, "$"); assert.equal(apple.brand.timeZone, "America/New_York");
+  assert.ok(apple.contests.some((c) => c.name === "Apple Only Contest") && apple.contests.every((c) => c.brandId === "apple"));
+  assert.ok(!glow.contests.some((c) => c.name === "Apple Only Contest") && glow.contests.some((c) => c.id === id));
+  assert.ok(apple.products.some((p) => p.name === "iPhone 16") && !glow.products.some((p) => p.name === "iPhone 16"));
+  assert.equal((await state(alice, "no-such-brand")).brand.id, "glowcart", "an unknown brand falls back to the default");
+});
+test("brands: one coins wallet per brand; spending on one leaves the other alone", async () => {
+  const cara = await player("cara@test.local");
+  const before = (await state(cara)).me.coins;
+  const item = (await state(cara)).shop.find((x) => x.cost <= before && !x.grantsPass);
+  assert.equal((await call("/api/redeem", { itemId: item.id }, cara)).status, 200);
+  assert.equal((await state(cara)).me.coins, before - item.cost);
+  const apple = (await state(cara, "apple")).me;
+  assert.equal(apple.coins, 500, "a new brand opens with its own welcome coins");
+  assert.equal(apple.coupons.length, 0, "GlowCart coupons don't show on Apple");
+  assert.equal((await call("/api/redeem", { itemId: item.id }, cara, "apple")).status, 404, "another brand's shop item can't be bought here");
+});
+test("brands: editing one brand's facts clears only that brand's question pools", async () => {
+  const pool = async (brand) => (await call("/api/admin/overview", null, admin, brand)).data.contests.find((c) => c.id === quizId)?.pool.sets;
+  const had = await pool();
+  assert.ok(had >= 1);
+  const ov = (await call("/api/admin/overview", null, admin, "apple")).data;
+  assert.equal(ov.brand.id, "apple");
+  const r = await call("/api/admin/brand", { name: "Apple", industry: ov.brand.industry, market: ov.brand.market, currency: "USD", timeZone: "America/Chicago", facts: [...ov.brand.facts, "Test fact."] }, admin, "apple");
+  assert.equal(r.status, 200);
+  assert.equal(await pool(), had, "GlowCart's pool is untouched");
+  assert.equal((await call("/api/admin/overview", null, admin, "apple")).data.brand.timeZone, "America/Chicago");
+  assert.ok(!(await call("/api/admin/overview", null, admin)).data.brand.facts.includes("Test fact."), "facts never mix across brands");
+});
+test("brands: one-time migration keeps every contest, player and coin", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-mig-"));
+  const file = path.join(dir, "db.json"), port = PORT + 100, base = `http://127.0.0.1:${port}`;
+  const old = {
+    version: 8, brand: { name: "Apple", industry: "Tech", market: "the United States", currency: "USD", facts: ["a", "b", "c"] },
+    products: [{ id: "x1", name: "iPhone 16", emoji: "📱", price: 799, category: "iPhone", details: "" }], productStats: { x1: { reviews: 2, ratings: [5], purchases: 1 } },
+    shop: [{ id: "s9", name: "Coupon", category: "Coupons", emoji: "🏷️", cost: 100, stock: 5 }], ads: [], pools: {}, loginTokens: {}, loginCodes: {}, sessions: {}, aiTotals: { calls: 0, ok: 0, costUSD: 0, okMs: 0 },
+    contests: [
+      { id: "winter", name: "GlowCart Winter League", status: "ended", endsAt: 1, desc: "", entry: { type: "free", fee: 0 }, prizes: [], scoring: { ad: 0, streak: 0 }, quiz: { enabled: false, topic: "mix" }, seedPlayers: [], tally: {} },
+      { id: "apple-trivia", name: "Apple Trivia Live", status: "live", endsAt: Date.now() + 86_400_000, desc: "", entry: { type: "free", fee: 0 }, prizes: [], scoring: { ad: 0, streak: 0 }, quiz: { enabled: false, topic: "mix" }, seedPlayers: [], tally: {} },
+    ],
+    users: { u_old: { key: "u_old", email: "old@test.local", name: "Old", coins: 735, coupons: [{ code: "CRX-1", name: "Coupon" }], hasVipPass: true, streak: { day: 4, last: "2026-12-07", best: 6 }, joined: { "apple-trivia": { points: 40, plays: 1 } }, done: {}, seen: {}, history: [{ t: 1, what: "Welcome bonus", coins: 500 }], stats: { pointsEarned: 40, coinsEarned: 500, coinsSpent: 0, quizPlays: 1 }, createdAt: 1 } },
+  };
+  fs.writeFileSync(file, JSON.stringify(old));
+  const env = { ...process.env, PORT: String(port), HOST: "127.0.0.1", DB_FILE: file, NODE_ENV: "test", APP_URL: base, DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: ADMIN, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW) };
+  const srv = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+  await new Promise((ok) => srv.stdout.on("data", (d) => String(d).includes("running") && ok()));
+  srv.kill("SIGTERM"); await new Promise((r) => srv.on("exit", r));
+  const db = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(Object.keys(db.brands).sort(), ["apple", "glowcart"]);
+  assert.equal(db.defaultBrand, "apple");
+  assert.equal(db.brands.apple.timeZone, "America/New_York");
+  assert.equal(db.brands.apple.productStats.x1.reviews, 2, "the live brand keeps its catalog stats");
+  assert.equal(db.brands.glowcart.products.length, 6, "GlowCart rebuilt from its seed");
+  assert.deepEqual(db.contests.map((c) => [c.id, c.brandId]), [["winter", "glowcart"], ["apple-trivia", "apple"]]);
+  const u = db.users.u_old;
+  assert.equal(u.wallets.apple.coins, 735); assert.equal(u.wallets.apple.coupons[0].code, "CRX-1");
+  assert.equal(u.wallets.apple.hasVipPass, true); assert.equal(u.wallets.apple.streak.best, 6);
+  assert.equal(u.coins, undefined); assert.equal(u.joined["apple-trivia"].points, 40);
+  for (const k of ["brand", "products", "productStats", "shop", "ads"]) assert.equal(db[k], undefined);
 });

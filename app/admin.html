@@ -135,8 +135,11 @@ const usd = (n) => n == null ? "—" : "$" + (n < 0.01 ? n.toFixed(5) : n.toFixe
 const when = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
 function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), 2800); }
+// Which brand's League this page shows: ?brand=apple in the link (Step 3 adds /b/<slug> pages); none = the default brand.
+const BRAND = new URLSearchParams(location.search).get("brand") || "";
 async function api(path, body) {
-  const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const headers = { ...(body ? { "Content-Type": "application/json" } : {}), ...(BRAND ? { "X-Brand": BRAND } : {}) };
+  const res = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
@@ -412,14 +415,15 @@ function editBrand() {
    <label>Brand name<input id="b-name" required value="${esc(O.brand.name)}"></label>
    <label>Industry<input id="b-ind" required value="${esc(O.brand.industry)}"></label>
    <label>Market (country)<input id="b-market" value="${esc(O.brand.market || "")}" placeholder="e.g. the United States"></label>
-   <label>Currency<select id="b-cur">${Object.entries(O.currencies).map(([k, sym]) => `<option value="${k}"${O.brand.currency === k ? " selected" : ""}>${k} (${sym})</option>`).join("")}</select></label></div>
+   <label>Currency<select id="b-cur">${Object.entries(O.currencies).map(([k, sym]) => `<option value="${k}"${O.brand.currency === k ? " selected" : ""}>${k} (${sym})</option>`).join("")}</select></label>
+   <label>Time zone (streaks and daily ad limit reset at midnight here)<select id="b-tz">${O.timeZones.map((z) => `<option${O.brand.timeZone === z ? " selected" : ""}>${z}</option>`).join("")}</select></label></div>
    <label style="margin-top:10px">Facts the quiz may use, one per line (3–40). Keep dates current: an out-of-date launch date becomes a wrong quiz answer.
    <textarea id="b-facts" rows="14">${esc(O.brand.facts.join("\n"))}</textarea></label>
    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">Save brand profile</button><button type="button" class="btn ghost" onclick="editingBrand=false;render()">Cancel</button></div></form></div>`;
 }
 async function saveBrand(ev) {
   ev.preventDefault();
-  try { await api("/api/admin/brand", { name: $("b-name").value, industry: $("b-ind").value, market: $("b-market").value, currency: $("b-cur").value, facts: $("b-facts").value }); toast("Brand profile saved; question pools cleared"); editingBrand = false; refresh(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/admin/brand", { name: $("b-name").value, industry: $("b-ind").value, market: $("b-market").value, currency: $("b-cur").value, timeZone: $("b-tz").value, facts: $("b-facts").value }); toast("Brand profile saved; question pools cleared"); editingBrand = false; refresh(); } catch (e) { toast(e.message, true); }
 }
 function editProduct(id) {
   const p = id ? O.products.find((x) => x.id === id) : { name: "", emoji: "🛍️", price: 499, category: "Skincare", details: "" };

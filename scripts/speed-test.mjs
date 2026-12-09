@@ -48,10 +48,11 @@ function fill() {
     const joined = {};
     for (const id of live.slice(0, 1 + (i % live.length))) joined[id] = { points: Math.floor(Math.random() * 800), plays: i % 5, bestQuiz: null, joinedAt: Date.now() };
     db.users[key] = {
-      key, email: `p${i}@speed.test`, name: `Player ${i}`, coins: 500, joined, coupons: [], hasVipPass: false, done: {}, seen: {},
-      streak: { day: 1 + (i % 7), last: null, best: 1 + (i % 7) },
+      key, email: `p${i}@speed.test`, name: `Player ${i}`, joined, done: {}, seen: {},
+      // One Credexon coins wallet per brand (Post-Demo Day Step 1); fake players already have a GlowCart wallet.
+      wallets: { glowcart: { coins: 500, coupons: [], hasVipPass: false, ads: null, streak: { day: 1 + (i % 7), last: null, best: 1 + (i % 7) },
+        history: Array.from({ length: 10 }, (_, k) => ({ t: Date.now() - k * 1000, what: "Points", coins: 0 })) } },
       stats: { quizPlays: i % 5, quizCorrect: i % 20, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: Math.floor(Math.random() * 2000), coinsEarned: 500 + (i % 300), coinsSpent: 0, contestsJoined: Object.keys(joined).length },
-      history: Array.from({ length: 10 }, (_, k) => ({ t: Date.now() - k * 1000, what: "Points", coins: 0 })),
       createdAt: Date.now(),
     };
     const token = crypto.randomBytes(32).toString("base64url");

@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
+import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
@@ -60,9 +61,10 @@ const ACTIONS = {
   streak: "Daily login streak (Day 1 points; Day 3 ×2, Day 5 ×3, Day 7 ×5)",
 };
 // Login streak (from the Credexon scoring sheet: Day 1 +5, Day 3 +10, Day 5 +15, Day 7 +25 when a contest's streak value is 5).
-// Days 2, 4 and 6 keep the streak going without points; after Day 7 it starts again at Day 1. Days follow India time.
+// Days 2, 4 and 6 keep the streak going without points; after Day 7 it starts again at Day 1. Days follow the brand's time zone.
 const STREAK_MULTIPLIER = { 1: 1, 3: 2, 5: 3, 7: 5 };
-const dayIST = (t = Date.now()) => new Date(t).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // "2026-11-30"
+const dayIn = (tz, t = Date.now()) => new Date(t).toLocaleDateString("en-CA", { timeZone: tz || "Asia/Kolkata" }); // "2026-11-30"
+const validTz = (tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
 
 // Quiz topics the brand admin can pick per contest. Default is a mix: mostly brand questions, plus industry and general knowledge.
 // Brand questions may only use facts from the brand profile + catalog; industry and general questions must be well-established facts.
@@ -80,36 +82,6 @@ const DEFAULT_TOPIC = "mix";
 // Currencies a brand can price its catalog in (symbol shown to players and used in quiz price questions).
 const CURRENCIES = { USD: "$", GBP: "£", INR: "₹" };
 
-// Brand profile the admin will edit in Build 3 (fictional demo brand).
-function seedBrand() {
-  return {
-    name: "GlowCart",
-    industry: "D2C beauty & lifestyle e-commerce (India)",
-    market: "India",
-    currency: "INR", // product prices and quiz price questions use this currency
-    facts: [
-      "GlowCart was founded in 2019 in Mumbai, India.",
-      "Founders: Ananya Rao and Kabir Mehta.",
-      "GlowCart started as an Instagram shop selling one product: the Rose Hand Balm.",
-      "GlowCart launched its own website (D2C store) in 2020.",
-      "Brand promise: clean, fragrance-light beauty made for Indian weather.",
-      "Best-selling product of all time: Rose Hand Balm.",
-      "Signature ingredient used across the range: rosehip oil.",
-      "GlowCart passed 120,000 customers in 2026.",
-      "First offline pop-up store: Bandra, Mumbai, opened in 2024.",
-      "All GlowCart products are cruelty-free.",
-      "Refill pouches for the Rose Hand Balm have been sold since 2022.",
-      "Next collection: the Spring Bloom collection launches on 1 March 2027.",
-      "Spring Bloom collection items: a peach-shade lip tint, an SPF 50 gel sunscreen and a linen tote bag.",
-      "VIP Insiders Cup winners get the Spring Bloom collection before everyone else.",
-      "Coming after Spring Bloom: a Monsoon Repair hair serum, planned for June 2027.",
-      "Coupon code GLOWLEAGUE gives 10% off for GlowCart League players.",
-      "Free shipping on orders above ₹999.",
-      "Delivery across India takes 2–5 days.",
-      "Returns: 15 days on unopened products.",
-    ],
-  };
-}
 const DIFFICULTIES = ["easy", "medium", "hard", "mixed", "balanced"]; // balanced = 1 easy, 3 medium, 1 hard per 5
 
 // ---------- Seed data (fictional brand) ----------
@@ -118,19 +90,7 @@ const DIFFICULTIES = ["easy", "medium", "hard", "mixed", "balanced"]; // balance
 // connected, revenue is an estimate from the eCPM the admin enters) or their own creative. Players watch an ad to
 // the end in Rewards Shop → Earn for points in contests that score "ad". Tracked per campaign: impressions (ad
 // served), plays (player pressed play), completions (watched to the end) and clicks (on the ad's link).
-const AD_DAILY_CAP = 5; // completed ads per player per day (India time)
-function seedAds() {
-  const now = Date.now();
-  return [
-    { id: "ad-network-demo", name: "Partner network: beauty & lifestyle", source: "network", network: "Demo Ad Network (simulated)", status: "active", seconds: 15, ecpm: 8,
-      creative: { type: "card", emoji: "💄", headline: "Sponsored: Dewdrop Lip Tint", body: "A partner brand's ad served by the ad network. Watch to the end to earn points.", cta: "Shop the tint", url: "https://example.com/", color: "#e2557a" },
-      stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: now },
-    { id: "ad-own-serum", name: "Winter Glow Serum launch", source: "own", status: "active", seconds: 10, ecpm: 0,
-      creative: { type: "card", emoji: "✨", headline: "New: Winter Glow Serum", body: "Vitamin C + niacinamide for dull winter skin. Members get 15% off this week.", cta: "See the serum", url: "https://example.com/", color: "#7c5cff" },
-      stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: now },
-  ];
-}
-
+const AD_DAILY_CAP = 5; // completed ads per player per day (brand time zone)
 function seed() {
   const day = 86400000;
   const now = Date.now();
@@ -139,35 +99,11 @@ function seed() {
      ["Aisha T", 290], ["Kabir V", 240], ["Meera J", 180], ["Dev P", 130], ["Sana R", 85], ["Ishaan G", 40]]
       .map(([name, pts]) => ({ name, points: Math.round(pts * scale), seeded: true }));
   return {
-    brand: seedBrand(),
-    products: [
-      { id: "p1", name: "Winter Glow Serum", emoji: "🧴", price: 1299, category: "Skincare", details: "30 ml vitamin C and hyaluronic acid serum for dull winter skin; use 2–3 drops every morning before moisturiser; suitable for all skin types; fragrance-free." },
-      { id: "p2", name: "Velvet Lip Tint", emoji: "💄", price: 599, category: "Makeup", details: "Matte-finish lip tint in 6 shades; infused with shea butter; lasts up to 8 hours; vegan and cruelty-free." },
-      { id: "p3", name: "Cashmere Scarf", emoji: "🧣", price: 2499, category: "Accessories", details: "100% cashmere, 180 × 30 cm; available in camel, charcoal and blush; hand-wash cold only." },
-      { id: "p4", name: "Hydra Night Cream", emoji: "🌙", price: 899, category: "Skincare", details: "50 ml overnight cream with ceramides and niacinamide; apply as the last step of a night routine; non-comedogenic." },
-      { id: "p5", name: "Glow Tote Bag", emoji: "👜", price: 1799, category: "Accessories", details: "Recycled-canvas tote with an inner zip pocket and a laptop sleeve that fits up to 14-inch laptops." },
-      { id: "p6", name: "Rose Hand Balm", emoji: "🌹", price: 349, category: "Body care", details: "75 ml hand balm with rosehip oil and glycerin; non-greasy; travel-size tube." },
-    ],
-    productStats: {
-      p1: { reviews: 14, ratings: [5, 5, 4, 5, 4, 5], purchases: 22 },
-      p2: { reviews: 21, ratings: [4, 5, 4, 4, 3, 5, 4], purchases: 35 },
-      p3: { reviews: 6, ratings: [5, 4, 5], purchases: 9 },
-      p4: { reviews: 11, ratings: [4, 4, 5, 3], purchases: 17 },
-      p5: { reviews: 8, ratings: [4, 5, 4], purchases: 12 },
-      p6: { reviews: 17, ratings: [5, 5, 5, 4, 5], purchases: 41 },
-    },
-    shop: [
-      { id: "s1", name: "₹250 GlowCart Voucher", category: "Coupons", emoji: "🎫", cost: 300, stock: 100 },
-      { id: "s2", name: "15% off next order", category: "Coupons", emoji: "🏷️", cost: 150, stock: 200 },
-      { id: "s3", name: "Free shipping for 3 months", category: "Coupons", emoji: "🚚", cost: 200, stock: 100 },
-      { id: "s4", name: "Velvet Lip Tint", category: "Products", emoji: "💄", cost: 450, stock: 25 },
-      { id: "s5", name: "Winter Skincare Kit", category: "Products", emoji: "🧴", cost: 900, stock: 10 },
-      { id: "s6", name: "Glow Tote Bag", category: "Products", emoji: "👜", cost: 600, stock: 15 },
-      { id: "s7", name: "VIP Contest Entry Pass", category: "Passes", emoji: "🏆", cost: 400, stock: 50, grantsPass: true },
-    ],
+    brands: seedBrands(), // see lib/brands.js
+    defaultBrand: "glowcart",
     contests: [
       {
-        id: "winter", name: "GlowCart Winter League", tag: "FREE ENTRY · 30 days", status: "live", endsAt: now + 12 * day,
+        id: "winter", brandId: "glowcart", name: "GlowCart Winter League", tag: "FREE ENTRY · 30 days", status: "live", endsAt: now + 12 * day,
         desc: "Season-long. Earn points for reviews, referrals, purchases and the daily quiz. Top players win coins.",
         entry: { type: "free", fee: 0 },
         prizes: [{ upTo: 1, coins: 1000, note: "+ Winter Hamper" }, { upTo: 2, coins: 600 }, { upTo: 3, coins: 400 }, { upTo: 10, coins: 150 }],
@@ -176,7 +112,7 @@ function seed() {
         seedPlayers: rivals(1),
       },
       {
-        id: "trivia", name: "GlowCart Trivia Cup", tag: "FREE ENTRY · Quiz only · 7 days", status: "live", endsAt: now + 5 * day,
+        id: "trivia", brandId: "glowcart", name: "GlowCart Trivia Cup", tag: "FREE ENTRY · Quiz only · 7 days", status: "live", endsAt: now + 5 * day,
         desc: "Quiz contest: AI-written questions about GlowCart, the beauty & e-commerce industry, and general knowledge. Only quiz points count.",
         entry: { type: "free", fee: 0 },
         prizes: [{ upTo: 1, coins: 1000 }, { upTo: 2, coins: 500 }, { upTo: 3, coins: 250 }],
@@ -185,7 +121,7 @@ function seed() {
         seedPlayers: rivals(0.35),
       },
       {
-        id: "weekend", name: "Weekend Sprint", tag: "50-COIN ENTRY · 3 days", status: "live", endsAt: now + 2 * day,
+        id: "weekend", brandId: "glowcart", name: "Weekend Sprint", tag: "50-COIN ENTRY · 3 days", status: "live", endsAt: now + 2 * day,
         desc: "Short and competitive. Pay 50 coins to enter; bigger prizes for the top 10. Reviews and purchases only.",
         entry: { type: "coins", fee: 50 },
         prizes: [{ upTo: 1, coins: 2500 }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }, { upTo: 10, coins: 300 }],
@@ -194,7 +130,7 @@ function seed() {
         seedPlayers: rivals(0.4),
       },
       {
-        id: "vip", name: "VIP Insiders Cup", tag: "VIP PASS · invite only", status: "live", endsAt: now + 6 * day,
+        id: "vip", brandId: "glowcart", name: "VIP Insiders Cup", tag: "VIP PASS · invite only", status: "live", endsAt: now + 6 * day,
         desc: "For VIP pass holders (buy one in the Rewards Shop). Hard quiz on GlowCart products.",
         entry: { type: "pass", fee: 0 },
         prizes: [{ upTo: 1, coins: 3000, note: "+ Full Spring collection" }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }],
@@ -203,8 +139,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 4,
-    ads: seedAds(),
+    version: 9,
     pools: {},
     users: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
@@ -223,9 +158,11 @@ async function load() {
   db = await store.load();
   if (!db) { db = seed(); await loadLogs(); save(); return; }
   // Upgrade older demo data: brand profile + brand-only quiz topics.
-  if (!Array.isArray(db.brand?.facts)) db.brand = seedBrand();
-  db.brand.market ??= "India"; // brands before Demo Day were all Indian, priced in rupees
-  db.brand.currency ??= "INR";
+  if (!db.brands) {
+    if (!Array.isArray(db.brand?.facts)) db.brand = glowcartProfile();
+    db.brand.market ??= "India"; // brands before Demo Day were all Indian, priced in rupees
+    db.brand.currency ??= "INR";
+  }
   // v3: the default quiz became a brand + industry + general mix.
   if ((db.version || 0) < 3) {
     for (const c of db.contests) if (c.quiz.topic === "brand_mix" && ["winter", "trivia"].includes(c.id)) c.quiz.topic = "mix";
@@ -268,10 +205,34 @@ async function load() {
   // v8 (Build 5): ads. Seasonal and VIP contests score a fully watched ad (3 points); demo campaigns added once.
   if (db.version < 8) {
     for (const c of db.contests) c.scoring.ad ??= ["winter", "vip"].includes(c.id) ? 3 : 0;
-    db.ads ??= seedAds();
+    if (!db.brands) db.ads ??= seedAds();
     db.version = 8;
   }
+  if (db.version < 9) migrateToBrands();
   save();
+}
+// v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
+// db.brands[<its id>]; GlowCart is rebuilt from its seed data if it isn't that brand; every contest gets a brandId;
+// each player's coins, coupons, VIP pass, streak and ad count move into a wallet for that brand. Nothing is deleted.
+function migrateToBrands() {
+  const cur = db.brand;
+  const id = cur.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "brand";
+  const tz = /united states|\busa?\b/i.test(cur.market || "") ? "America/New_York" : cur.currency === "GBP" ? "Europe/London" : "Asia/Kolkata";
+  db.brands = {
+    [id]: { id, slug: id, theme: {}, name: cur.name, industry: cur.industry, market: cur.market, currency: cur.currency, timeZone: tz, facts: cur.facts,
+      products: db.products || [], productStats: db.productStats || {}, shop: db.shop || [], ads: db.ads || [] },
+  };
+  if (id !== "glowcart") db.brands.glowcart = glowcartBrand(); // fresh from the seed (Yash, Dec 8: no Neon restore)
+  db.defaultBrand = id;
+  const glowIds = new Set(["winter", "trivia", "weekend", "vip"]);
+  for (const c of db.contests) c.brandId ??= glowIds.has(c.id) || /glowcart/i.test(`${c.name} ${c.desc}`) ? "glowcart" : id;
+  for (const u of Object.values(db.users)) {
+    u.wallets ??= {};
+    u.wallets[id] ??= { coins: u.coins ?? 0, coupons: u.coupons || [], hasVipPass: Boolean(u.hasVipPass), streak: u.streak || { day: 0, last: null, best: 0 }, ads: u.ads || null, history: u.history || [] };
+    for (const k of ["coins", "coupons", "hasVipPass", "streak", "ads", "history"]) delete u[k];
+  }
+  for (const k of ["brand", "products", "productStats", "shop", "ads"]) delete db[k];
+  db.version = 9;
 }
 // v6 (Build 5): the activity and AI-call logs live outside the state record (see lib/store.js).
 // Keep the newest LOG_KEEP lines of each in memory for the admin panel; older lines stay in the database.
@@ -341,13 +302,32 @@ function requireUser(ctx) {
   return ctx.user || fail(401, "Please sign in first");
 }
 const isAdmin = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
+// ---------- Brands (Post-Demo Day Step 1) ----------
+// Each request works on one brand: the player app and admin send it in the X-Brand header (from the page's ?brand=
+// link); without one, the default brand. Contests belong to the brand in their brandId.
+const brandById = (id) => db.brands[id] || db.brands[db.defaultBrand] || Object.values(db.brands)[0];
+const brandOf = (c) => brandById(c.brandId);
+const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme, facts: B.facts, symbol: CURRENCIES[B.currency] });
+// One Credexon coins wallet per brand: each brand runs League on its own site, so coins, coupons, the VIP pass,
+// the login streak and the daily ad count belong to that brand. A player's first visit to a brand opens its wallet
+// with the welcome coins.
+function walletOf(u, B) {
+  u.wallets ??= {};
+  if (!u.wallets[B.id]) {
+    u.wallets[B.id] = { coins: WELCOME_COINS, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [{ t: Date.now(), what: "Welcome bonus", coins: WELCOME_COINS }] };
+    u.stats.coinsEarned += WELCOME_COINS;
+    log("wallet_opened", { user: u.key, brandId: B.id, coins: WELCOME_COINS });
+    save();
+  }
+  return u.wallets[B.id];
+}
 function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = email.split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
   db.users[key] = {
-    key, email, name, coins: WELCOME_COINS, joined: {}, coupons: [], hasVipPass: false, done: {}, seen: {}, streak: { day: 0, last: null, best: 0 },
-    stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: WELCOME_COINS, coinsSpent: 0, contestsJoined: 0 },
-    history: [{ t: Date.now(), what: "Welcome bonus", coins: WELCOME_COINS }],
+    key, email, name, joined: {}, done: {}, seen: {}, wallets: {}, // wallets: one per brand, opened on first visit (walletOf)
+    stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: 0, coinsSpent: 0, contestsJoined: 0 },
     createdAt: Date.now(),
   };
   log("registered", { user: key });
@@ -356,8 +336,9 @@ function newUser(email) {
 function log(type, data = {}) {
   keepLog("events", { t: Date.now(), type, ...data });
 }
-function activeJoins(u) {
-  return Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id && c.status === "live"));
+// Live contests of brand B the player has joined (the 5-contest limit and Earn actions are per brand).
+function activeJoins(u, B) {
+  return Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id && c.status === "live" && c.brandId === B.id));
 }
 // Contest leaderboard (Build 5 rules):
 // - Real players are ranked 1, 2, 3… by points. On equal points, whoever reached that score first ranks higher.
@@ -406,15 +387,15 @@ function credit(u, c, points, reason, kind) {
   u.stats.pointsEarned += points;
   log("points", { user: u.key, contestId: c.id, points, reason });
 }
-function publicUser(u) {
+function publicUser(u, B) {
   if (!u) return null;
-  const joined = Object.fromEntries(Object.entries(u.joined).map(([id, j]) => {
+  const W = walletOf(u, B);
+  const joined = Object.fromEntries(Object.entries(u.joined).flatMap(([id, j]) => {
     const c = db.contests.find((x) => x.id === id);
-    const rank = c ? rankIn(c, u) : null;
-    return [id, { ...j, rank }];
+    return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u) }]] : [];
   }));
-  // Only ever sent to the player themself (via their own session).
-  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (u.ads?.day === dayIST() ? u.ads.count : 0), coins: u.coins, joined, stats: u.stats, streak: u.streak, coupons: u.coupons, hasVipPass: u.hasVipPass, done: u.done, history: u.history.slice(0, 50) };
+  // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
+  return { key: u.key, email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -426,12 +407,12 @@ function costOf(model, usage) {
 // ---------- AI quiz generation (prompt and checks live in lib/quiz.js) ----------
 const PROMPT_VERSION = PROMPT_VERSIONS.includes(process.env.QUIZ_PROMPT_VERSION) ? process.env.QUIZ_PROMPT_VERSION : "v2";
 // Everything the model may use: brand profile + live catalog stats (so "best-seller" and "top-rated" questions match the shop).
-function brandBrief() {
-  const products = db.products.map((p) => {
-    const s = db.productStats[p.id];
-    return { name: p.name, category: p.category, [`price_${db.brand.currency.toLowerCase()}`]: p.price, details: p.details, purchases: s.purchases, reviews: s.reviews, avg_rating: Math.round(avg(s.ratings) * 10) / 10 };
+function brandBrief(B) {
+  const products = B.products.map((p) => {
+    const s = B.productStats[p.id];
+    return { name: p.name, category: p.category, [`price_${B.currency.toLowerCase()}`]: p.price, details: p.details, purchases: s.purchases, reviews: s.reviews, avg_rating: Math.round(avg(s.ratings) * 10) / 10 };
   });
-  return { brand: db.brand.name, industry: db.brand.industry, market: db.brand.market, currency: db.brand.currency, facts: db.brand.facts, products };
+  return { brand: B.name, industry: B.industry, market: B.market, currency: B.currency, facts: B.facts, products };
 }
 
 let client = null;
@@ -441,14 +422,14 @@ function claude() {
   return client;
 }
 
-async function generateQuiz({ topic, difficulty, count, avoid = [], contestId = null, purpose = "play" }) {
+async function generateQuiz({ brand, topic, difficulty, count, avoid = [], contestId = null, purpose = "play" }) {
   const anthropic = claude();
   const dayStart = new Date().setHours(0, 0, 0, 0);
   if (db.aiUsage.filter((a) => a.t >= dayStart).length >= AI_DAILY_LIMIT) fail(429, "The quiz is very popular today; please try again tomorrow.");
-  const { system, user: userMsg, quota } = buildQuizPrompt({ brief: brandBrief(), topic, difficulty, count, avoid, version: PROMPT_VERSION });
+  const { system, user: userMsg, quota } = buildQuizPrompt({ brief: brandBrief(brand), topic, difficulty, count, avoid, version: PROMPT_VERSION });
 
   const started = Date.now();
-  const record = { t: started, model: MODEL, prompt: PROMPT_VERSION, purpose, contestId, topic, difficulty, count, ok: false };
+  const record = { t: started, model: MODEL, prompt: PROMPT_VERSION, purpose, brandId: brand.id, contestId, topic, difficulty, count, ok: false };
   try {
     const response = await anthropic.messages.parse({
       model: MODEL,
@@ -537,7 +518,7 @@ function refillPool(c) {
     let ok = false;
     try {
       const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question)).slice(-60);
-      const questions = await generateQuiz({ topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
+      const questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
       if (db.pools[c.id] === pool) { pool.sets.push({ questions, uses: 0, t: Date.now() }); save(); ok = true; }
     } catch (err) {
       console.error(`[pool] refill for ${c.id} failed:`, err.message);
@@ -550,8 +531,9 @@ function refillPool(c) {
   refilling.set(c.id, job);
   return job;
 }
-// Brand facts or catalog changed: old questions may be wrong now, so start every pool again.
-function clearPools() { db.pools = {}; }
+// A brand's facts or catalog changed: its old questions may be wrong now, so start that brand's pools again.
+// Other brands' pools are left alone.
+function clearPools(B) { for (const c of brandContests(B)) delete db.pools[c.id]; }
 
 // ---------- Contest end (manual or automatic) ----------
 // Pays coin prizes to real players by rank (seeded demo players hold ranks but get nothing).
@@ -559,12 +541,12 @@ function endContest(c, how = "manual") {
   const paid = [];
   for (const p of standings(c)) {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
-    const u = db.users[p.user];
+    const u = db.users[p.user], W = walletOf(u, brandOf(c));
     const coins = p.prize.coins || 0, note = p.prize.note || "";
-    u.coins += coins; u.stats.coinsEarned += coins;
+    W.coins += coins; u.stats.coinsEarned += coins;
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
-    if (note) u.coupons.unshift({ code: "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase(), name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
-    u.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, coins });
+    if (note) W.coupons.unshift({ code: "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase(), name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
+    W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, coins });
     log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note });
     paid.push({ name: u.name, rank: p.rank, coins, note });
   }
@@ -588,23 +570,23 @@ const routes = {
   "GET /api/health": () => ({ ok: true, storage: store.kind }),
 
   "GET /api/state": (q, b, ctx) => {
-    const me = ctx.user || null;
+    const me = ctx.user || null, B = ctx.brand;
     return {
-      brand: { ...db.brand, symbol: CURRENCIES[db.brand.currency] },
+      brand: brandView(B),
       actions: ACTIONS,
       topics: TOPICS,
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
-      contests: db.contests.map((c) => ({
+      contests: brandContests(B).map((c) => ({
         ...c, seedPlayers: undefined, tally: undefined, players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
-      products: db.products.map((p) => {
-        const s = db.productStats[p.id];
+      products: B.products.map((p) => {
+        const s = B.productStats[p.id];
         return { ...p, reviews: s.reviews, avgRating: Math.round(avg(s.ratings) * 10) / 10, ratingCount: s.ratings.length, purchases: s.purchases };
       }),
-      shop: db.shop,
-      me: publicUser(me),
-      general: generalLeaderboard(me),
+      shop: B.shop,
+      me: publicUser(me, B),
+      general: generalLeaderboard(me, B),
     };
   },
 
@@ -720,67 +702,67 @@ const routes = {
       fail(409, "That name is taken. Pick another one.");
     u.name = name;
     save();
-    return publicUser(u);
+    return publicUser(u, ctx.brand);
   },
 
   "POST /api/join": (_, b, ctx) => {
-    const u = requireUser(ctx), c = contestById(b.contestId);
+    const u = requireUser(ctx), c = contestById(b.contestId), B = brandOf(c), W = walletOf(u, B);
     if (c.status !== "live") fail(400, "This contest has ended");
-    if (u.joined[c.id]) return publicUser(u);
-    if (activeJoins(u).length >= MAX_ACTIVE_CONTESTS) fail(400, `You can be in at most ${MAX_ACTIVE_CONTESTS} live contests at a time`);
-    if (c.entry.type === "pass" && !u.hasVipPass) fail(400, "Needs a VIP Contest Entry Pass from the Rewards Shop");
+    if (u.joined[c.id]) return publicUser(u, B);
+    if (activeJoins(u, B).length >= MAX_ACTIVE_CONTESTS) fail(400, `You can be in at most ${MAX_ACTIVE_CONTESTS} live contests at a time`);
+    if (c.entry.type === "pass" && !W.hasVipPass) fail(400, "Needs a VIP Contest Entry Pass from the Rewards Shop");
     if (c.entry.type === "coins") {
-      if (u.coins < c.entry.fee) fail(400, `Need ${c.entry.fee} coins to enter`);
-      u.coins -= c.entry.fee; u.stats.coinsSpent += c.entry.fee;
-      u.history.unshift({ t: Date.now(), what: `Entry fee: ${c.name}`, coins: -c.entry.fee });
+      if (W.coins < c.entry.fee) fail(400, `Need ${c.entry.fee} coins to enter`);
+      W.coins -= c.entry.fee; u.stats.coinsSpent += c.entry.fee;
+      W.history.unshift({ t: Date.now(), what: `Entry fee: ${c.name}`, coins: -c.entry.fee });
     }
     u.joined[c.id] = { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() };
     u.stats.contestsJoined++;
     // Check-in runs at sign-in, often before a new player has joined anything. If they already
     // checked in today on a bonus day, give this contest today's streak bonus too (once: a contest is joined once).
     let streakBonus = 0;
-    const mult = u.streak?.last === dayIST() ? STREAK_MULTIPLIER[u.streak.day] || 0 : 0;
+    const mult = W.streak?.last === dayIn(B.timeZone) ? STREAK_MULTIPLIER[W.streak.day] || 0 : 0;
     if (mult && (c.scoring.streak || 0) > 0) {
       streakBonus = c.scoring.streak * mult;
-      credit(u, c, streakBonus, `Login streak: day ${u.streak.day}`, "streak");
+      credit(u, c, streakBonus, `Login streak: day ${W.streak.day}`, "streak");
     }
     log("joined", { user: u.key, contestId: c.id, fee: c.entry.type === "coins" ? c.entry.fee : 0, streakBonus });
     save();
-    return { ...publicUser(u), streakBonus };
+    return { ...publicUser(u, B), streakBonus };
   },
 
   // Rewards Shop "Earn" actions: points go to every joined live contest that scores this action.
   "POST /api/action": (_, b, ctx) => {
-    const u = requireUser(ctx);
+    const u = requireUser(ctx), B = ctx.brand;
     limit(`action:${u.key}`, 30, 60_000);
     const type = b.type;
     if (!["review", "photo", "rating", "referral", "purchase"].includes(type)) fail(400, "Unknown action");
-    const p = db.products.find((x) => x.id === b.productId) || fail(404, "Product not found");
+    const p = B.products.find((x) => x.id === b.productId) || fail(404, "Product not found");
     const doneKey = `${type}:${p.id}`;
     if (["review", "photo", "rating"].includes(type) && u.done[doneKey]) fail(400, "Already done for this product");
     if (type === "review") {
       const words = String(b.text || "").trim().split(/\s+/).filter(Boolean).length;
       if (words < 30) fail(400, `Reviews need 30+ words (you wrote ${words})`);
-      db.productStats[p.id].reviews++; u.stats.reviews++;
+      B.productStats[p.id].reviews++; u.stats.reviews++;
     }
     if (type === "rating") {
       const stars = Number(b.stars);
       if (!(stars >= 1 && stars <= 5)) fail(400, "Pick 1–5 stars");
-      db.productStats[p.id].ratings.push(stars); u.stats.ratings++;
+      B.productStats[p.id].ratings.push(stars); u.stats.ratings++;
     }
     if (type === "referral") u.stats.referrals++;
-    if (type === "purchase") { db.productStats[p.id].purchases++; u.stats.purchases++; }
+    if (type === "purchase") { B.productStats[p.id].purchases++; u.stats.purchases++; }
     u.done[doneKey] = (u.done[doneKey] || 0) + 1;
 
     const credited = [];
-    for (const id of activeJoins(u)) {
+    for (const id of activeJoins(u, B)) {
       const c = contestById(id);
       const pts = c.scoring[type] || 0;
       if (pts > 0) { credit(u, c, pts, `${ACTIONS[type]}: ${p.name}`, type); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
-    log("action", { user: u.key, action: type, productId: p.id, credited: credited.length });
+    log("action", { user: u.key, brandId: B.id, action: type, productId: p.id, credited: credited.length });
     save();
-    return { me: publicUser(u), credited };
+    return { me: publicUser(u, B), credited };
   },
 
   "POST /api/quiz/start": async (_, b, ctx) => {
@@ -798,7 +780,7 @@ const routes = {
     if (!questions && refilling.has(c.id)) { await refilling.get(c.id); questions = takeFromPool(c, avoid); }
     const source = questions ? "pool" : "live";
     if (!questions) {
-      questions = await generateQuiz({ topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
+      questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
       addToPool(c, questions);
     }
     refillPool(c); // background top-up, not awaited
@@ -846,61 +828,60 @@ const routes = {
     log("quiz_completed", { user: u.key, contestId: c.id, correct, total, points });
     quizzes.delete(qz.id);
     save();
-    return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - j.plays, me: publicUser(u) };
+    return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - j.plays, me: publicUser(u, brandOf(c)) };
   },
 
   // Daily check-in for the login streak. The player app calls it once when a signed-in player opens it.
   // Streak points go to every joined live contest that scores the streak (like Rewards Shop actions).
   "POST /api/checkin": (_, b, ctx) => {
-    const u = requireUser(ctx);
-    u.streak ??= { day: 0, last: null, best: 0 };
-    const today = dayIST(), yesterday = dayIST(Date.now() - 86_400_000);
-    if (u.streak.last === today) return { already: true, day: u.streak.day, credited: [], me: publicUser(u) };
-    u.streak.day = u.streak.last === yesterday ? (u.streak.day % 7) + 1 : 1;
-    u.streak.last = today;
-    u.streak.best = Math.max(u.streak.best || 0, u.streak.day);
-    const mult = STREAK_MULTIPLIER[u.streak.day] || 0;
+    const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B), st = W.streak;
+    const today = dayIn(B.timeZone), yesterday = dayIn(B.timeZone, Date.now() - 86_400_000);
+    if (st.last === today) return { already: true, day: st.day, credited: [], me: publicUser(u, B) };
+    st.day = st.last === yesterday ? (st.day % 7) + 1 : 1;
+    st.last = today;
+    st.best = Math.max(st.best || 0, st.day);
+    const mult = STREAK_MULTIPLIER[st.day] || 0;
     const credited = [];
-    if (mult) for (const id of activeJoins(u)) {
+    if (mult) for (const id of activeJoins(u, B)) {
       const c = contestById(id);
       const pts = (c.scoring.streak || 0) * mult;
-      if (pts > 0) { credit(u, c, pts, `Login streak: day ${u.streak.day}`, "streak"); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
+      if (pts > 0) { credit(u, c, pts, `Login streak: day ${st.day}`, "streak"); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
-    log("checkin", { user: u.key, day: u.streak.day, credited: credited.length });
+    log("checkin", { user: u.key, brandId: B.id, day: st.day, credited: credited.length });
     save();
-    return { already: false, day: u.streak.day, credited, me: publicUser(u) };
+    return { already: false, day: st.day, credited, me: publicUser(u, B) };
   },
 
   // ----- Ads: serve → play → (click) → complete. Points only after the full length has passed since "play". -----
   "POST /api/ads/start": (_, b, ctx) => {
-    const u = requireUser(ctx);
+    const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B);
     limit(`ads:${u.key}`, 30, 60_000);
-    const today = dayIST();
-    if (u.ads?.day === today && u.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
-    const live = db.ads.filter((a) => a.status === "active");
+    const today = dayIn(B.timeZone);
+    if (W.ads?.day === today && W.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
+    const live = B.ads.filter((a) => a.status === "active");
     if (!live.length) fail(404, "No ads right now. Check back later.");
     const ad = live[crypto.randomInt(live.length)];
     const viewId = crypto.randomBytes(12).toString("hex");
     for (const [id, v] of adViews) if (Date.now() - v.t > 30 * 60_000) adViews.delete(id); // forget stale views
-    adViews.set(viewId, { user: u.key, adId: ad.id, t: Date.now(), playedAt: null, clicked: false, done: false });
+    adViews.set(viewId, { user: u.key, brandId: B.id, adId: ad.id, t: Date.now(), playedAt: null, clicked: false, done: false });
     ad.stats.impressions++;
     log("ad_served", { user: u.key, adId: ad.id });
     save();
-    const points = activeJoins(u).map((id) => contestById(id)).filter((c) => (c.scoring.ad || 0) > 0).map((c) => ({ contest: c.name, points: c.scoring.ad }));
+    const points = activeJoins(u, B).map((id) => contestById(id)).filter((c) => (c.scoring.ad || 0) > 0).map((c) => ({ contest: c.name, points: c.scoring.ad }));
     return { viewId, seconds: ad.seconds, points, ad: { name: ad.name, source: ad.source, network: ad.network || null, creative: ad.creative } };
   },
   "POST /api/ads/play": (_, b, ctx) => {
     const u = requireUser(ctx);
     const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired. Start another one.");
     if (v.user !== u.key) fail(403, "This isn't your ad view");
-    if (!v.playedAt) { v.playedAt = Date.now(); const ad = db.ads.find((a) => a.id === v.adId); if (ad) { ad.stats.plays++; save(); } }
+    if (!v.playedAt) { v.playedAt = Date.now(); const ad = brandById(v.brandId).ads.find((a) => a.id === v.adId); if (ad) { ad.stats.plays++; save(); } }
     return { ok: true };
   },
   "POST /api/ads/click": (_, b, ctx) => {
     const u = requireUser(ctx);
     const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired");
     if (v.user !== u.key) fail(403, "This isn't your ad view");
-    const ad = db.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
+    const ad = brandById(v.brandId).ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
     if (!v.clicked) { v.clicked = true; ad.stats.clicks++; log("ad_clicked", { user: u.key, adId: ad.id }); save(); }
     return { url: ad.creative.url };
   },
@@ -909,31 +890,35 @@ const routes = {
     const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired. Start another one.");
     if (v.user !== u.key) fail(403, "This isn't your ad view");
     if (v.done) fail(400, "Points for this ad were already added");
-    const ad = db.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
+    const B = brandById(v.brandId), W = walletOf(u, B);
+    const ad = B.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
     if (!v.playedAt || Date.now() - v.playedAt < ad.seconds * 1000 - 500) fail(400, "Watch the ad to the end to earn points");
-    const today = dayIST();
-    if (u.ads?.day !== today) u.ads = { day: today, count: 0 };
-    if (u.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
+    const today = dayIn(B.timeZone);
+    if (W.ads?.day !== today) W.ads = { day: today, count: 0 };
+    if (W.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
     v.done = true;
-    u.ads.count++;
+    W.ads.count++;
     u.stats.adsWatched = (u.stats.adsWatched || 0) + 1;
     ad.stats.completions++;
     const credited = [];
-    for (const id of activeJoins(u)) {
+    for (const id of activeJoins(u, B)) {
       const c = contestById(id);
       const pts = c.scoring.ad || 0;
       if (pts > 0) { credit(u, c, pts, `Watched ad: ${ad.creative.headline}`, "ad"); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
-    log("ad_completed", { user: u.key, adId: ad.id, credited: credited.length });
+    log("ad_completed", { user: u.key, brandId: B.id, adId: ad.id, credited: credited.length });
     save();
-    return { credited, me: publicUser(u) };
+    return { credited, me: publicUser(u, B) };
   },
 
   // My Profile → game history: the player's own recent activity (points, joins, quiz, ads, coins), newest first.
   // Read from the activity log the server keeps in memory (newest 5,000 lines across all players).
   "GET /api/me/history": (_, b, ctx) => {
-    const u = requireUser(ctx);
+    const u = requireUser(ctx), B = ctx.brand;
     const cn = (id) => db.contests.find((c) => c.id === id)?.name || "a contest";
+    // This brand's lines only: contest lines by the contest's brand, others by the brandId they were logged with
+    // (lines from before brands existed have none and show on every brand).
+    const mine = (e) => e.contestId ? db.contests.find((c) => c.id === e.contestId)?.brandId === B.id : !e.brandId || e.brandId === B.id;
     const text = {
       points: (e) => ({ icon: "⭐", text: e.reason, points: e.points, contest: cn(e.contestId) }),
       joined: (e) => ({ icon: "🏅", text: `Joined ${cn(e.contestId)}`, coins: e.fee ? -e.fee : 0 }),
@@ -942,42 +927,43 @@ const routes = {
       prize_paid: (e) => ({ icon: "🏆", text: `Prize: #${e.rank} in ${cn(e.contestId)}`, coins: e.coins }),
       checkin: (e) => ({ icon: "🔥", text: `Day ${e.day} login streak` }),
       ad_completed: () => ({ icon: "📺", text: "Watched an ad to the end" }),
-      registered: () => ({ icon: "👋", text: "Joined Credexon League: +500 welcome coins", coins: 500 }),
+      registered: () => ({ icon: "👋", text: "Joined Credexon League" }),
+      wallet_opened: (e) => ({ icon: "👋", text: `Welcome to ${B.name} League: +${e.coins} welcome coins`, coins: e.coins }),
     };
     const items = [];
     for (let i = db.events.length - 1; i >= 0 && items.length < 60; i--) {
       const e = db.events[i];
-      if (e.user === u.key && text[e.type]) items.push({ t: e.t, type: e.type, ...text[e.type](e) });
+      if (e.user === u.key && text[e.type] && mine(e)) items.push({ t: e.t, type: e.type, ...text[e.type](e) });
     }
     return { items };
   },
 
   "POST /api/redeem": (_, b, ctx) => {
-    const u = requireUser(ctx);
-    const item = db.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
+    const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B);
+    const item = B.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
     if (item.stock <= 0) fail(400, "Out of stock");
-    if (u.coins < item.cost) fail(400, `Need ${item.cost - u.coins} more coins`);
-    u.coins -= item.cost; u.stats.coinsSpent += item.cost; item.stock--;
+    if (W.coins < item.cost) fail(400, `Need ${item.cost - W.coins} more coins`);
+    W.coins -= item.cost; u.stats.coinsSpent += item.cost; item.stock--;
     const code = "CRX-" + crypto.randomBytes(3).toString("hex").toUpperCase();
-    u.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued" });
-    if (item.grantsPass) u.hasVipPass = true;
-    u.history.unshift({ t: Date.now(), what: `Redeemed: ${item.name}`, coins: -item.cost });
-    log("redeemed", { user: u.key, itemId: item.id, coins: item.cost });
+    W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued" });
+    if (item.grantsPass) W.hasVipPass = true;
+    W.history.unshift({ t: Date.now(), what: `Redeemed: ${item.name}`, coins: -item.cost });
+    log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, coins: item.cost });
     save();
-    return { me: publicUser(u), code };
+    return { me: publicUser(u, B), code };
   },
 };
 
 // Player boards across all contests. Each one also says where the signed-in player stands, even outside the top 5.
 const PLAYER_BOARDS = {
   mostPoints: (u) => u.stats.pointsEarned,
-  rewards: (u) => u.stats.coinsEarned - WELCOME_COINS, // coins won from contest prizes (the Rewards leaderboard)
+  rewards: (u) => u.stats.coinsEarned - WELCOME_COINS * Object.keys(u.wallets || {}).length, // coins won from contest prizes (the Rewards leaderboard)
   mostQuizPlays: (u) => u.stats.quizPlays,
-  longestStreak: (u) => u.streak?.best || 0,
+  longestStreak: (u) => Math.max(0, ...Object.values(u.wallets || {}).map((w) => w.streak?.best || 0)),
 };
 // Each board's full ranking is worked out once per change (like contest leaderboards) and reused.
 let generalCache = { v: -1, boards: new Map() };
-function generalLeaderboard(me = null) {
+function generalLeaderboard(me = null, B) {
   const users = Object.values(db.users);
   if (generalCache.v !== changes) generalCache = { v: changes, boards: new Map() };
   const ranked = (fn) => {
@@ -986,7 +972,7 @@ function generalLeaderboard(me = null) {
   };
   const top = (fn, n = 5) => ranked(fn).slice(0, n).map(({ user, ...r }) => ({ ...r, you: Boolean(me && user === me.key) }));
   const mine = (fn) => { if (!me) return null; const all = ranked(fn); const i = all.findIndex((r) => r.user === me.key); return i < 0 ? { rank: null, value: fn(me), of: all.length } : { rank: i + 1, value: all[i].value, of: all.length }; };
-  const prods = db.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: db.productStats[p.id] }));
+  const prods = B.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: B.productStats[p.id] }));
   return {
     ...Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, top(fn)])),
     mine: me ? Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, mine(fn)])) : null,
@@ -999,11 +985,13 @@ function generalLeaderboard(me = null) {
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
 Object.assign(routes, {
-  "GET /api/admin/overview": () => {
+  // Admin pages show one brand: the X-Brand header (Step 2 adds a brand picker), else the default brand.
+  "GET /api/admin/overview": (q, b, ctx) => {
+    const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
     const users = Object.values(db.users);
-    const ev = db.events;
+    const ev = db.events.filter((e) => e.contestId ? ids.has(e.contestId) : !e.brandId || e.brandId === B.id);
     const count = (t) => ev.filter((e) => e.type === t).length;
-    const ai = db.aiUsage;
+    const ai = db.aiUsage.filter((a) => !a.brandId || a.brandId === B.id);
     const quizDone = ev.filter((e) => e.type === "quiz_completed");
     const lastSeen = {};
     for (const e of ev) if (e.user) lastSeen[e.user] = e.t;
@@ -1012,7 +1000,7 @@ Object.assign(routes, {
       aiReady: Boolean(process.env.ANTHROPIC_API_KEY),
       totals: {
         users: users.length,
-        liveContests: db.contests.filter((c) => c.status === "live").length,
+        liveContests: contests.filter((c) => c.status === "live").length,
         joins: count("joined"),
         quizPlays: count("quiz_started"),
         avgQuizScore: quizDone.length ? Math.round((quizDone.reduce((s, e) => s + e.correct / e.total, 0) / quizDone.length) * 100) : null,
@@ -1022,7 +1010,7 @@ Object.assign(routes, {
         redemptions: count("redeemed"),
         reviews: ev.filter((e) => e.type === "action" && e.action === "review").length,
       },
-      contests: db.contests.map((c) => {
+      contests: contests.map((c) => {
         const ce = ev.filter((e) => e.contestId === c.id);
         const lb = standings(c);
         const firstReal = lb.find((p) => p.user);
@@ -1036,12 +1024,12 @@ Object.assign(routes, {
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: ce.filter((e) => e.type === "quiz_started" && e.source === "pool").length },
         };
       }),
-      users: users.map((u) => ({ name: u.name, email: u.email || "(demo, no sign-in)", coins: u.coins, contests: Object.keys(u.joined).length, ...u.stats, joinedAt: u.createdAt, lastSeen: lastSeen[u.key] || u.createdAt }))
+      users: users.map((u) => ({ name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...u.stats, joinedAt: u.createdAt, lastSeen: lastSeen[u.key] || u.createdAt }))
         .sort((a, b) => b.pointsEarned - a.pointsEarned),
-      products: routes["GET /api/state"]({}, {}, {}).products,
-      shop: db.shop,
+      products: routes["GET /api/state"]({}, {}, { brand: B }).products,
+      shop: B.shop,
       // Ads: est. revenue only for network campaigns (completed views × eCPM ÷ 1,000; simulated network).
-      ads: db.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
+      ads: B.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
         completionRate: a.stats.plays ? a.stats.completions / a.stats.plays : null, ctr: a.stats.impressions ? a.stats.clicks / a.stats.impressions : null })),
       adDailyCap: AD_DAILY_CAP,
       ai: {
@@ -1053,12 +1041,13 @@ Object.assign(routes, {
         recent: ai.slice(-10).reverse(),
       },
       recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
-      topics: TOPICS, difficulties: DIFFICULTIES, actions: ACTIONS, currencies: CURRENCIES, brand: { ...db.brand, symbol: CURRENCIES[db.brand.currency] },
+      topics: TOPICS, difficulties: DIFFICULTIES, actions: ACTIONS, currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
+      brands: Object.values(db.brands).map((x) => ({ id: x.id, name: x.name })),
     };
   },
 
   // Create or update a contest (brand launches contests here).
-  "POST /api/admin/contest": (_, b) => {
+  "POST /api/admin/contest": (_, b, ctx) => {
     const isNew = !b.id;
     const c = isNew ? null : contestById(b.id);
     const name = String(b.name || "").trim() || fail(400, "Contest needs a name");
@@ -1079,7 +1068,7 @@ Object.assign(routes, {
     fields.tag = `${entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS"} · ${days} days`;
     if (isNew) {
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) + "-" + crypto.randomBytes(2).toString("hex");
-      db.contests.push({ id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
+      db.contests.push({ id, brandId: ctx.brand.id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
       log("contest_launched", { contestId: id });
     } else {
       Object.assign(c, fields);
@@ -1142,67 +1131,73 @@ Object.assign(routes, {
   },
 
   // Brand profile editor: the only brand facts the AI quiz may use.
-  "POST /api/admin/brand": (_, b) => {
+  "POST /api/admin/brand": (_, b, ctx) => {
+    const B = ctx.brand;
     const facts = (Array.isArray(b.facts) ? b.facts : String(b.facts || "").split("\n"))
       .map((f) => String(f).trim().slice(0, 240)).filter(Boolean).slice(0, 40);
     if (facts.length < 3) fail(400, "Add at least 3 brand facts (one per line)");
-    db.brand.name = String(b.name || "").trim().slice(0, 40) || db.brand.name;
-    db.brand.industry = String(b.industry || "").trim().slice(0, 100) || db.brand.industry;
-    if (CURRENCIES[b.currency]) db.brand.currency = b.currency;
-    db.brand.market = String(b.market || "").trim().slice(0, 40) || db.brand.market;
-    db.brand.facts = facts;
-    clearPools();
-    log("brand_updated", { facts: facts.length });
+    B.name = String(b.name || "").trim().slice(0, 40) || B.name;
+    B.industry = String(b.industry || "").trim().slice(0, 100) || B.industry;
+    if (CURRENCIES[b.currency]) B.currency = b.currency;
+    if (b.timeZone && validTz(b.timeZone)) B.timeZone = b.timeZone;
+    B.market = String(b.market || "").trim().slice(0, 40) || B.market;
+    B.facts = facts;
+    clearPools(B);
+    log("brand_updated", { brandId: B.id, facts: facts.length });
     save();
     return { ok: true };
   },
 
   // Product catalog editor: products players review/rate/buy, and the brand quiz's product facts.
-  "POST /api/admin/product": (_, b) => {
+  "POST /api/admin/product": (_, b, ctx) => {
+    const B = ctx.brand;
     const name = String(b.name || "").trim().slice(0, 60) || fail(400, "Product needs a name");
     const fields = {
       name, emoji: String(b.emoji || "🛍️").slice(0, 4), price: num(b.price),
       category: String(b.category || "Products").trim().slice(0, 30), details: String(b.details || "").trim().slice(0, 400),
     };
-    if (b.id) Object.assign(db.products.find((x) => x.id === b.id) || fail(404, "Product not found"), fields);
+    if (b.id) Object.assign(B.products.find((x) => x.id === b.id) || fail(404, "Product not found"), fields);
     else {
       const id = "p" + crypto.randomBytes(3).toString("hex");
-      db.products.push({ id, ...fields });
-      db.productStats[id] = { reviews: 0, ratings: [], purchases: 0 };
+      B.products.push({ id, ...fields });
+      B.productStats[id] = { reviews: 0, ratings: [], purchases: 0 };
     }
-    clearPools();
-    log(b.id ? "product_updated" : "product_added", { item: name });
+    clearPools(B);
+    log(b.id ? "product_updated" : "product_added", { brandId: B.id, item: name });
     save();
     return { ok: true };
   },
 
-  "POST /api/admin/product/delete": (_, b) => {
-    const i = db.products.findIndex((x) => x.id === b.id);
+  "POST /api/admin/product/delete": (_, b, ctx) => {
+    const B = ctx.brand;
+    const i = B.products.findIndex((x) => x.id === b.id);
     if (i < 0) fail(404, "Product not found");
-    if (db.products.length <= 1) fail(400, "Keep at least one product");
-    log("product_removed", { item: db.products[i].name });
-    delete db.productStats[db.products[i].id];
-    db.products.splice(i, 1);
-    clearPools();
+    if (B.products.length <= 1) fail(400, "Keep at least one product");
+    log("product_removed", { brandId: B.id, item: B.products[i].name });
+    delete B.productStats[B.products[i].id];
+    B.products.splice(i, 1);
+    clearPools(B);
     save();
     return { ok: true };
   },
 
-  "POST /api/admin/shop": (_, b) => {
+  "POST /api/admin/shop": (_, b, ctx) => {
+    const B = ctx.brand;
     const name = String(b.name || "").trim() || fail(400, "Item needs a name");
     const fields = { name, category: String(b.category || "Products").slice(0, 20), emoji: String(b.emoji || "🎁").slice(0, 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
-    if (b.id) Object.assign(db.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
-    else db.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
+    if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
+    else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
     log(b.id ? "shop_item_updated" : "shop_item_added", { item: name });
     save();
     return { ok: true };
   },
 
-  "POST /api/admin/shop/delete": (_, b) => {
-    const i = db.shop.findIndex((x) => x.id === b.id);
+  "POST /api/admin/shop/delete": (_, b, ctx) => {
+    const B = ctx.brand;
+    const i = B.shop.findIndex((x) => x.id === b.id);
     if (i < 0) fail(404, "Item not found");
-    log("shop_item_removed", { item: db.shop[i].name });
-    db.shop.splice(i, 1);
+    log("shop_item_removed", { brandId: B.id, item: B.shop[i].name });
+    B.shop.splice(i, 1);
     save();
     return { ok: true };
   },
@@ -1212,7 +1207,7 @@ Object.assign(routes, {
     const code = String(b.code || "");
     const status = b.status === "issued" ? "issued" : "used";
     for (const u of Object.values(db.users)) {
-      const k = u.coupons.find((x) => x.code === code);
+      const k = Object.values(u.wallets || {}).flatMap((w) => w.coupons).find((x) => x.code === code);
       if (!k) continue;
       k.status = status;
       k.usedAt = status === "used" ? Date.now() : null;
@@ -1226,7 +1221,8 @@ Object.assign(routes, {
   // Launch or edit an ad campaign. source "network": served by a partner ad network (simulated; eCPM = what the
   // network would pay per 1,000 completed views). source "own": the brand's own ad (a card built here, or an image
   // or video at an https link). Links must be https.
-  "POST /api/admin/ad": (_, b) => {
+  "POST /api/admin/ad": (_, b, ctx) => {
+    const B = ctx.brand;
     const https = (v, what) => { const x = String(v || "").trim(); if (!x) return ""; try { const u = new URL(x); if (u.protocol !== "https:") throw 0; return u.href; } catch { fail(400, `${what} must be an https:// link`); } };
     const name = String(b.name || "").trim().slice(0, 60) || fail(400, "Campaign needs a name");
     const source = b.source === "network" ? "network" : "own";
@@ -1239,14 +1235,14 @@ Object.assign(routes, {
     };
     if (type !== "card" && !creative.media) fail(400, "Add the https link of the image or video");
     const fields = { name, source, network: source === "network" ? "Demo Ad Network (simulated)" : null, seconds: Math.min(30, Math.max(5, num(b.seconds, 15))), ecpm: source === "network" ? Math.min(50, Number(b.ecpm) >= 0 ? Number(b.ecpm) : 8) : 0, creative };
-    if (b.id) Object.assign(db.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found"), fields);
-    else db.ads.unshift({ id: "ad-" + crypto.randomBytes(4).toString("hex"), status: "active", stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: Date.now(), ...fields });
+    if (b.id) Object.assign(B.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found"), fields);
+    else B.ads.unshift({ id: "ad-" + crypto.randomBytes(4).toString("hex"), status: "active", stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: Date.now(), ...fields });
     log(b.id ? "ad_updated" : "ad_launched", { name });
     save();
     return { ok: true };
   },
-  "POST /api/admin/ad/status": (_, b) => {
-    const ad = db.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found");
+  "POST /api/admin/ad/status": (_, b, ctx) => {
+    const ad = ctx.brand.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found");
     ad.status = b.status === "paused" ? "paused" : "active";
     log("ad_" + ad.status, { name: ad.name });
     save();
@@ -1256,28 +1252,30 @@ Object.assign(routes, {
   // Reports: the coins economy, every coupon with its status, and points given per Earn action per contest.
   // Worked out from what each player record keeps (wallet history, coupons) and per-contest tallies, so nothing
   // depends on how much of the activity log is in memory.
-  "GET /api/admin/reports": () => {
-    const users = Object.values(db.users);
+  "GET /api/admin/reports": (q, b, ctx) => {
+    const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
+    const users = Object.values(db.users).filter((u) => u.wallets?.[B.id]);
+    const W = (u) => u.wallets[B.id];
     const kindOf = (h) => h.what === "Welcome bonus" ? "welcome" : h.what.startsWith("Prize") ? "prizes"
       : h.what.startsWith("Redeemed") ? "shop" : h.what.startsWith("Entry fee") ? "entryFees" : h.coins > 0 ? "otherIn" : "otherOut";
     const coins = { welcome: 0, prizes: 0, otherIn: 0, shop: 0, entryFees: 0, otherOut: 0, inWallets: 0 };
     const days = {};
     for (const u of users) {
-      coins.inWallets += u.coins;
-      for (const h of u.history || []) {
+      coins.inWallets += W(u).coins;
+      for (const h of W(u).history || []) {
         const k = kindOf(h);
         coins[k] += Math.abs(h.coins);
-        const d = (days[dayIST(h.t)] ??= { given: 0, spent: 0 });
+        const d = (days[dayIn(B.timeZone, h.t)] ??= { given: 0, spent: 0 });
         if (h.coins > 0) d.given += h.coins; else d.spent -= h.coins;
       }
     }
-    const shopCost = Object.fromEntries(db.shop.map((x) => [x.name, x.cost]));
-    const coupons = users.flatMap((u) => (u.coupons || []).map((k) => ({
+    const shopCost = Object.fromEntries(B.shop.map((x) => [x.name, x.cost]));
+    const coupons = users.flatMap((u) => (W(u).coupons || []).map((k) => ({
       code: k.code, item: k.name, cost: k.cost ?? shopCost[k.name] ?? null, t: k.t, status: k.status || "issued", usedAt: k.usedAt || null,
       player: u.name, email: u.email || "",
     }))).sort((a, b) => b.t - a.t);
     const kinds = ["quiz", "streak", ...Object.keys(ACTIONS).filter((k) => !["quiz_correct", "quiz_perfect", "streak"].includes(k))];
-    const earn = db.contests.map((c) => ({ id: c.id, name: c.name, status: c.status, tally: c.tally || {} }));
+    const earn = contests.map((c) => ({ id: c.id, name: c.name, status: c.status, tally: c.tally || {} }));
     return {
       coins: { ...coins, given: coins.welcome + coins.prizes + coins.otherIn, spent: coins.shop + coins.entryFees + coins.otherOut },
       days: Object.entries(days).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 14).map(([day, v]) => ({ day, ...v })),
@@ -1292,9 +1290,9 @@ Object.assign(routes, {
         purchases: users.reduce((s, u) => s + (u.stats.purchases || 0), 0),
         quizPlays: users.reduce((s, u) => s + (u.stats.quizPlays || 0), 0),
         adsWatched: users.reduce((s, u) => s + (u.stats.adsWatched || 0), 0),
-        playersWithStreak: users.filter((u) => u.streak?.last).length,
+        playersWithStreak: users.filter((u) => W(u).streak?.last).length,
       },
-      winners: db.contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: c.winners || [] })),
+      winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: c.winners || [] })),
     };
   },
 
@@ -1303,7 +1301,7 @@ Object.assign(routes, {
     limit(`preview:${ctx.user.key}`, 10, 60 * 60_000);
     const topic = TOPICS[b.topic] ? b.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.difficulty) ? b.difficulty : "mixed";
-    const questions = await generateQuiz({ topic, difficulty, count: Math.min(10, Math.max(3, num(b.questions, 5))), purpose: "admin_preview" });
+    const questions = await generateQuiz({ brand: ctx.brand, topic, difficulty, count: Math.min(10, Math.max(3, num(b.questions, 5))), purpose: "admin_preview" });
     return { questions };
   },
 
@@ -1390,7 +1388,8 @@ const server = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (!handler) { res.writeHead(404); return res.end(JSON.stringify({ error: "Not found" })); }
     const cookies = [];
-    const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c) };
+    const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c),
+      brand: brandById(String(req.headers["x-brand"] || url.searchParams.get("brand") || "")) }; // which brand's League this page is
     try {
       limit(`api:ip:${ctx.ip}`, API_PER_IP_PER_MIN, 60_000); // general cap per connection (a class shares one)
       if (req.method === "POST") {

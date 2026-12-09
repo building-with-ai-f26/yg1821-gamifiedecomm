@@ -24,6 +24,7 @@ Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, f
 | File | What it does |
 | --- | --- |
 | `server.js` | HTTP server, routes, game rules, admin API, quiz generation and pools |
+| `lib/brands.js` | Seed data for the demo brands (GlowCart, Apple) |
 | `lib/quiz.js` | Quiz prompt (versions v1 and v2), output schema, category mix, question checks |
 | `lib/auth.js` | Magic-link tokens, session cookies, Brevo email, admin password hashing (scrypt) |
 | `lib/store.js` | Neon Postgres or local-file storage (state row + log lines) |
@@ -86,7 +87,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `POST /api/checkin` | Daily login streak check-in |
 | `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server) |
 | `POST /api/redeem` | Spend coins in the Rewards Shop |
-| `POST /api/ads/start`, `/api/ads/play`, `/api/ads/click`, `/api/ads/complete` | Watch a sponsored ad (simulated). Start serves an active campaign (impression); play starts the timer; click returns the ad's https link; complete gives points only after the ad's full length since play, once per view, max 5 a day per player (India time) |
+| `POST /api/ads/start`, `/api/ads/play`, `/api/ads/click`, `/api/ads/complete` | Watch a sponsored ad (simulated). Start serves an active campaign (impression); play starts the timer; click returns the ad's https link; complete gives points only after the ad's full length since play, once per view, max 5 a day per player per brand (the brand's time zone) |
 | `GET /api/me/history` | My Profile game history: the player's own recent activity from the in-memory log (newest 60 lines) |
 
 **Admin** (every `/api/admin/*` route needs a signed-in email in `ADMIN_EMAILS`: 401 signed out, 403 otherwise): `GET overview`, `GET reports` (coins economy, coupons with status, points per Earn action per contest, winners), `POST coupon` (mark a coupon used/issued), `POST ad` (launch/edit an ad campaign: own or partner network, card/image/video, https links only), `POST ad/status` (pause/resume), `POST contest` (create/edit), `POST contest/end`, `POST contest/demo-players` (sample players tagged Demo: no rank, never paid), `POST pool/refill`, `GET questions?id=` (a contest's pool questions with answers and per-question play stats), `POST brand` (name, industry, market, currency USD/GBP/INR, facts), `POST product`, `POST product/delete`, `POST shop`, `POST shop/delete`, `POST quiz-preview`, `POST reset` (disabled live).
@@ -95,7 +96,8 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 
 - **Points** belong to one contest; **coins** are the wallet. Earn actions credit every joined live contest whose `scoring[action] > 0`; quiz points go only to the contest played.
 - **Max 5 live contests** per player (`MAX_ACTIVE_CONTESTS`).
-- **Login streak:** consecutive days (India time). Day 1 = the contest's `scoring.streak` value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5/10/15/25, as in the Credexon scoring sheet); a contest joined later the same day also gets that day's bonus; days 2/4/6 keep the streak; after day 7 it restarts.
+- **Brands (data version 9):** `db.brands[id]` = profile (name, industry, market, currency, timeZone, facts, theme), `products`, `productStats`, `shop`, `ads`; `db.defaultBrand`; each contest has `brandId`; each player has `wallets[brandId]` (coins, coupons, hasVipPass, streak, ads, history). Every API call works on one brand: header `X-Brand: <id>` (or `?brand=`), else the default. The one-time v9 migration turns the old single brand into `brands.<its id>`, rebuilds GlowCart from seed, links contests and moves each player's coins into a wallet.
+- **Login streak:** consecutive days in the brand's time zone, kept per brand wallet. Day 1 = the contest's `scoring.streak` value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5/10/15/25, as in the Credexon scoring sheet); a contest joined later the same day also gets that day's bonus; days 2/4/6 keep the streak; after day 7 it restarts.
 - **Quiz:** 5 questions, mix = 3 brand + 1 industry + 1 general; brand questions only from the brand facts and catalog; answers shuffled on the server; ready-made sets in `db.pools` (6 per contest, retired after 25 plays, cleared when brand facts or catalog change).
 - **Contest end:** `endContest()` pays coin prizes by rank to real players and saves them on the contest (`winners`); runs automatically when `endsAt` passes.
 - **Reports:** `credit()` counts points per contest by kind (`tally`: quiz, streak and each Earn action); coins and coupons are read from each player's wallet history and coupons, so Reports don't depend on the in-memory activity log.
