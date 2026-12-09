@@ -140,7 +140,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 13,
+    version: 14,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -238,6 +238,16 @@ async function load() {
     for (const u of Object.values(db.users)) for (const [brandId, W] of Object.entries(u.wallets || {}))
       keepLog("ledger", { t: Date.now(), user: u.key, brandId, amount: W.coins, balance: W.coins, kind: "opening", what: "Opening balance (ledger started)" });
     db.version = 13;
+  }
+  // v14: Apple's shop still held GlowCart's seed items (s1-s7, carried over when brands were split on Dec 8). Replace
+  // them with Apple's own seed items, only if every item is still one of GlowCart's. Coupons players already hold stay.
+  if (db.version < 14) {
+    const A = db.brands.apple, glow = new Set(["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
+    if (A?.shop?.length && A.shop.every((i) => glow.has(i.id))) {
+      A.shop = appleBrand().shop;
+      keepLog("events", { t: Date.now(), type: "shop_replaced", brandId: "apple", why: "GlowCart seed items" }); // not log(): brand events aren't set up yet while loading
+    }
+    db.version = 14;
   }
   save();
 }

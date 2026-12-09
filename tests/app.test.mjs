@@ -585,7 +585,7 @@ test("brands: one-time migration keeps every contest, player and coin", async ()
   const old = {
     version: 8, brand: { name: "Apple", industry: "Tech", market: "the United States", currency: "USD", facts: ["a", "b", "c"] },
     products: [{ id: "x1", name: "iPhone 16", emoji: "📱", price: 799, category: "iPhone", details: "" }], productStats: { x1: { reviews: 2, ratings: [5], purchases: 1 } },
-    shop: [{ id: "s9", name: "Coupon", category: "Coupons", emoji: "🏷️", cost: 100, stock: 5 }], ads: [], pools: {}, loginTokens: {}, loginCodes: {}, sessions: {}, aiTotals: { calls: 0, ok: 0, costUSD: 0, okMs: 0 },
+    shop: [{ id: "s1", name: "₹250 GlowCart Voucher", category: "Coupons", emoji: "🎫", cost: 300, stock: 100 }, { id: "s7", name: "VIP Contest Entry Pass", category: "Passes", emoji: "🏆", cost: 400, stock: 50, grantsPass: true }], ads: [], pools: {}, loginTokens: {}, loginCodes: {}, sessions: {}, aiTotals: { calls: 0, ok: 0, costUSD: 0, okMs: 0 },
     contests: [
       { id: "winter", name: "GlowCart Winter League", status: "ended", endsAt: 1, desc: "", entry: { type: "free", fee: 0 }, prizes: [], scoring: { ad: 0, streak: 0 }, quiz: { enabled: false, topic: "mix" }, seedPlayers: [], tally: {} },
       { id: "apple-trivia", name: "Apple Trivia Live", status: "live", endsAt: Date.now() + 86_400_000, desc: "", entry: { type: "free", fee: 0 }, prizes: [], scoring: { ad: 0, streak: 0 }, quiz: { enabled: false, topic: "mix" }, seedPlayers: [], tally: {} },
@@ -595,10 +595,16 @@ test("brands: one-time migration keeps every contest, player and coin", async ()
   fs.writeFileSync(file, JSON.stringify(old));
   const env = { ...process.env, PORT: String(port), HOST: "127.0.0.1", DB_FILE: file, NODE_ENV: "test", APP_URL: base, DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: ADMIN, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW) };
   const srv = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
-  await new Promise((ok) => srv.stdout.on("data", (d) => String(d).includes("running") && ok()));
+  let errOut = "";
+  srv.stderr.on("data", (d) => { errOut += d; });
+  // Fail at once if the server crashes while migrating (instead of waiting forever for "running").
+  await new Promise((ok, no) => { srv.stdout.on("data", (d) => String(d).includes("running") && ok()); srv.on("exit", (code) => no(new Error(`server exited (${code}) while migrating:\n${errOut.slice(0, 800)}`))); });
   srv.kill("SIGTERM"); await new Promise((r) => srv.on("exit", r));
   const db = JSON.parse(fs.readFileSync(file, "utf8"));
+  const ledger = fs.readFileSync(file + ".log.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((x) => x.kind === "ledger").map((x) => x.data);
   fs.rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(db.brands.apple.shop.map((i) => i.id), ["as1", "as2"], "v14: GlowCart's seed items in Apple's shop become Apple's own");
+  assert.deepEqual(ledger.map((l) => [l.user, l.brandId, l.kind, l.balance]), [["u_old", "apple", "opening", 735]], "v13: one opening ledger line per wallet");
   assert.deepEqual(Object.keys(db.brands).sort(), ["amazon", "apple", "bonobos", "glowcart", "nike", "reformation"]);
   assert.ok(db.contests.some((c) => c.id === "nike-trivia" && c.brandId === "nike" && c.status === "live"), "v10 adds the demo brands' contests");
   assert.equal(db.defaultBrand, "apple");
