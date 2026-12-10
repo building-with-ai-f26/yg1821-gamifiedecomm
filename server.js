@@ -146,7 +146,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 14,
+    version: 15,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -257,6 +257,22 @@ async function load() {
       keepLog("events", { t: Date.now(), type: "shop_replaced", brandId: "apple", why: "GlowCart seed items" }); // not log(): brand events aren't set up yet while loading
     }
     db.version = 14;
+  }
+  // v15 (Dec 9 QA, S-01): remove the 7 test accounts the security tests left on the live database (Dec 2, when a laptop
+  // copy pointed at it). Exact emails only; their sessions go too, and they leave any saved winners list. Approved by
+  // the owner on Dec 9. A database without these accounts (every local copy, every test) is not changed.
+  if (db.version < 15) {
+    const gone = new Set(["admin@test.example",
+      ...["1795402708427", "1795404156264", "1795404822616"].flatMap((n) => [`player.a.${n}@test.example`, `player.b.${n}@test.example`])]);
+    const keys = new Set(Object.values(db.users).filter((u) => gone.has(u.email)).map((u) => u.key));
+    if (keys.size) {
+      for (const k of keys) { delete db.users[k]; markUser({ key: k }); }
+      for (const [h, s] of Object.entries(db.sessions)) if (keys.has(s.user)) dropSession(h);
+      for (const c of db.contests) if (Array.isArray(c.winners)) c.winners = c.winners.filter((w) => !keys.has(w.user));
+      keepLog("events", { t: Date.now(), type: "test_players_removed", count: keys.size });
+      console.log(`[migrate] removed ${keys.size} test account(s) left by the Dec 2 security tests`);
+    }
+    db.version = 15;
   }
   save();
   // Migrations may have changed any row: compare them all once (expected, not "unmarked") and save, before the server

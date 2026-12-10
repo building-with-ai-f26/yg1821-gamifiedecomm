@@ -15,7 +15,7 @@
 - **AI cost and token report:** `npm run usage`
 - **Reset demo data (local only):** stop the server and delete `data/db.json`, or use "Reset demo data" in the admin panel (disabled on the live site)
 - **Run security tests:** start a local copy with `BREVO_API_KEY=` (so no real emails go out), then `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<an ADMIN_EMAILS address> node tests/security-test.mjs` (add `--with-ai` for the quiz-ownership check; one AI call). Live site, safe checks only: `BASE_URL=https://credexon-league.onrender.com node tests/security-test.mjs --live`
-- **Run game-rule tests:** `npm test` (58 tests on a throwaway database; no AI calls, no emails; `TEST_DATABASE_URL=<local Postgres>` runs them on Postgres)
+- **Run game-rule tests:** `npm test` (63 tests on a throwaway database; no AI calls, no emails; `TEST_DATABASE_URL=<local Postgres>` runs them on Postgres)
 - **Run the load test:** `npm run load -- --brands 20 --players 5000 --vus 200 --seconds 60` (throwaway database, 100,000 players, 200 playing at once; `--pg <local url>` for a local Postgres, `--app <dir>` to compare another commit). Run it before and after changes to storage or anything every request touches
 - **Run the speed test:** `npm run speed -- --players 5000` (throwaway database filled with fake players; prints save size, page-load and Earn-action times). Run it before and after changes to storage, leaderboards or `/api/state`
 - **Run the quiz eval:** `npm run eval -- --prompt v2` (or `v1` for the Build 3 prompt); about $0.13 a run. Rubric and results: `evals/README.md`

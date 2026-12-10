@@ -79,7 +79,7 @@ if (!LIVE) {
   await call("/api/profile", { cookie: A.cookie, body: { name: aName } });
   r = await call("/api/profile", { cookie: B.cookie, body: { name: aName } });
   check("B can't take A's display name (409)", r.status === 409, `got ${r.status}`);
-  r = await call("/api/profile", { cookie: B.cookie, body: { name: "vishal" } });
+  r = await call("/api/profile", { cookie: B.cookie, body: { name: "Vikram L" } }); // a seeded demo player
   check("B can't copy a leaderboard player's name (409)", r.status === 409, `got ${r.status}`);
   r = await call("/api/admin/overview", { cookie: B.cookie });
   check("Non-admin player refused from admin API (403)", r.status === 403, `got ${r.status}`);

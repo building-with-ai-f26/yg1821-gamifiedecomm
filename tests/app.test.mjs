@@ -1039,6 +1039,26 @@ test("new players get a 'Player 12345' name, never their email; old email-based 
   assert.equal((await call("/api/profile", { name: "Legacy Pro" }, old)).status, 200);
   assert.ok((await board()).includes("Legacy Pro"));
 });
+test("the one-time cleanup removes only the 7 named test accounts, with their sessions and winner rows (S-01)", async () => {
+  const target = await player("player.a.1795402708427@test.example");
+  const keep = await player("player.a.1795402708428@test.example"); // one digit off: stays
+  const tKey = (await me(target)).key, kKey = (await me(keep)).key;
+  await stop();
+  await editDb((db) => {
+    db.version = 14; // as on the live database before this release
+    const c = db.contests[0]; c.winners = [...(c.winners || []), { user: tKey, name: "x", rank: 9 }, { user: kKey, name: "y", rank: 10 }];
+  });
+  await start();
+  assert.ok(!(await me(target))?.key, "the removed account's session no longer signs in");
+  assert.equal((await me(keep)).key, kKey, "a similar email that isn't on the list stays");
+  await stop();
+  let after;
+  await editDb((db) => { after = { target: !!db.users[tKey], keep: !!db.users[kKey], sessions: Object.values(db.sessions).filter((x) => x.user === tKey).length,
+    winners: db.contests[0].winners.map((w) => w.user), version: db.version }; });
+  await start();
+  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 15]);
+  assert.ok(!after.winners.includes(tKey) && after.winners.includes(kKey));
+});
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));
