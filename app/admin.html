@@ -228,6 +228,7 @@ let R = null; // Reports data, loaded only when the Reports screen is open
 async function refresh() {
   try {
     O = await api("/api/admin/overview");
+    tried(false);
     if ($("s-reports").classList.contains("on")) R = await api("/api/admin/reports");
     render();
   }
@@ -238,18 +239,22 @@ async function refresh() {
   }
 }
 // Shown when the visitor isn't signed in, or is signed in without admin rights (the API answers 401/403).
+// "Not an admin" shows only after a sign-in attempt on this page (kept over the reload that follows), never on arrival
+// with a player account signed in (Dec 9 QA, A-01).
+const tried = (on) => { try { on ? sessionStorage.setItem("crx_admin_tried", "1") : sessionStorage.removeItem("crx_admin_tried"); } catch (e) {} };
+let gateTried = (() => { try { return sessionStorage.getItem("crx_admin_tried") === "1"; } catch (e) { return false; } })();
 function showGate(msg) {
   // Admins sign in here with email + password (no email link needed). Players sign in with a 4-digit email code on the player app.
   document.querySelector("main").innerHTML = `<div class="card" style="max-width:420px;margin:40px auto">
    <h1 style="text-align:center">🔒 Brand admin</h1>
-   ${/sign in/i.test(msg) ? "" : `<p class="mut" style="text-align:center">${esc(msg)}</p>`}
+   ${!gateTried || /sign in/i.test(msg) ? "" : `<p class="mut" style="text-align:center">${esc(msg)}</p>`}
    <form id="adminlogin" onsubmit="adminLogin(event)">
     <label>Admin email<input id="al-email" type="email" autocomplete="username" required></label>
     <label>Password<input id="al-pw" type="password" autocomplete="current-password" required></label>
     <button class="btn" type="submit" style="width:100%;margin-top:12px">Sign in to admin</button>
    </form>
-   <p class="mut" style="font-size:13px;text-align:center;margin:14px 0 6px">No password yet? <a href="#" onclick="adminCode(event)">Email me a sign-in code</a></p>
-   <div id="al-code" style="display:none"><label>4-digit code from the email<input id="al-c" inputmode="numeric" maxlength="4"></label><button class="btn" style="width:100%;margin-top:8px" onclick="adminCodeVerify()">Sign in</button></div>
+   <p class="mut" style="font-size:13px;text-align:center;margin:14px 0 6px">No password yet? <a href="#" style="color:var(--gold)" onclick="adminCode(event)">Email me a sign-in code</a></p>
+   <div id="al-code" style="display:none"><p class="mut" id="al-sent" style="font-size:13px;margin:0 0 6px"></p><label>4-digit code from the email<input id="al-c" inputmode="numeric" maxlength="4"></label><button class="btn" style="width:100%;margin-top:8px" onclick="adminCodeVerify()">Sign in</button></div>
    <p class="mut" style="font-size:13px;text-align:center;margin-top:14px">Players sign in with a 4-digit email code on the <a href="/">player app</a>.</p></div>`;
 }
 // Sign in with an email code (brand admins before they set a password, or anyone who forgot it).
@@ -257,16 +262,16 @@ async function adminCode(e) {
   e.preventDefault();
   const email = $("al-email").value.trim();
   if (!email) return toast("Type your admin email first", true);
-  try { const r = await api("/api/auth/request", { email }); $("al-code").style.display = "block"; toast(r.devCode ? `Local test: code ${r.devCode}` : "Code sent. Check your email."); }
+  try { const r = await api("/api/auth/request", { email }); $("al-code").style.display = "block"; $("al-sent").textContent = `Code sent to ${email}. It works for 10 minutes.`; toast(r.devCode ? `Local test: code ${r.devCode}` : "Code sent. Check your email."); }
   catch (err) { toast(err.message, true); }
 }
 async function adminCodeVerify() {
-  try { await api("/api/auth/code", { email: $("al-email").value.trim(), code: $("al-c").value.trim(), admin: true }); location.reload(); } catch (err) { toast(err.message, true); }
+  try { tried(true); await api("/api/auth/code", { email: $("al-email").value.trim(), code: $("al-c").value.trim(), admin: true }); location.reload(); } catch (err) { toast(err.message, true); }
 }
 async function adminLogin(e) {
   e.preventDefault();
   const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "Signing in…";
-  try { await api("/api/auth/admin-login", { email: $("al-email").value, password: $("al-pw").value }); location.reload(); }
+  try { tried(true); await api("/api/auth/admin-login", { email: $("al-email").value, password: $("al-pw").value }); location.reload(); }
   catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Sign in to admin"; }
 }
 // Developers tab: API keys are shown once (only a hash is stored) and the winners webhook.
@@ -366,7 +371,7 @@ function render() {
    <td>${c.entry.type === "coins" ? `${c.entry.fee} coins` : c.entry.type === "pass" ? "VIP pass" : "Free"}</td>
    <td><small>${Object.entries(c.scoring).filter(([, v]) => v > 0).map(([k, v]) => `${esc(O.actions[k])}: <b>+${v}</b>`).join("<br>") || "—"}</small></td>
    <td>${c.quiz.enabled ? `<small>${esc(O.topics[c.quiz.topic])}<br>${esc(c.quiz.difficulty)} · ${c.quiz.questions} Qs · ${c.quiz.maxPlays} plays<br>Question pool: <b>${c.pool.sets}/${c.pool.target}</b> ready sets · ${c.pool.fromPool} instant plays</small>${c.status === "live" ? `<br><button class="btn ghost" style="margin-top:6px;padding:5px 9px" onclick="fillPool('${c.id}', this)">+ Fill pool</button>` : ""} <button class="btn ghost" style="margin-top:6px;padding:5px 9px" onclick="showQuestions('${c.id}')">Questions & stats</button>` : '<span class="mut">Off</span>'}</td>
-   <td><small>${c.prizes.map((p) => `≤#${p.upTo}: ${[p.coins ? fmt(p.coins) + " coins" : "", esc(p.note || "")].filter(Boolean).join(" + ")}`).join("<br>")}</small></td>
+   <td><small>${c.prizes.map((p) => `≤#${p.upTo}: ${[p.coins ? fmt(p.coins) + " coins" : "", esc(String(p.note || "").replace(/^[\s+]+/, ""))].filter(Boolean).join(" + ")}`).join("<br>")}</small></td>
    <td style="white-space:nowrap">${c.status === "live" ? `<button class="btn ghost" onclick="editContest('${c.id}')">Edit</button> <button class="btn danger" onclick="endContest('${c.id}')">End & pay</button>` : ""}</td></tr>`).join("")}</table>`;
   $("contestform").innerHTML = editingContest ? contestForm(editingContest) : "";
 

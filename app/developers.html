@@ -116,7 +116,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <pre><code>{ "ok": true, "products": 1 }</code></pre>
 
 <h2 id="purchases"><span class="ep POST">POST</span>/brand/purchases</h2>
-<p>Call from your order system for each product in a paid order. If the shopper is a League player, every live contest they joined that scores purchases gets the points. The order value and any League coupon used feed your <a href="#stats">tracked sales</a>.</p>
+<p>Call from your order system for each product in a paid order. If the shopper is a League player, every live contest they joined that scores purchases gets the points. The order value and any League coupon used feed your <a href="#stats">tracked sales</a>. Once you have a live key, purchases count only through this call: the League app stops offering shoppers a tap-to-claim purchase (and referral), since only your store can prove them.</p>
 <table><tr><th>Field</th><th>Type</th><th></th></tr>
 <tr><td><code>orderId</code></td><td>string</td><td>Required. Your order id. Counts once per <code>orderId</code> + <code>productId</code></td></tr>
 <tr><td><code>productId</code></td><td>string</td><td>Required. A product id from your synced catalog</td></tr>

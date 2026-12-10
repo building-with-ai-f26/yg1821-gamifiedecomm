@@ -265,7 +265,7 @@ test("ending a contest pays coin prizes by rank and only once", async () => {
   const before = { dave: (await me(dave)).coins, erin: (await me(erin)).coins };
   assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
   assert.equal((await me(dave)).coins, before.dave + 300);
-  assert.equal((await me(erin)).coins, before.erin + 100);
+  assert.equal((await me(erin)).coins, before.erin, "0 points wins nothing, even inside the prize ranks (Dec 9 QA, G-01)");
   assert.equal((await call("/api/join", { contestId: id }, await player("late@test.local"))).status, 400, "ended contests can't be joined");
 });
 
@@ -341,7 +341,7 @@ test("contest leaderboards send the top 20 plus your own row, with no player ids
   const c = await board(id, cookies[21]);
   assert.equal(c.players, 22);
   assert.equal(c.leaderboard.length, 21, "top 20 + your own row");
-  assert.deepEqual([c.leaderboard[20].you, c.leaderboard[20].gap, c.leaderboard[20].rank], [true, true, 22]);
+  assert.deepEqual([c.leaderboard[20].you, c.leaderboard[20].gap, c.leaderboard[20].rank], [true, true, null], "0 points: shown, but no rank (G-01)");
   const json = JSON.stringify((await call("/api/state")).data.contests);
   assert.ok(!/"user"|u_[0-9a-f]{16}|@/.test(json), "no player ids or emails in public contest data");
 });
@@ -574,7 +574,7 @@ test("brands: each brand shows only its own contests, catalog and currency", asy
   assert.ok(apple.contests.some((c) => c.name === "Apple Only Contest") && apple.contests.every((c) => c.brandId === "apple"));
   assert.ok(!glow.contests.some((c) => c.name === "Apple Only Contest") && glow.contests.some((c) => c.id === id));
   assert.ok(apple.products.some((p) => p.name === "iPhone 16") && !glow.products.some((p) => p.name === "iPhone 16"));
-  assert.equal((await state(alice, "no-such-brand")).brand.id, "glowcart", "an unknown brand falls back to the default");
+  assert.equal((await call("/api/state", null, alice, "no-such-brand")).status, 404, "an unknown brand is 'League not found' (Dec 9 QA, L-12)");
 });
 test("brands: one coins wallet per brand; spending on one leaves the other alone", async () => {
   const cara = await player("cara@test.local");
@@ -968,11 +968,52 @@ test("storage: restart keeps every player, coin and session", async () => {
   assert.equal(again.coins, st.coins); assert.deepEqual(again.joined[bigId], st.joined[bigId]);
   assert.equal((await me(bigCookies[3])).name, "Big 3", "sessions made before the restart still sign in");
 });
-// Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
-test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
-  assert.equal((await call("/api/health")).data.staleBoards, 0, "see [boards] stale lines above: a change to a board without touchBoard()");
+// ----- Dec 9 QA bug sheet: the rest -----
+test("a player needs at least 1 point to get a rank or a prize (G-01)", async () => {
+  const doer = await player("doer@test.local"), idle = await player("idle@test.local");
+  const id = await launch(admin, "Zero Points Test"); // prizes for #1 and #2
+  for (const c of [doer, idle]) assert.equal((await call("/api/join", { contestId: id }, c)).status, 200);
+  const { products } = (await call("/api/state", null, doer)).data;
+  await call("/api/action", { type: "rating", productId: products[0].id, stars: 4 }, doer);
+  assert.equal((await me(idle)).joined[id].rank, null, "no rank at 0 points");
+  assert.equal((await board(id, idle)).players, 2, "still counted as a player");
+  const before = (await me(idle)).coins;
+  assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
+  const w = (await call("/api/admin/reports", null, admin)).data.winners.find((c) => c.name === "Zero Points Test").winners;
+  assert.equal(w.length, 1, "only the player with points is paid"); assert.equal(w[0].rank, 1);
+  assert.equal((await me(idle)).coins, before, "0 points: no prize");
+});
+test("quiz answers must be one of the choices, or -1 for time's up (G-03)", async () => {
+  const p = bigCookies[9];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const s = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  for (const choice of [9, -2, 1.5, "a"]) assert.equal((await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice }, p)).status, 400, `choice ${choice}`);
+  assert.equal((await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: RIGHT(s.questions[0]) }, p)).data.correct, true);
+});
+test("an unknown brand in the address is 'League not found', never another brand (L-12)", async () => {
+  for (const p of ["/b/no-such-brand", "/embed/no-such-brand"]) assert.equal((await fetch(BASE + p)).status, 404, p);
+  const r = await call("/api/state", null, alice, "no-such-brand");
+  assert.equal(r.status, 404); assert.match(r.data.error, /League not found/);
+  assert.equal((await fetch(BASE + "/b/glowcart")).status, 200);
+});
+test("a connected store: no self-reported purchases or referrals; an old order never pays twice (G-02, G-04)", async () => {
+  const shopper = await player("shopper@test.local");
+  const st = (await call("/api/state", null, shopper, "apple")).data; // opens the Apple wallet
+  const product = st.products[0].id;
+  assert.equal(st.brand.storeConnected, false);
+  const made = await call("/api/admin/api/key/new", { label: "Store" }, admin, "apple");
+  assert.equal((await call("/api/state", null, shopper, "apple")).data.brand.storeConnected, true);
+  for (const type of ["purchase", "referral"]) assert.equal((await call("/api/action", { type, productId: product }, shopper, "apple")).status, 400, type);
+  assert.equal((await call("/api/action", { type: "rating", productId: product, stars: 5 }, shopper, "apple")).status, 200, "other actions still work");
+  const order = { orderId: "OLD-1", email: "shopper@test.local", productId: product };
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", made.data.key, order)).data.duplicate, false);
+  // The brand's list of recent orders has moved on (5,000 newer orders): the shopper's own wallet still remembers it.
+  await stop();
+  await editDb((db) => { db.brands.apple.api.orders = []; });
+  await start();
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", made.data.key, order)).data.duplicate, true);
+  const keyId = made.data.keys.find((k) => k.label === "Store" && !k.test).id;
+  assert.equal((await call("/api/admin/api/key/revoke", { id: keyId }, admin, "apple")).status, 200);
 });
 
 // ----- Names never come from the email (Dec 9 QA, L-02) -----
@@ -997,4 +1038,10 @@ test("new players get a 'Player 12345' name, never their email; old email-based 
   assert.equal((await call("/api/profile", { name: "Player 123" }, old)).status, 400, "Player + number names are the app's");
   assert.equal((await call("/api/profile", { name: "Legacy Pro" }, old)).status, 200);
   assert.ok((await board()).includes("Legacy Pro"));
+});
+// Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
+test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
+  assert.equal((await call("/api/health")).data.staleBoards, 0, "see [boards] stale lines above: a change to a board without touchBoard()");
 });

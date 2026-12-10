@@ -102,7 +102,7 @@ function seed() {
   const day = 86400000;
   const now = Date.now();
   const rivals = (scale) =>
-    [["vishal", 640], ["Priya S", 585], ["god10", 520], ["Arjun M", 470], ["Neha K", 410], ["Rohan D", 355],
+    [["Vikram L", 640], ["Priya S", 585], ["Tara B", 520], ["Arjun M", 470], ["Neha K", 410], ["Rohan D", 355],
      ["Aisha T", 290], ["Kabir V", 240], ["Meera J", 180], ["Dev P", 130], ["Sana R", 85], ["Ishaan G", 40]]
       .map(([name, pts]) => ({ name, points: Math.round(pts * scale), seeded: true }));
   return {
@@ -113,7 +113,7 @@ function seed() {
         id: "winter", brandId: "glowcart", name: "GlowCart Winter League", tag: "FREE ENTRY · 30 days", status: "live", endsAt: now + 12 * day,
         desc: "Season-long. Earn points for reviews, referrals, purchases and the daily quiz. Top players win coins.",
         entry: { type: "free", fee: 0 },
-        prizes: [{ upTo: 1, coins: 1000, note: "+ Winter Hamper" }, { upTo: 2, coins: 600 }, { upTo: 3, coins: 400 }, { upTo: 10, coins: 150 }],
+        prizes: [{ upTo: 1, coins: 1000, note: "Winter Hamper" }, { upTo: 2, coins: 600 }, { upTo: 3, coins: 400 }, { upTo: 10, coins: 150 }],
         scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, ad: 3, quiz_correct: 10, quiz_perfect: 25, streak: 5 },
         quiz: { enabled: true, topic: "mix", difficulty: "mixed", questions: 5, maxPlays: 5 },
         seedPlayers: rivals(1),
@@ -140,7 +140,7 @@ function seed() {
         id: "vip", brandId: "glowcart", name: "VIP Insiders Cup", tag: "VIP PASS · invite only", status: "live", endsAt: now + 6 * day,
         desc: "For VIP pass holders (buy one in the Rewards Shop). Hard quiz on GlowCart products.",
         entry: { type: "pass", fee: 0 },
-        prizes: [{ upTo: 1, coins: 3000, note: "+ Full Spring collection" }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }],
+        prizes: [{ upTo: 1, coins: 3000, note: "Full Spring collection" }, { upTo: 2, coins: 1500 }, { upTo: 3, coins: 1000 }],
         scoring: { review: 10, photo: 15, rating: 3, referral: 20, purchase: 30, ad: 3, quiz_correct: 15, quiz_perfect: 40, streak: 5 },
         quiz: { enabled: true, topic: "brand_products", difficulty: "hard", questions: 5, maxPlays: 3 },
         seedPlayers: rivals(0.7),
@@ -457,7 +457,11 @@ const isSuperAdmin = (u) => isStaff(u) && SUPER_ADMIN_EMAILS.has(u.email); // br
 const brandById = (id) => db.brands[id] || db.brands[db.defaultBrand] || Object.values(db.brands)[0];
 const brandOf = (c) => brandById(c.brandId);
 const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused) });
+// The demo brands seeded by the app (GlowCart, Apple and the demo stores) carry a "demo" note in the player app's
+// footer; a client brand added from /super doesn't (Dec 9 QA, L-10).
+const DEMO_BRANDS = new Set(Object.keys(seedBrands()));
+const storeConnected = (B) => (B.api?.keys || []).some((k) => !k.test); // has a live client API key
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -602,16 +606,17 @@ function buildStandings(c) {
   const real = contestPlayers(c)
     .map((u) => { const j = u.joined[c.id]; return { name: publicName(u), points: j.points, user: u.key, at: j.lastScoredAt ?? j.joinedAt ?? 0 }; })
     .sort((a, b) => b.points - a.points || a.at - b.at)
-    .map(({ at, ...p }, i) => ({ ...p, rank: i + 1, prize: prizeFor(c, i + 1) }));
+    // A rank (and a prize) needs at least 1 point (Dec 9 QA, G-01): joining and doing nothing wins nothing.
+    .map(({ at, ...p }, i) => (p.points > 0 ? { ...p, rank: i + 1, prize: prizeFor(c, i + 1) } : { ...p, rank: null, prize: null }));
   const demo = c.seedPlayers.map((p) => ({ name: p.name, points: p.points, demo: true, rank: null, prize: null }));
   // Merge for display: by points, and a real player goes above a demo player on equal points.
   const rows = [];
   let d = [...demo].sort((a, b) => b.points - a.points), i = 0, k = 0;
   while (i < real.length || k < d.length) rows.push(k >= d.length || (i < real.length && real[i].points >= d[k].points) ? real[i++] : d[k++]);
-  return { v, at: Date.now(), rows, rankOf: new Map(real.map((p) => [p.user, p.rank])), rowOf: new Map(real.map((p) => [p.user, p])) };
+  return { v, at: Date.now(), rows, players: real.length, rankOf: new Map(real.filter((p) => p.rank).map((p) => [p.user, p.rank])), rowOf: new Map(real.map((p) => [p.user, p])) };
 }
 const rankIn = (c, u) => { standings(c); return boardCache.get(c.id).rankOf.get(u.key) ?? null; };
-const realPlayers = (c) => { standings(c); return boardCache.get(c.id).rankOf.size; };
+const realPlayers = (c) => { standings(c); return boardCache.get(c.id).players; };
 // What players see: the top 20 rows, plus your own row if you're further down. No player ids are sent.
 const BOARD_TOP = 20;
 function publicBoard(c, me) {
@@ -656,11 +661,10 @@ function costOf(model, usage) {
 // ---------- AI quiz generation (prompt and checks live in lib/quiz.js) ----------
 const PROMPT_VERSION = PROMPT_VERSIONS.includes(process.env.QUIZ_PROMPT_VERSION) ? process.env.QUIZ_PROMPT_VERSION : "v2";
 // Everything the model may use: brand profile + live catalog stats (so "best-seller" and "top-rated" questions match the shop).
+// No live counts (purchases, reviews, ratings) in the brief: they change every day while question sets are kept, so
+// "best-selling" answers went out of date (Dec 9 QA, L-14). Best-sellers come only from the brand's own facts.
 function brandBrief(B) {
-  const products = B.products.map((p) => {
-    const s = B.productStats[p.id];
-    return { name: p.name, category: p.category, [`price_${B.currency.toLowerCase()}`]: p.price, details: p.details, purchases: s.purchases, reviews: s.reviews, avg_rating: Math.round(avg(s.ratings) * 10) / 10 };
-  });
+  const products = B.products.map((p) => ({ name: p.name, category: p.category, [`price_${B.currency.toLowerCase()}`]: p.price, details: p.details }));
   return { brand: B.name, industry: B.industry, market: B.market, currency: B.currency, facts: B.facts, products };
 }
 
@@ -786,13 +790,15 @@ function clearPools(B) { for (const c of brandContests(B)) delete db.pools[c.id]
 
 // ---------- Contest end (manual or automatic) ----------
 // Pays coin prizes to real players by rank (seeded demo players hold ranks but get nothing).
+// A reward note without a leading "+" (the app adds " + " between coins and the reward; Dec 9 QA, L-07).
+const prizeNote = (s) => String(s || "").replace(/^[\s+]+/, "");
 function endContest(c, how = "manual") {
   const paid = [];
   for (const p of standings(c)) {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user], W = walletOf(u, brandOf(c));
     markUser(u);
-    const coins = p.prize.coins || 0, note = p.prize.note || "";
+    const coins = p.prize.coins || 0, note = prizeNote(p.prize.note);
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
     const code = note ? "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase() : null;
     if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
@@ -941,13 +947,17 @@ const v1Routes = {
     if (b.couponCode && !findCoupon(B, b.couponCode)) fail(404, "couponCode isn't a coupon of this brand");
     const line = `${orderId}:${p.id}`;
     B.api.orders ??= [];
-    if (B.api.orders.includes(line) || B.api.orders.includes(orderId)) return { ok: true, duplicate: true, player: Boolean(u), credited: [] };
+    // Order lines are remembered per brand (last 5,000) and on the shopper's wallet (last 2,000 of theirs), so an old
+    // order sent again never earns points twice, however many orders the brand has had since (Dec 9 QA, G-04).
+    const W = u?.wallets?.[B.id];
+    if (B.api.orders.includes(line) || B.api.orders.includes(orderId) || W?.orders?.includes(line)) return { ok: true, duplicate: true, player: Boolean(u), credited: [] };
     const credited = [];
     if (u && !B.paused) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = c.scoring.purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); } // paused brand: sales still tracked, no points
     if (ctx.apiTest) return { ok: true, duplicate: false, player: Boolean(u), credited, test: true };
     B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
     B.productStats[p.id].purchases++;
     B.api.totals.purchases++; B.api.totals.purchaseValue = Math.round((B.api.totals.purchaseValue + (amount || 0)) * 100) / 100;
+    if (W) W.orders = [line, ...(W.orders || [])].slice(0, 2000);
     if (u) { markUser(u); u.stats.purchases++; for (const x of credited) credit(u, contestById(x.contestId), x.points, `${ACTIONS.purchase}: ${p.name}`, "purchase"); }
     let coupon = null;
     if (b.couponCode) { try { coupon = redeemCoupon(B, b.couponCode, orderId, amount, false); } catch (e) { coupon = { code: String(b.couponCode).toUpperCase(), error: e.message }; } }
@@ -1197,6 +1207,10 @@ const routes = {
     if (!["review", "photo", "rating", "referral", "purchase"].includes(type)) fail(400, "Unknown action");
     const p = B.products.find((x) => x.id === b.productId) || fail(404, "Product not found");
     const doneKey = `${type}:${p.id}`;
+    // A brand whose store is connected (a live API key) sends real purchases with order ids, so tapping "I bought it"
+    // or "a friend signed up" can't be proved there and earns nothing (Dec 9 QA, G-02). Demo brands keep the demo buttons.
+    if ((type === "purchase" || type === "referral") && storeConnected(B))
+      fail(400, type === "purchase" ? "Purchases at this store count automatically when you check out." : "Referrals aren't counted at this store yet.");
     // Every Earn action counts once per product per player (purchases and referrals too: repeating them used to farm
     // contest points). Real store purchases come in through POST /api/v1/brand/purchases, de-duplicated by order id.
     if (u.done[doneKey]) fail(400, "Already done for this product");
@@ -1243,6 +1257,7 @@ const routes = {
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
     const i = Number(b.index), choice = Number(b.choice);
     const q = qz.questions[i] || fail(400, "Bad question");
+    if (!Number.isInteger(choice) || choice < -1 || choice >= q.options.length) fail(400, "Bad answer"); // -1 = time's up
     if (qz.answers[i] !== undefined) fail(400, "Already answered");
     if (i !== qz.answers.length) fail(400, "Answer the questions in order");
     // The server keeps the time: an answer after the question's deadline (plus a little for the network) is wrong.
@@ -1711,7 +1726,7 @@ Object.assign(routes, {
     const topic = TOPICS[b.quiz?.topic] ? b.quiz.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
-    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: String(p.note || "").slice(0, 60) }))
+    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: prizeNote(p.note).slice(0, 60) }))
       .filter((p) => p.coins > 0 || p.note).sort((a, x) => a.upTo - x.upTo);
     const scoring = Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])]));
     const days = Math.min(90, Math.max(1, num(b.days, 7)));
@@ -1722,7 +1737,7 @@ Object.assign(routes, {
       scoring,
       quiz: { enabled: Boolean(b.quiz?.enabled), topic, difficulty, questions: Math.min(10, Math.max(3, num(b.quiz?.questions, 5))), maxPlays: Math.min(20, Math.max(1, num(b.quiz?.maxPlays, 5))) },
     };
-    fields.tag = `${entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS"} · ${days} days`;
+    fields.tag = `${entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS"} · ${days} day${days === 1 ? "" : "s"}`;
     if (isNew) {
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) + "-" + crypto.randomBytes(2).toString("hex");
       db.contests.push({ id, brandId: ctx.brand.id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
@@ -2148,6 +2163,9 @@ const server = http.createServer(async (req, res) => {
     if (ctx.brandScope && db.brands[ctx.brandScope]) ctx.brand = db.brands[ctx.brandScope];
     try {
       limit(`api:ip:${ctx.ip}`, API_PER_IP_PER_MIN, 60_000); // general cap per connection (a class shares one)
+      // A brand named in the page's link that doesn't exist: "League not found", never another brand's League (L-12).
+      const asked = String(req.headers["x-brand"] || url.searchParams.get("brand") || "");
+      if (asked && !db.brands[asked] && !/^\/api\/(v1|super|auth|health)\b/.test(url.pathname)) fail(404, "League not found");
       if (req.method === "POST" || req.method === "PUT") {
         // CSRF defence: only accept JSON posted from our own pages.
         if (!String(req.headers["content-type"] || "").startsWith("application/json")) fail(415, "Send JSON");
@@ -2207,13 +2225,19 @@ const server = http.createServer(async (req, res) => {
     markUser(ctx.user); markUser(ctx.admin?.user);
     return;
   }
-  // "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.
+  // /b/<typo> or /embed/<typo>: a plain "League not found" page (never the default brand's League).
+const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>League not found · Credexon</title>
+<body style="font-family:system-ui,sans-serif;background:#0d0f1e;color:#f1f2fb;display:grid;place-items:center;min-height:90vh;text-align:center">
+<div><h1>League not found</h1><p style="color:#9599c2">There's no League at this address. Check the link, or ask the store for it.</p><p><a href="/" style="color:#ffc24b">Credexon</a></p></div>`;
+// "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.
   // Old player links with ?brand= still open the player app.
   const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html", "/super": "/super.html", "/terms": "/legal.html", "/privacy": "/legal.html", "/rules": "/legal.html" };
   // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
   // Embed widget (/embed.js puts it in an iframe on the brand's site): framing allowed only for this page, by the
   // websites the brand listed in admin → Developers (any https site while the list is empty; it is read-only).
   const embed = /^\/embed\/([a-z0-9-]+)\/?$/.exec(url.pathname);
+  const pageBrand = embed?.[1] || (/^\/b\/([a-z0-9-]+)\/?$/.exec(url.pathname) || [])[1];
+  if (pageBrand && !db.brands[pageBrand]) { res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" }); return res.end(NOT_FOUND_PAGE); }
   if (embed) {
     const origins = db.brands[embed[1]]?.api?.embedOrigins || [];
     securityHeaders(res, origins.length ? origins.join(" ") : IS_PROD ? "https:" : "https: http://localhost:* http://127.0.0.1:*");
