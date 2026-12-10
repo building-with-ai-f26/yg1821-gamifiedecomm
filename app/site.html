@@ -51,6 +51,16 @@ h2{font-size:42px;letter-spacing:-.02em;line-height:1.1;margin:10px 0 14px}
 footer{border-top:1px solid var(--line);padding:36px 0;color:var(--mut);font-size:14px}
 footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
 @media (max-width:900px){.hero .wrap,.g3,.g4,.g2{grid-template-columns:1fr}h1{font-size:42px}h2{font-size:32px}nav .links{display:none}.hero{padding:50px 0}}
+.faq details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-bottom:10px}
+.faq summary{cursor:pointer;font-weight:700;font-size:17px;list-style:none;display:flex;justify-content:space-between;gap:12px}
+.faq summary::-webkit-details-marker{display:none}.faq summary:after{content:"+";color:var(--acc2);font-weight:900}.faq details[open] summary:after{content:"–"}
+.faq details p{color:var(--mut);font-size:15.5px;margin:10px 0 0}
+.cform{max-width:720px;margin:0 auto;text-align:left;display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.cform label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--mut)}.cform .full{grid-column:1/-1}
+.cform input,.cform select,.cform textarea{background:var(--card);border:1px solid var(--line);border-radius:10px;color:var(--txt);padding:11px 12px;font:inherit;font-size:15px}
+.cform textarea{min-height:110px;resize:vertical}.cform button{justify-self:start}
+@media (max-width:900px){.cform{grid-template-columns:1fr}}
+.social a{margin-right:12px}
 .cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
 </style>
 <link rel="icon" type="image/png" href="/media/credexon-icon.png">
@@ -58,7 +68,7 @@ footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
 <div class="playbar">🎮 Here for the live demo? <a href="/play">Play the Apple trivia contest →</a></div>
 <nav><div class="wrap">
  <a class="logo" href="/"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo">Credexon</a>
- <div class="links"><a href="#why">Why Credexon</a><a href="#brands">For brands</a><a href="#plans">Plans</a><a href="#demos">Demos</a><a href="#about">About us</a><a href="/developers">Developers</a></div>
+ <div class="links"><a href="#why">Why Credexon</a><a href="#brands">For brands</a><a href="#plans">Plans</a><a href="#agencies">Agencies</a><a href="#demos">Demos</a><a href="#faq">FAQ</a><a href="#about">About us</a><a href="/developers">Developers</a></div>
  <a class="btn sm" href="#contact">Book a pilot</a>
 </div></nav>
 
@@ -109,7 +119,7 @@ footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
   <div class="card"><div class="ico">🧾</div><h3>First-party data</h3><p>Every play, answer and redemption is your data, on your site, not a marketplace's.</p></div>
  </div>
  <div class="grid g3">
-  <div class="card stat"><b>50 players, 0 errors</b><span>playing at the same time in our load test</span></div>
+  <div class="card stat"><b>2,000 players</b><span>playing at once in our load test (100,000 accounts, 2 ms median response)</span></div>
   <div class="card stat"><b>&lt; 1 second</b><span>to start an AI quiz, from ready-made question sets</span></div>
   <div class="card stat"><b>~$0.002</b><span>AI cost per quiz written</span></div>
  </div>
@@ -127,6 +137,19 @@ footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
   <div class="card plan"><span class="tag">Custom</span><h3>Custom game design</h3><p>A game built around your product or campaign.</p>
    <ul><li>Branded game mechanics and visuals</li><li>Campaign contests for launches and sales</li><li>API and store integration support</li><li>Project price, quoted up front</li></ul><a class="btn ghost" href="#contact">Contact us</a></div>
  </div>
+</div></section>
+
+<section id="agencies"><div class="wrap">
+ <div class="eyebrow">For agencies</div>
+ <h2>Run League <b>for your clients</b>.</h2>
+ <p class="sub">Add games and contests to the campaigns you already run for brands. Each client gets its own League; you manage them from one login.</p>
+ <div class="grid g4">
+  <div class="card"><div class="ico">🗂️</div><h3>One login, many brands</h3><p>An admin account can manage several brands and switch between them. Each client's players, coins and reports stay separate.</p></div>
+  <div class="card"><div class="ico">🎨</div><h3>Each client in its own colors</h3><p>Colors, catalog, quiz facts, currency and time zone per brand, embedded on the client's own store with one line of code.</p></div>
+  <div class="card"><div class="ico">📑</div><h3>Results you can hand over</h3><p>Per-contest reports on players, coins, coupons, earn actions and winners, plus a printable results report.</p></div>
+  <div class="card"><div class="ico">🤝</div><h3>Partner terms</h3><p>Referral or revenue share for agencies that bring brands, agreed with you. The player page shows a small "Powered by Credexon League" note.</p></div>
+ </div>
+ <div class="cta"><a class="btn ghost" href="#contact" onclick="pick('Agency partnership')">Talk to us about partnering</a></div>
 </div></section>
 
 <section id="demos"><div class="wrap">
@@ -156,16 +179,49 @@ footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
  <p class="small" style="margin-top:16px">Development partner: DepX.</p>
 </div></section>
 
+<section id="faq" class="faq"><div class="wrap" style="max-width:860px">
+ <div class="eyebrow">FAQ</div>
+ <h2>Questions brands <b>ask us</b>.</h2>
+ <details><summary>Is this gambling?</summary><p>No. Playing is free: no purchase is needed to join or win, and coins can't be bought or cashed out. Contest prizes go to the top players on the leaderboard by points, and you set the prizes. See the <a href="/rules">contest rules</a>.</p></details>
+ <details><summary>Are the rewards cash?</summary><p>No. Rewards are yours to choose: coupons, products, free shipping, VIP passes or coins to spend in your Rewards Shop. Every coupon has a code your checkout can check and mark as used.</p></details>
+ <details><summary>How long does setup take?</summary><p>A first contest can go live the same day. Add your brand facts and catalog, pick a contest template, and paste one line of code to show League on your store. No app or developer work is needed to start; the <a href="/developers">API</a> connects purchases and coupons when you're ready.</p></details>
+ <details><summary>Who writes the quiz questions?</summary><p>Our AI writes them from your brand facts and catalog only, mixed with a few industry and general-knowledge questions. You can see every question and how players answered, and change the facts at any time.</p></details>
+ <details><summary>Who owns the player data?</summary><p>You do. Players sign in with their email on your League, and your systems can pull every player event, coupon and leaderboard through the <a href="/developers">API</a>. We don't sell player data. See our <a href="/privacy">privacy notice</a>.</p></details>
+ <details><summary>Which markets and currencies?</summary><p>USD, GBP and INR, with contests, streaks and daily limits in your own time zone.</p></details>
+ <details><summary>Can agencies resell League?</summary><p>Yes. Agencies can run League for several client brands from one login. <a href="#contact" onclick="pick('Agency partnership')">Talk to us</a> about partner terms.</p></details>
+ <details><summary>Is it secure?</summary><p>Sign-in is password-free (a 4-digit email code), quiz answers are checked on the server, every brand's data is kept apart, and requests are rate-limited. We publish our security audit.</p></details>
+</div></section>
+
 <section id="contact"><div class="wrap" style="text-align:center">
  <div class="eyebrow">Contact</div>
  <h2>Run a <b>free 60-day pilot</b>.</h2>
  <p class="sub" style="margin:0 auto 28px">Tell us about your brand and what you want shoppers to do more of. We'll set up your first contests with you.</p>
- <a class="btn" href="mailto:yash@credexon.com?subject=Credexon%20pilot">Email us: yash@credexon.com</a>
+ <form class="cform" id="cform" onsubmit="return sendForm(event)">
+  <label>Your name *<input name="name" required maxlength="80" autocomplete="name"></label>
+  <label>Work email *<input name="email" type="email" required maxlength="120" autocomplete="email"></label>
+  <label>Company *<input name="company" required maxlength="80" autocomplete="organization"></label>
+  <label>What's it about? *<select name="topic" id="ctopic" required><option>Free 60-day pilot</option><option>Agency partnership</option><option>Custom game</option><option>API or store integration</option><option>Something else</option></select></label>
+  <label class="full">Message *<textarea name="message" required maxlength="2000" placeholder="Your store, your shoppers, and what you'd like them to do more of"></textarea></label>
+  <button class="btn" type="submit">Write the email</button>
+  <p class="small full" style="margin:0">This opens your email app with your message ready to send to yash@credexon.com. Nothing is stored on this site. Or email us directly: <a href="mailto:yash@credexon.com?subject=Credexon%20pilot">yash@credexon.com</a></p>
+ </form>
 </div></section>
 
 <footer><div class="wrap">
  <span style="display:flex;align-items:center;gap:8px"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo">© 2026 Credexon · Credexon League</span>
- <span><a href="/play">Play</a> · <a href="#demos">Demos</a> · <a href="/developers">Developers</a> · <a href="/admin">Brand admin</a></span>
+ <span><a href="/play">Play</a> · <a href="#demos">Demos</a> · <a href="/developers">Developers</a> · <a href="/admin">Brand admin</a><br><a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/rules">Contest rules</a></span>
+ <span class="social"><a href="https://www.linkedin.com/company/credexon/" target="_blank" rel="noopener">LinkedIn</a><a href="https://www.instagram.com/credexon_/" target="_blank" rel="noopener">Instagram</a><a href="https://www.facebook.com/credexon/" target="_blank" rel="noopener">Facebook</a></span>
  <span>Brand demos are examples; not affiliated with or endorsed by the brands shown.</span>
 </div></footer>
+<script>
+function pick(topic) { const s = document.getElementById("ctopic"); if (s) s.value = topic; }
+function sendForm(e) {
+  e.preventDefault();
+  const f = new FormData(e.target), v = (k) => String(f.get(k) || "").trim();
+  const subject = `${v("topic")}: ${v("company")}`;
+  const body = `${v("message")}\n\n${v("name")}\n${v("company")}\n${v("email")}`;
+  location.href = `mailto:yash@credexon.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  return false;
+}
+</script>
 </body></html>
