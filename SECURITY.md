@@ -74,6 +74,14 @@ The five checks from class, the two extra ones, and what fits this app:
 
 **Admin password risk:** a password is weaker than the email link if it is short or shared. Use a long, unique password and change it by running `node scripts/hash-password.js` and replacing `ADMIN_PASSWORD_HASH` in Render.
 
+## Instant games (Dec 10)
+
+| Change | Security decision | Proof |
+| --- | --- | --- |
+| **Spin Wheel and Scratch Card** (`POST /api/games/play`) | Signed-in only, identity from the session cookie; the server picks the prize with `crypto.randomInt` before the page animates, so the browser can't choose or replay a result; the cost and the prize both go through `moveCoins` (ledger line each); plays per day, 30 plays a minute per player, a daily coin budget per game and stock limits; refused (423) at a paused brand. Players see each prize's odds but never the weights, stock or budget | `npm test` instant-game tests (cost taken once, daily limit, budget, codes once each, other brand's wallet untouched, ledger check) |
+| **Brand coupon codes** (`POST /api/admin/codes`) | Admin routes only, scoped to the admin's own brand; codes are never sent back (counts only); each code is given to one winner | `npm test` code-pool test |
+| **Game library** (`/api/super/games`) | Super admins only; a brand admin edits only games in their own brand's library (403 for another brand, 404 for a game not added) | `npm test` game-library test |
+
 ## What is left
 
 - **Sender address:** move sign-in emails from my NYU address to a sender Brevo can send as directly (Gmail now; `league@credexon.com` after verifying the domain) so they stop landing in spam.

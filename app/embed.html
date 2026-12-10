@@ -64,6 +64,11 @@ async function load() {
     <span class="mut">${esc(c.desc || "")}</span><span class="mut">${left(c.endsAt - Date.now())} · ${c.players} playing${c.prizes?.[0]?.note ? ` · 🏆 ${esc(c.prizes[0].note)}` : ""}</span>
     <table>${c.leaderboard.slice(0, 3).map((p) => `<tr><td>${p.rank ? "#" + p.rank : "·"} ${esc(p.name)}</td><td>${p.points} pts</td></tr>`).join("")}</table>
     <a class="btn" href="${esc(playUrl(c))}" target="_blank" rel="noopener" data-c="${esc(c.id)}">Play now</a></div>`).join("") : '<p class="mut">No live contests right now. Check back soon.</p>';
+  // Instant games (Dec 10): one "Spin to win" card that opens the League's Games screen.
+  const games = D.games || [];
+  if (games.length) $("list").insertAdjacentHTML(live.length ? "beforeend" : "afterbegin", `<div class="card"><span class="tag">Instant win</span><h3>${games.some((g) => g.id === "spin") ? "🎡 Spin to win" : "🎟️ Scratch to win"}</h3>
+    <span class="mut">${games.map((g) => `${esc(g.name)}: ${g.cost} coins a play`).join(" · ")}. Win coins or a coupon, a few plays a day.</span>
+    <a class="btn" href="${esc(signIn || playUrl({ id: "games" }) + "#games")}" target="_blank" rel="noopener" data-c="games">Play games</a></div>`);
   document.querySelectorAll("a.btn").forEach((a) => a.addEventListener("click", () => send("play_click", { contestId: a.dataset.c })));
   height();
   return live.length;

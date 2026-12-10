@@ -1081,7 +1081,8 @@
           "source": {
             "enum": [
               "shop",
-              "prize"
+              "prize",
+              "game"
             ]
           },
           "reward": {
@@ -1208,6 +1209,7 @@
               "coupon.used",
               "purchase.recorded",
               "contest.ended",
+              "game.played",
               "webhook.test"
             ]
           },

@@ -38,9 +38,9 @@ const spec = {
       Product: obj({ id: { type: "string", pattern: "^[\\w.-]{1,40}$" }, name: { type: "string", maxLength: 60 }, price: N, category: S, details: { type: "string", maxLength: 400 }, emoji: S, url: { type: "string", format: "uri", description: "https link to the product in your store" } }, ["id", "name", "price"]),
       Brand: obj({ id: S, name: S, currency: S, timeZone: S, theme: { type: "object" }, products: { type: "array", items: ref("Product") }, contests: I }),
       Player: { type: ["object", "null"], properties: { id: { type: "string", description: "plr_…: stable for your brand only" }, email: S, name: S } },
-      Coupon: obj({ code: S, valid: B, status: { enum: ["issued", "used"] }, source: { enum: ["shop", "prize"] }, reward: S, coins: I, issuedAt: I, usedAt: { type: ["integer", "null"] }, orderId: { type: ["string", "null"] }, player: ref("Player"), duplicate: B, test: B }),
+      Coupon: obj({ code: S, valid: B, status: { enum: ["issued", "used"] }, source: { enum: ["shop", "prize", "game"] }, reward: S, coins: I, issuedAt: I, usedAt: { type: ["integer", "null"] }, orderId: { type: ["string", "null"] }, player: ref("Player"), duplicate: B, test: B }),
       Contest: obj({ id: S, name: S, status: { enum: ["live", "ended"] }, endsAt: { type: ["integer", "null"] }, players: I, prizes: { type: "array", items: obj({ upTo: I, coins: I, note: S }) }, scoring: { type: "object", additionalProperties: I }, winners: { type: "array", items: obj({ rank: I, name: S, coins: I, reward: S }) } }),
-      Event: obj({ id: S, seq: I, type: { enum: ["player.registered", "contest.joined", "quiz.completed", "points.earned", "action.done", "ad.watched", "streak.checkin", "coupon.issued", "prize.won", "coupon.used", "purchase.recorded", "contest.ended", "webhook.test"] }, created: I, brandId: S, player: ref("Player"), data: { type: "object" } }),
+      Event: obj({ id: S, seq: I, type: { enum: ["player.registered", "contest.joined", "quiz.completed", "points.earned", "action.done", "ad.watched", "streak.checkin", "coupon.issued", "prize.won", "coupon.used", "purchase.recorded", "contest.ended", "game.played", "webhook.test"] }, created: I, brandId: S, player: ref("Player"), data: { type: "object" } }),
     },
   },
 };

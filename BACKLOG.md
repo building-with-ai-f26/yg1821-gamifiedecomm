@@ -32,7 +32,9 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 - [ ] Profile and "complete profile" points from the scoring sheet (login streak rewards Day 1/3/5/7 done in Build 4).
 
 ## Games and earning
-- [ ] **Other games** besides the quiz, each with its own scoring, plus game library management.
+- [x] **Spin Wheel and Scratch Card** (Dec 10): instant-win games for coins and coupons, admin Games tab, brand code pools, game library in `/super`. On Apple only for now.
+- [ ] Roll the instant games out to the other demo brands once the owner has tried them on Apple (add from the `/super` game library); give each demo its own game mix.
+- [ ] More game types for the library (Cart Blitz, daily and weekly challenges), each with its own rules.
 - [ ] Real referral tracking (unique links, friend sign-up and first-game attribution, 50/month cap).
 - [ ] Real purchases via the store's order webhook with coupon `GLOWLEAGUE` (+10 points per ₹1,000, 100 cap).
 - [ ] Photo upload for photo reviews (today: simulated).

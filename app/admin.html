@@ -56,6 +56,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
   <button data-s="overview" class="on" onclick="go('overview')">📊 Overview</button>
   <button data-s="contests" onclick="go('contests')">🏅 Contests</button>
   <button data-s="shop" onclick="go('shop')">🎁 Rewards Shop</button>
+  <button data-s="games" onclick="go('games')">🎰 Games</button>
   <button data-s="ads" onclick="go('ads')">📺 Ads</button>
   <button data-s="reports" onclick="go('reports')">📈 Reports</button>
   <button data-s="players" onclick="go('players')">👥 Players</button>
@@ -84,6 +85,12 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div class="row"><div><h1>🎁 Rewards Shop</h1><p class="mut">Products and perks shoppers can redeem with coins.</p></div><button class="btn" onclick="editItem()">+ Add item</button></div>
  <div id="itemform"></div>
  <div class="card" id="shoptable"></div>
+</section>
+
+<section class="screen" id="s-games">
+ <h1>🎰 Games</h1>
+ <p class="mut">Instant games players buy with coins: <b>Spin Wheel</b> and <b>Scratch Card</b>. They pay <b>coins and coupons only</b>, never contest points. The server picks every prize; a prize that is out of stock, over today's coin budget or out of codes becomes "Try again".</p>
+ <div id="gamesadmin"><p class="mut">Loading…</p></div>
 </section>
 
 <section class="screen" id="s-ads">
@@ -169,6 +176,72 @@ async function api(path, body) {
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
 }
+// ---------- Games (Dec 10): Spin Wheel and Scratch Card settings, code pools ----------
+// GM holds the settings being edited; typing updates it and the payout line without redrawing (so fields keep focus).
+let GM = null;
+async function loadGames() {
+  try { GM = await api("/api/admin/games"); renderGamesAdmin(); } catch (e) { $("gamesadmin").innerHTML = `<p class="mut">${esc(e.message)}</p>`; }
+}
+const gameName = (id) => (id === "spin" ? "🎡 Spin Wheel" : "🎟️ Scratch Card");
+function gameSummary(id) {
+  const g = GM.games[id], total = g.segments.reduce((s, x) => s + (Number(x.weight) || 0), 0) || 1;
+  const avgPay = g.segments.reduce((s, x) => s + (x.kind === "coins" ? (Number(x.coins) || 0) * (Number(x.weight) || 0) : 0), 0) / total;
+  const coupon = g.segments.filter((x) => x.kind === "coupon").reduce((s, x) => s + (Number(x.weight) || 0), 0) / total;
+  const over = avgPay > Number(g.cost);
+  g.segments.forEach((x, i) => { const el = $(`gp-${id}-${i}`); if (el) el.textContent = Math.round(((Number(x.weight) || 0) / total) * 1000) / 10 + "%"; });
+  const el = $(`gsum-${id}`);
+  if (el) el.innerHTML = `Average payout <b style="color:${over ? "var(--red)" : "inherit"}">${avgPay.toFixed(2)} coins</b> per play for a <b>${esc(g.cost)}</b>-coin cost${over ? (g.generous ? " (generous odds allowed)" : ' <b style="color:var(--red)">· above the cost: lower prizes or chances, or allow generous odds</b>') : ""} · coupon chance <b>${(coupon * 100).toFixed(1)}%</b>`;
+}
+function setG(id, k, v) { GM.games[id][k] = v; gameSummary(id); }
+function setSeg(id, i, k, v) { GM.games[id].segments[i][k] = v; if (k === "kind") renderGamesAdmin(); else gameSummary(id); }
+function addSeg(id) { GM.games[id].segments.push({ label: "New prize", kind: "coins", coins: 1, weight: 1, stock: null }); renderGamesAdmin(); }
+function dropSeg(id, i) { GM.games[id].segments.splice(i, 1); renderGamesAdmin(); }
+function renderGamesAdmin() {
+  const ids = Object.keys(GM.games);
+  if (!ids.length) { $("gamesadmin").innerHTML = '<div class="card"><b>No games yet.</b><p class="mut">Credexon adds games to your brand from its game library. Ask your Credexon contact to add Spin Wheel or Scratch Card.</p></div>'; return; }
+  const num = (id, k, v, w = 80) => `<input type="number" min="0" style="width:${w}px" value="${esc(v ?? "")}" oninput="setG('${id}','${k}',this.value===''?'':Number(this.value))">`;
+  const poolOpts = (sel) => `<option value="">Make a WIN- code</option>${GM.pools.map((p) => `<option value="${esc(p.id)}"${sel === p.id ? " selected" : ""}>${esc(p.name)} (${p.left} left)</option>`).join("")}`;
+  $("gamesadmin").innerHTML = ids.map((id) => {
+    const g = GM.games[id], st = g.stats;
+    return `<div class="card"><div class="row"><h2 style="margin:0">${gameName(id)}</h2><span class="pill ${g.on ? "live" : "ended"}">${g.on ? "On for players" : "Off"}</span></div>
+     <div class="kpis" style="margin-top:10px"><div class="kpi"><small>Plays</small><b>${fmt(st.plays)}</b></div><div class="kpi"><small>Coins spent by players</small><b>${fmt(st.coinsIn)}</b></div>
+      <div class="kpi"><small>Coins paid out</small><b>${fmt(st.coinsOut)}</b></div><div class="kpi"><small>Coupons won</small><b>${fmt(st.coupons)}</b></div><div class="kpi"><small>Paid today / budget</small><b>${fmt(g.paidToday)} / ${fmt(g.budget)}</b></div></div>
+     <div class="row" style="justify-content:flex-start;gap:14px;flex-wrap:wrap;margin:10px 0">
+      <label><input type="checkbox" ${g.on ? "checked" : ""} onchange="setG('${id}','on',this.checked)"> On for players</label>
+      <label>Cost (coins) ${num(id, "cost", g.cost)}</label><label>Plays per player per day ${num(id, "daily", g.daily)}</label><label>Daily coin budget ${num(id, "budget", g.budget, 100)}</label>
+      <label title="Allows an average payout above the cost"><input type="checkbox" ${g.generous ? "checked" : ""} onchange="setG('${id}','generous',this.checked)"> Allow generous odds</label></div>
+     <div style="overflow-x:auto"><table><tr><th>Label (on the ${id === "spin" ? "wheel" : "card"})</th><th>Prize</th><th>Coins / coupon</th><th>Codes</th><th>Weight</th><th>Chance</th><th>Stock left</th><th></th></tr>
+     ${g.segments.map((x, i) => `<tr><td><input maxlength="24" style="width:120px" value="${esc(x.label)}" oninput="setSeg('${id}',${i},'label',this.value)"></td>
+      <td><select style="min-width:110px" onchange="setSeg('${id}',${i},'kind',this.value)">${[["coins", "Coins"], ["coupon", "Coupon"], ["none", "Try again"]].map(([v, n]) => `<option value="${v}"${x.kind === v ? " selected" : ""}>${n}</option>`).join("")}</select></td>
+      <td>${x.kind === "coins" ? `<input type="number" min="1" style="width:70px" value="${esc(x.coins)}" oninput="setSeg('${id}',${i},'coins',Number(this.value))">` : x.kind === "coupon" ? `<input maxlength="60" style="width:180px" placeholder="e.g. 10% off your next order" value="${esc(x.coupon || "")}" oninput="setSeg('${id}',${i},'coupon',this.value)">` : '<span class="mut">—</span>'}</td>
+      <td>${x.kind === "coupon" ? `<select style="min-width:160px" onchange="setSeg('${id}',${i},'pool',this.value)">${poolOpts(x.pool)}</select>` : '<span class="mut">—</span>'}</td>
+      <td><input type="number" min="1" max="1000" style="width:70px" value="${esc(x.weight)}" oninput="setSeg('${id}',${i},'weight',Number(this.value))"></td>
+      <td id="gp-${id}-${i}"></td>
+      <td>${x.kind === "none" ? '<span class="mut">—</span>' : `<input type="number" min="0" style="width:80px" placeholder="unlimited" value="${x.stock ?? ""}" oninput="setSeg('${id}',${i},'stock',this.value===''?null:Number(this.value))">`}</td>
+      <td><button class="btn ghost" onclick="dropSeg('${id}',${i})" title="Remove">✕</button></td></tr>`).join("")}</table></div>
+     <p id="gsum-${id}" style="margin:10px 0"></p>
+     <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn ghost" onclick="addSeg('${id}')" ${g.segments.length >= 12 ? "disabled" : ""}>+ Add prize</button><button class="btn" onclick="saveGame('${id}')">Save ${gameName(id).slice(3)}</button></div>
+     <p class="note">Players see each prize's chance (weight ÷ all weights). Every ${id === "spin" ? "wheel" : "card"} needs at least one "Try again". 2 to 12 prizes.</p></div>`;
+  }).join("") + `<div class="card"><h2 style="margin-top:0">🏷️ Your coupon codes</h2>
+    <p class="mut">Paste codes from your store (one per line) so game coupons work at your checkout. Each code is given out once. Without a pool, a game coupon gets a Credexon <b>WIN-</b> code you can check with the API.</p>
+    ${GM.pools.length ? `<table><tr><th>Pool</th><th>Codes</th><th>Given out</th><th>Left</th></tr>${GM.pools.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td>${fmt(p.total)}</td><td>${fmt(p.given)}</td><td class="${p.left ? "" : "down"}">${fmt(p.left)}</td></tr>`).join("")}</table>` : '<p class="mut">No code pools yet.</p>'}
+    <div class="row" style="justify-content:flex-start;gap:10px;align-items:flex-start;margin-top:10px;flex-wrap:wrap"><label>Pool name<br><input id="cp-name" maxlength="40" placeholder="e.g. Free shipping codes" list="cp-list"></label>
+     <datalist id="cp-list">${GM.pools.map((p) => `<option value="${esc(p.name)}">`).join("")}</datalist>
+     <label>Codes<br><textarea id="cp-codes" rows="4" style="width:260px" placeholder="SHIP-0001&#10;SHIP-0002"></textarea></label>
+     <button class="btn" style="margin-top:18px" onclick="addCodes()">Add codes</button></div>
+    <p class="note">Up to 5,000 codes per pool and 20 pools. Codes are never shown back here or to anyone but the player who wins one.</p></div>`;
+  ids.forEach(gameSummary);
+}
+async function saveGame(id) {
+  const { name, avgPayout, couponChance, odds, paidToday, stats, ...config } = GM.games[id];
+  try { GM = await api("/api/admin/games", { game: id, config }); renderGamesAdmin(); toast("Saved"); } catch (e) { toast(e.message, true); }
+}
+async function addCodes() {
+  const name = $("cp-name").value.trim(), pool = GM.pools.find((p) => p.name === name);
+  try { const r = await api("/api/admin/codes", { name, poolId: pool?.id, codes: $("cp-codes").value }); const keep = GM.games; GM = { ...r, games: Object.fromEntries(Object.entries(r.games).map(([k, v]) => [k, keep[k] ? { ...keep[k], stats: v.stats, paidToday: v.paidToday } : v])) }; renderGamesAdmin(); toast(`${r.added} code${r.added === 1 ? "" : "s"} added`); }
+  catch (e) { toast(e.message, true); }
+}
+
 // ---------- Ads (Build 5, simulated network + brand's own ads) ----------
 let editingAd = null;
 const pct = (x) => x == null ? "—" : Math.round(x * 100) + "%";
@@ -311,7 +384,7 @@ async function saveEmbed() {
 async function testHook() {
   try { const r = await api("/api/admin/api/webhook/test", {}); toast(r.sent ? `Sent: your server answered ${r.status}` : `Couldn't reach it (${r.error || "no answer"})`, !r.sent || r.status >= 300); } catch (e) { toast(e.message, true); }
 }
-function go(s) { document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on"); document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); if (s !== "dev") newKey = ""; refresh().then(() => s === "dev" && renderDev()); }
+function go(s) { document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on"); document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); if (s !== "dev") newKey = ""; refresh().then(() => { if (s === "dev") renderDev(); if (s === "games") loadGames(); }); }
 
 const EVENT_TEXT = {
   registered: (e) => `${e.user} registered`, joined: (e) => `${e.user} joined ${cname(e.contestId)}${e.fee ? ` (paid ${e.fee} coins)` : ""}`,
@@ -325,6 +398,9 @@ const EVENT_TEXT = {
   shop_item_added: (e) => `Shop item added: ${e.item}`, shop_item_updated: (e) => `Shop item updated: ${e.item}`, shop_item_removed: (e) => `Shop item removed: ${e.item}`,
   ad_served: (e) => `${e.user} was shown an ad`, ad_clicked: (e) => `${e.user} clicked an ad`, ad_completed: (e) => `${e.user} watched an ad to the end${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`,
   ad_launched: (e) => `Ad campaign launched: ${e.name}`, ad_updated: (e) => `Ad campaign updated: ${e.name}`, ad_paused: (e) => `Ad campaign paused: ${e.name}`, ad_active: (e) => `Ad campaign resumed: ${e.name}`,
+  game_played: (e) => `${e.user} played ${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} (${e.cost} coins): ${e.kind === "coins" ? `won ${e.coins} coin${e.coins === 1 ? "" : "s"}` : e.kind === "coupon" ? `won ${e.prize}` : "try again"}`,
+  game_settings: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} settings saved (${e.on ? "on" : "off"})`, codes_added: (e) => `${e.count} coupon codes added to pool "${e.pool}"`,
+  game_added: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} added to the brand's games`, game_removed: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} removed from the brand's games`,
   coupon_used: (e) => `Coupon ${e.code} marked used`, coupon_issued: (e) => `Coupon ${e.code} set back to issued`,
 };
 const cname = (id) => (O.contests.find((c) => c.id === id) || {}).name || id;

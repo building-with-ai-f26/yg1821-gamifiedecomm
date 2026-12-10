@@ -133,7 +133,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <p class="mut"><code>player: false</code>: no League player matches; the order still counts in your stats. <code>duplicate: true</code>: this order line was already reported, nothing changed.</p>
 
 <h2 id="coupon-check"><span class="ep GET">GET</span>/brand/coupons?code=…</h2>
-<p>Players get League coupons from the Rewards Shop (<code>CRX-</code> codes, paid with coins) and as contest prizes (<code>WIN-</code> codes). Check one at checkout before applying your discount. Only your brand's coupons are found; codes are not case-sensitive.</p>
+<p>Players get League coupons from the Rewards Shop (<code>CRX-</code> codes, paid with coins) and as contest prizes and instant-game wins (<code>WIN-</code> codes; <code>source</code> is <code>shop</code>, <code>prize</code> or <code>game</code>). A game coupon that uses a code pool you uploaded carries your own code instead, which you check in your store as usual. Check one at checkout before applying your discount. Only your brand's coupons are found; codes are not case-sensitive.</p>
 <pre><code>{ "code": "CRX-4A1F9C", "valid": true, "status": "issued", "source": "shop", "reward": "20% off coupon",
   "coins": 600, "issuedAt": 1765300000000, "usedAt": null, "orderId": null,
   "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya" } }</code></pre>
@@ -212,6 +212,7 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <tr><td><code>prize.won</code></td><td>A contest pays a prize</td><td><code>contestId</code>, <code>rank</code>, <code>coins</code>, <code>reward</code>, <code>code</code> (WIN-, if a reward)</td></tr>
 <tr><td><code>coupon.used</code></td><td>A coupon is redeemed (API or admin)</td><td><code>code</code>, <code>orderId</code>, <code>amount</code>, <code>by</code></td></tr>
 <tr><td><code>purchase.recorded</code></td><td>You reported an order line</td><td><code>orderId</code>, <code>productId</code>, <code>amount</code>, <code>couponCode</code>, <code>credited</code></td></tr>
+<tr><td><code>game.played</code></td><td>A player plays an instant game (Spin Wheel or Scratch Card). Games pay coins or a coupon, never contest points</td><td><code>game</code> (<code>spin</code> or <code>scratch</code>), <code>cost</code>, <code>prize</code>, <code>kind</code> (<code>coins</code>, <code>coupon</code> or <code>none</code>), <code>coins</code>; for a coupon also <code>code</code> and <code>reward</code></td></tr>
 <tr><td><code>contest.ended</code></td><td>A contest ends (end date or admin)</td><td><code>contestId</code>, <code>name</code>, <code>endedAt</code>, <code>how</code>, <code>winners[]</code> (rank, name, coins, reward, code, player)</td></tr></table>
 <p class="mut">New event types and new fields may be added; ignore ones you don't know. Fields are never removed or renamed within v1.</p>
 

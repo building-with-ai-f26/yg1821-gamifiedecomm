@@ -871,7 +871,7 @@ test("super admin: plan, monthly usage and health counts; pausing a brand stops 
     const st = await call("/api/state", null, alice, "glowcart");
     assert.equal(st.status, 200, "players can still look");
     assert.equal(st.data.brand.paused, true);
-    for (const [path, body] of [["/api/join", { contestId: demoId }], ["/api/action", { action: "review", productId: "x" }], ["/api/quiz/start", { contestId: quizId }], ["/api/checkin", {}], ["/api/redeem", { itemId: "x" }]])
+    for (const [path, body] of [["/api/join", { contestId: demoId }], ["/api/action", { action: "review", productId: "x" }], ["/api/quiz/start", { contestId: quizId }], ["/api/checkin", {}], ["/api/redeem", { itemId: "x" }], ["/api/games/play", { game: "spin" }]])
       assert.equal((await call(path, body, alice, "glowcart")).status, 423, path);
     const other = await call("/api/state", null, alice, "apple");
     assert.equal(other.data.brand.paused, false, "other brands keep running");
@@ -1039,6 +1039,112 @@ test("new players get a 'Player 12345' name, never their email; old email-based 
   assert.equal((await call("/api/profile", { name: "Legacy Pro" }, old)).status, 200);
   assert.ok((await board()).includes("Legacy Pro"));
 });
+// ----- Instant games (Dec 10): Spin Wheel and Scratch Card pay coins and coupons only, never contest points -----
+const gamesOf = async (cookie, brand) => (await call("/api/state", null, cookie, brand)).data.games;
+const pointsOf = (m) => Object.values(m.joined).reduce((s, j) => s + (j.points || 0), 0);
+test("instant games: only Apple has them; a play takes the cost once and pays coins or a coupon, never points", async () => {
+  const gamer = await player("gamer@test.local");
+  assert.deepEqual((await gamesOf(gamer, "apple")).map((g) => [g.id, g.cost, g.daily, g.playsLeft]), [["spin", 5, 3, 3], ["scratch", 2, 3, 3]]);
+  assert.deepEqual(await gamesOf(gamer, "glowcart"), [], "other brands have no games until /super adds them");
+  assert.equal((await call("/api/games/play", { game: "spin" }, gamer, "glowcart")).status, 404);
+  assert.equal((await call("/api/games/play", { game: "spin" }, null, "apple")).status, 401, "signed-in players only");
+  const appleContest = (await call("/api/state", null, gamer, "apple")).data.contests.find((c) => c.status === "live" && c.entry.type === "free");
+  assert.equal((await call("/api/join", { contestId: appleContest.id }, gamer, "apple")).status, 200);
+  const before = (await call("/api/state", null, gamer, "apple")).data.me, glowBefore = (await call("/api/state", null, gamer, "glowcart")).data.me.coins;
+  const odds = (await gamesOf(gamer, "apple"))[0].segments.reduce((s, x) => s + x.odds, 0);
+  assert.ok(Math.abs(odds - 100) < 0.5, "players see the odds");
+  let coins = before.coins;
+  for (let i = 0; i < 3; i++) {
+    const r = await call("/api/games/play", { game: "spin" }, gamer, "apple");
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(typeof r.data.index, "number");
+    assert.ok(!("weight" in r.data.prize) && !("stock" in r.data.prize), "no settings leak to the player");
+    coins += -5 + r.data.prize.coins;
+    assert.equal(r.data.me.coins, coins, "the cost is taken once, the prize paid once");
+    assert.equal(r.data.games.find((g) => g.id === "spin").playsLeft, 2 - i);
+    if (r.data.prize.kind === "coupon") assert.ok(r.data.me.coupons.some((k) => k.code === r.data.prize.code && k.game === "spin"), "the coupon lands in My Coupons");
+  }
+  const fourth = await call("/api/games/play", { game: "spin" }, gamer, "apple");
+  assert.equal(fourth.status, 400, "3 plays a day");
+  assert.match(fourth.data.error, /No Spin Wheel plays left today/);
+  const after = (await call("/api/state", null, gamer, "apple")).data.me;
+  assert.equal(after.coins, coins);
+  assert.equal(pointsOf(after), pointsOf(before), "games never pay contest points");
+  assert.ok(!after.history.some((h) => h.what.startsWith("Prize")), "game wins aren't counted as contest prizes");
+  assert.equal((await call("/api/state", null, gamer, "glowcart")).data.me.coins, glowBefore, "a play at Apple never touches the GlowCart wallet");
+  // Scratch card has its own daily count.
+  assert.equal((await call("/api/games/play", { game: "scratch" }, gamer, "apple")).status, 200);
+  assert.equal((await call("/api/games/play", { game: "dice" }, gamer, "apple")).status, 404);
+});
+
+test("instant games: not enough coins, daily coin budget, and a brand's own code pool", async () => {
+  const poor = await player("poor-gamer@test.local");
+  const spinCfg = async () => structuredClone((await call("/api/admin/games", null, admin, "apple")).data.games.spin);
+  const original = await spinCfg();
+  const save = (config) => call("/api/admin/games", { game: "spin", config }, admin, "apple");
+  try {
+    // Budget 0: a coin prize would go over today's budget, so every play is "try again".
+    const r1 = await save({ ...original, cost: 1, daily: 50, budget: 0, generous: true,
+      segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "10 coins", kind: "coins", coins: 10, weight: 1000 }] });
+    assert.equal(r1.status, 200, JSON.stringify(r1.data));
+    assert.ok(r1.data.games.spin.avgPayout > 9);
+    const start = (await call("/api/state", null, poor, "apple")).data.me.coins;
+    for (let i = 0; i < 4; i++) assert.equal((await call("/api/games/play", { game: "spin" }, poor, "apple")).data.prize.kind, "none");
+    assert.equal((await call("/api/state", null, poor, "apple")).data.me.coins, start - 4);
+    // Too generous without the tick is refused.
+    assert.match((await save({ ...original, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Big", kind: "coins", coins: 100, weight: 10 }] })).data.error, /On average/);
+    // The brand's own codes: deduplicated, never shown back, handed out once each, then "try again".
+    assert.equal((await call("/api/admin/codes", { name: "Test codes", codes: "aaa111\nBBB222\nAAA111" }, alice, "apple")).status, 403, "admins only");
+    const up = await call("/api/admin/codes", { name: "Test codes", codes: "aaa111\nBBB222\nAAA111" }, admin, "apple");
+    assert.equal(up.status, 200, JSON.stringify(up.data));
+    assert.equal(up.data.added, 2);
+    assert.deepEqual(up.data.pools.find((p) => p.id === "test-codes"), { id: "test-codes", name: "Test codes", total: 2, given: 0, left: 2 });
+    assert.ok(!JSON.stringify(up.data).includes("AAA111"), "codes never leave the server");
+    assert.equal((await save({ ...original, cost: 1, daily: 50, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Gift", kind: "coupon", coupon: "Store gift", pool: "nope", weight: 1000 }] })).status, 400, "unknown pool");
+    assert.equal((await save({ ...original, cost: 1, daily: 50, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Gift", kind: "coupon", coupon: "Store gift", pool: "test-codes", weight: 1000 }] })).status, 200);
+    const got = [];
+    for (let i = 0; i < 20 && got.length < 2; i++) {
+      const r = await call("/api/games/play", { game: "spin" }, poor, "apple");
+      if (r.data.prize.kind === "coupon") got.push(r.data.prize.code);
+    }
+    assert.deepEqual(got.sort(), ["AAA111", "BBB222"], "each code once");
+    for (let i = 0; i < 3; i++) assert.equal((await call("/api/games/play", { game: "spin" }, poor, "apple")).data.prize.kind, "none", "pool empty: try again");
+    const mine = (await call("/api/state", null, poor, "apple")).data.me.coupons.filter((k) => k.game === "spin").map((k) => k.code).sort();
+    assert.deepEqual(mine, ["AAA111", "BBB222"]);
+    // Not enough coins.
+    assert.equal((await save({ ...original, cost: 1000, daily: 50 })).status, 200);
+    const broke = await call("/api/games/play", { game: "spin" }, poor, "apple");
+    assert.equal(broke.status, 400);
+    assert.match(broke.data.error, /more coins? to play/);
+  } finally {
+    assert.equal((await save(original)).status, 200);
+  }
+  const check = (await call("/api/super/overview", null, admin)).data.ledger;
+  assert.deepEqual(check.mismatches, [], "every game coin went through the ledger");
+});
+
+test("game library: super admins add games to a brand; a brand admin sets up only their own brand's games", async () => {
+  assert.equal((await call("/api/super/games", null, brandAdmin)).status, 403, "staff who aren't super admins can't open the library");
+  const lib = (await call("/api/super/games", null, admin)).data;
+  assert.deepEqual(lib.library.map((g) => g.id), ["spin", "scratch"]);
+  assert.deepEqual(lib.brands.find((b) => b.id === "apple").games, { spin: "on", scratch: "on" });
+  assert.deepEqual(lib.brands.find((b) => b.id === "nike").games, {});
+  const GA = "game-admin@test.local";
+  assert.equal((await call("/api/super/admins/invite", { email: GA, brandId: "nike" }, admin)).status, 200);
+  const ga = await player(GA);
+  assert.equal((await call("/api/admin/games", { game: "spin", config: {} }, ga, "nike")).status, 404, "not in Nike's library yet");
+  assert.equal((await call("/api/admin/games", null, ga, "apple")).status, 403, "another brand's games");
+  assert.equal((await call("/api/admin/games", { game: "spin", config: {} }, ga, "apple")).status, 403);
+  assert.equal((await call("/api/admin/codes", { name: "x", codes: "ABC123" }, ga, "apple")).status, 403);
+  const added = await call("/api/super/games", { brandId: "nike", game: "spin", add: true }, admin);
+  assert.equal(added.data.brands.find((b) => b.id === "nike").games.spin, "off", "added switched off");
+  assert.deepEqual(await gamesOf(ga, "nike"), [], "players don't see it until it's on");
+  const cfg = (await call("/api/admin/games", null, ga, "nike")).data.games.spin;
+  assert.equal((await call("/api/admin/games", { game: "spin", config: { ...cfg, on: true } }, ga, "nike")).status, 200);
+  assert.deepEqual((await gamesOf(ga, "nike")).map((g) => g.id), ["spin"]);
+  assert.equal((await call("/api/super/games", { brandId: "nike", game: "spin", add: false }, admin)).status, 200);
+  assert.deepEqual(await gamesOf(ga, "nike"), [], "removed from the library: gone for players");
+});
 test("the one-time cleanup removes only the 7 named test accounts, with their sessions and winner rows (S-01)", async () => {
   const target = await player("player.a.1795402708427@test.example");
   const keep = await player("player.a.1795402708428@test.example"); // one digit off: stays
@@ -1046,6 +1152,7 @@ test("the one-time cleanup removes only the 7 named test accounts, with their se
   await stop();
   await editDb((db) => {
     db.version = 14; // as on the live database before this release
+    delete db.brands.apple.games; // as before v16
     const c = db.contests[0]; c.winners = [...(c.winners || []), { user: tKey, name: "x", rank: 9 }, { user: kKey, name: "y", rank: 10 }];
   });
   await start();
@@ -1054,9 +1161,10 @@ test("the one-time cleanup removes only the 7 named test accounts, with their se
   await stop();
   let after;
   await editDb((db) => { after = { target: !!db.users[tKey], keep: !!db.users[kKey], sessions: Object.values(db.sessions).filter((x) => x.user === tKey).length,
-    winners: db.contests[0].winners.map((w) => w.user), version: db.version }; });
+    winners: db.contests[0].winners.map((w) => w.user), version: db.version, appleGames: Object.keys(db.brands.apple.games || {}), glowGames: db.brands.glowcart.games }; });
   await start();
-  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 15]);
+  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 16]);
+  assert.deepEqual([after.appleGames, after.glowGames], [["spin", "scratch"], undefined], "v16: only Apple gets the instant games");
   assert.ok(!after.winners.includes(tKey) && after.winners.includes(kKey));
 });
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).

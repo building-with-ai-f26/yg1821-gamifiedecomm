@@ -122,7 +122,7 @@ function render() {
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
-    Read-only, except adding a brand, inviting or removing brand admins, and pausing a brand.</p>
+    Read-only, except adding a brand, inviting or removing brand admins, adding or removing games, and pausing a brand.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -138,6 +138,7 @@ function render() {
   <div class="card"><h2>Clients</h2><p class="mut" style="margin-top:-4px">Click a brand for its contests, question pools, top players and API health. Players count signed-in shoppers with a wallet at that brand (one person can play several brands).</p>
   <table><thead><tr>${COLS.map((c) => `<th class="${c[3] || ""}">${c[0]}</th>`).join("")}</tr></thead>
   <tbody>${bs.map((b) => `<tr class="row ${selected === b.id ? "on" : ""}" onclick="openBrand('${b.id}')">${COLS.map((c) => `<td class="${c[3] || ""}">${c[1](b)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+  ${gameLibrary()}
   </div><div id="detail"></div>`;
   if (selected) openBrand(selected);
 }
@@ -192,6 +193,9 @@ async function openBrand(id) {
       <tr><td>All brands' AI calls today / daily cap</td><td class="n">${O.ai.callsToday} / ${O.ai.dailyLimit}</td></tr>
     </tbody></table><p class="mut noprint">Manage this brand in <a href="/admin?brand=${encodeURIComponent(d.id)}" style="color:var(--gold)">its admin</a>.</p></div>
   </div>
+  <div class="card"><h2>Games</h2>${d.games.added.length ? `<table><thead><tr><th>Game</th><th>Status</th><th class="n">Plays</th><th class="n">Coins spent by players</th><th class="n">Coins paid out</th><th class="n">Coupons won</th></tr></thead><tbody>
+    ${d.games.added.map((g) => { const st = d.games.stats[g] || {}; return `<tr><td>${esc(GAME_NAMES[g] || g)}</td><td>${d.games.on.includes(g) ? '<span class="tag live">on</span>' : "off"}</td><td class="n">${num(st.plays || 0)}</td><td class="n">${num(st.coinsIn || 0)}</td><td class="n">${num(st.coinsOut || 0)}</td><td class="n">${num(st.coupons || 0)}</td></tr>`; }).join("")}</tbody></table>`
+    : '<p class="mut">No games. Add them in the game library above.</p>'}</div>
   <div class="card noprint"><h2>Brand admins</h2>
     <p class="mut" style="margin-top:-4px">The client's own staff. They sign in at /admin and see and change only this brand. Credexon staff (${A.staff}) manage every brand and aren't listed.</p>
     ${admins.length ? `<table><thead><tr><th>Email</th><th>Other brands</th><th>Signed in yet</th><th>Own password</th><th></th></tr></thead><tbody>${admins.map((a) => `<tr><td>${esc(a.email)}</td>
@@ -201,6 +205,25 @@ async function openBrand(id) {
       <input id="inv-email" type="email" required placeholder="name@client.com" style="flex:1;min-width:220px">
       <button class="btn" type="submit">Invite and email a sign-in code</button></form></div>`;
   wireChart("c-active", d.trend, "active"); wireChart("c-quiz", d.trend, "quizPlays"); wireChart("c-joins", d.trend, "joins");
+}
+
+// Game library (Dec 10): which brand has which instant game. Adding a game gives the brand default settings, switched
+// off; its admin sets the prizes and switches it on (admin → Games). Removing hides it from players; stats are kept.
+const GAME_NAMES = { spin: "🎡 Spin Wheel", scratch: "🎟️ Scratch Card" };
+let G = null;
+function gameLibrary() {
+  if (!G) return "";
+  return `<div class="card noprint"><h2>Game library</h2>
+    <p class="mut" style="margin-top:-4px">${G.library.map((g) => `<b>${esc(g.icon)} ${esc(g.name)}</b>: ${esc(g.desc)}`).join("<br>")}<br>Instant games pay coins and coupons only, never contest points. Add a game to a brand here; the brand's admin sets the prizes and switches it on.</p>
+    <table><thead><tr><th>Brand</th>${G.library.map((g) => `<th>${esc(g.name)}</th>`).join("")}<th class="n">Plays</th></tr></thead><tbody>
+    ${G.brands.map((b) => `<tr><td>${esc(b.name)}${b.paused ? ' <span class="tag">paused</span>' : ""}</td>${G.library.map((g) => { const st = b.games[g.id];
+      return `<td>${st ? `${st === "on" ? '<span class="tag live">on</span>' : '<span class="tag">off</span>'} <button class="btn ghost" onclick="setGame('${esc(b.id)}','${g.id}',false)">Remove</button>` : `<button class="btn ghost" onclick="setGame('${esc(b.id)}','${g.id}',true)">+ Add</button>`}</td>`; }).join("")}
+      <td class="n">${num(Object.values(b.stats).reduce((n, x) => n + (x.plays || 0), 0))}</td></tr>`).join("")}</tbody></table></div>`;
+}
+async function setGame(brandId, game, add) {
+  const name = G.brands.find((b) => b.id === brandId)?.name || brandId;
+  if (!add && !confirm(`Remove ${GAME_NAMES[game]} from ${name}? Players stop seeing it at once (its settings go; its stats are kept).`)) return;
+  try { G = await api("/api/super/games", { brandId, game, add }); render(); } catch (e) { alert(e.message); }
 }
 
 // Brand admins: an invite emails the normal sign-in code and link (to the address typed here only).
@@ -252,7 +275,7 @@ function exportCsv() {
 }
 
 async function load() {
-  try { O = await api("/api/super/overview"); render(); }
+  try { [O, G] = await Promise.all([api("/api/super/overview"), api("/api/super/games")]); render(); }
   catch (e) {
     $("app").innerHTML = `<div class="msg"><img src="/media/credexon-logo.png" alt="" style="width:56px;border-radius:50%"><h1 style="margin:14px 0">Super admin</h1>
       <p class="mut">${e.status === 401 ? "Sign in to the brand admin first, then come back to this page." : e.status === 403 ? "This account isn't a Credexon super admin." : esc(e.message)}</p>

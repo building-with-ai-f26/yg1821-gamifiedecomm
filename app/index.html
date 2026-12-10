@@ -95,6 +95,19 @@ tr.demo td{opacity:.6}
 .consent{font-size:11px;color:var(--mut);margin-top:16px}
 @media(max-width:760px){.app{flex-direction:column}aside{width:auto}.nav{display:flex;flex-wrap:wrap;gap:4px}.nav button{white-space:nowrap;width:auto;padding:7px 9px}.sec{display:none}main{padding:16px}}
 .cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
+/* Instant games (Dec 10): Spin Wheel and Scratch Card */
+.games{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.wheelbox{position:relative;width:260px;height:260px;margin:14px auto 10px}
+.wheel{width:100%;height:100%;border-radius:50%;border:4px solid var(--line);position:relative;overflow:hidden;transition:transform 4.2s cubic-bezier(.17,.67,.2,1)}
+.wheel span{position:absolute;left:50%;top:50%;width:46%;transform-origin:0 50%;font-size:11px;font-weight:700;color:#1a1a1a;text-align:right;padding-right:10px;margin-top:-7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wheelbox .pin{position:absolute;left:50%;top:-6px;transform:translateX(-50%);width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-top:22px solid var(--acc);z-index:2;filter:drop-shadow(0 2px 2px #0006)}
+.wheelbox .hub{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border-radius:50%;background:var(--card);border:3px solid var(--line);z-index:2}
+.scratch{position:relative;width:280px;max-width:100%;height:150px;margin:14px auto 10px;border-radius:calc(12px*var(--rs));overflow:hidden;border:2px dashed var(--line)}
+.scratch .prize{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:var(--field);padding:10px}
+.scratch .prize b{font-size:24px}
+.scratch canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+.odds{font-size:13px;width:100%}
+.odds td{padding:3px 6px}
 </style>
 <!-- PostHog analytics: public project token only (safe in client code). Captures pageviews, clicks and session replay. -->
 <script>
@@ -119,6 +132,7 @@ tr.demo td{opacity:.6}
   <button data-s="general" onclick="go('general')">🥇 Leaderboards</button>
   <div class="sec">Earn & Spend</div>
   <button data-s="shop" onclick="go('shop')">🎁 Rewards Shop</button>
+  <button data-s="games" onclick="go('games')" id="gamesnav" style="display:none">🎰 Games</button>
   <div class="sec">You</div>
   <button data-s="profile" onclick="go('profile')">👤 My Profile</button>
   <button data-s="wallet" onclick="go('wallet')">👛 My Wallet</button>
@@ -168,6 +182,12 @@ tr.demo td{opacity:.6}
  <div id="shopbody"></div>
 </section>
 
+<section class="screen" id="s-games">
+ <h1>🎰 Games</h1>
+ <p class="mut">Spend a few coins for a chance to win coins or a coupon. These games pay coins and coupons only: they never add contest points. A few plays a day; they reset at midnight.</p>
+ <div class="games" id="gamesbody"></div>
+</section>
+
 <section class="screen" id="s-profile">
  <h1>👤 My Profile</h1>
  <div id="profilebody"></div>
@@ -176,7 +196,7 @@ tr.demo td{opacity:.6}
 <section class="screen" id="s-wallet">
  <h1>👛 My Wallet</h1>
  <div class="stats"><div class="card" style="margin:0"><small class="mut">Balance</small><b class="price" id="wbal">0</b></div><div class="card" style="margin:0"><small class="mut">Coins earned</small><b class="up" id="wearn">0</b></div><div class="card" style="margin:0"><small class="mut">Coins spent</small><b class="down" id="wspent">0</b></div></div>
- <p class="note">Coins come from your welcome bonus and contest prizes. Points you earn in contests stay in those contests.</p>
+ <p class="note">Coins come from your welcome bonus, contest prizes and Games. Points you earn in contests stay in those contests.</p>
  <h2>🪙 Coin history</h2><div class="card" id="hist"></div>
 </section>
 
@@ -274,7 +294,7 @@ async function refresh() {
 // Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
 // Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
 let liveWaiting = false, liveTimer = null, lastLive = 0;
-const busy = () => QZ || AD || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+const busy = () => QZ || AD || GM || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 function liveRefresh() {
   if (busy()) { liveWaiting = true; return; }
   liveWaiting = false;
@@ -539,6 +559,8 @@ function render() {
   $("adminlink").style.display = me && me.isAdmin ? "block" : "none";
   $("needreg").style.display = me ? "none" : "block";
   renderNewHere(); renderHelp();
+  $("gamesnav").style.display = D.games?.length ? "" : "none";
+  if (!GM) renderGames();
   if ($("s-profile").classList.contains("on")) renderProfile();
 
   // Contest lobby
@@ -641,7 +663,7 @@ function render() {
   // Wallet & coupons
   $("wbal").textContent = fmt(me ? me.coins : 0); $("wearn").textContent = "+" + fmt(me ? me.stats.coinsEarned : 0); $("wspent").textContent = "−" + fmt(me ? me.stats.coinsSpent : 0);
   $("hist").innerHTML = me && me.history.length ? `<table><tr><th>Activity</th><th>Coins</th></tr>${me.history.map((h) => `<tr><td>${esc(h.what)}</td><td class="${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : ""}${fmt(h.coins)}</td></tr>`).join("")}</table>` : '<span class="mut">No activity yet</span>';
-  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop, or win a contest prize, to get a coupon.</span>';
+  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop, win a contest prize or win one in Games to get a coupon.</span>';
 }
 
 // ---------- My Profile (Build 5) ----------
@@ -688,6 +710,93 @@ function renderProfile() {
 }
 
 // ---------- Ads (Build 5, simulated): watch to the end for points in contests that score ads ----------
+// ---- Instant games (Dec 10): Spin Wheel and Scratch Card ----
+// The server picks the prize first (POST /api/games/play); the wheel then turns to it, or the card hides it under a
+// scratch layer. Coins and coupons only, never contest points. GM is set while a game is showing its result, so live
+// updates and re-renders wait until it's done.
+let GM = null, wheelTurn = 0;
+const LAST = {}; // the last result per game, kept on the card until the next play
+const coinsText = (n) => `${n} coin${n === 1 ? "" : "s"}`;
+const SLICE = ["#ffd166", "#9be7c4", "#a0c4ff", "#ffadad", "#cdb4db", "#fdffb6", "#caffbf", "#ffc6ff", "#bde0fe", "#ffe5b4", "#d0f4de", "#e4c1f9"];
+function oddsTable(g) {
+  return `<details style="margin-top:8px"><summary class="mut" style="cursor:pointer">See odds</summary><table class="odds">${g.segments.map((s) => `<tr><td>${esc(s.label)}</td><td style="text-align:right">${s.odds}%</td></tr>`).join("")}</table>
+   ${g.id === "spin" ? '<p class="mut" style="font-size:12px;margin:6px 0 0">Every slice is drawn the same size; these are the real chances.</p>' : ""}</details>`;
+}
+function gameButton(g) {
+  if (!D.me) return `<button class="btn" onclick="signIn()">Sign in to play</button>`;
+  if (D.brand.paused) return `<button class="btn" disabled>Paused</button>`;
+  if (g.playsLeft <= 0) return `<button class="btn" disabled>No plays left today</button>`;
+  if (D.me.coins < g.cost) return `<button class="btn" disabled>Need ${g.cost - D.me.coins} more coins</button>`;
+  return `<button class="btn acc" id="play-${g.id}" onclick="playGame('${g.id}')">${g.id === "spin" ? "Spin" : "Buy a card"} · ${g.cost} coins</button>`;
+}
+function renderGames() {
+  if (!D.games?.length) { $("gamesbody").innerHTML = '<div class="card mut">No games here yet.</div>'; return; }
+  $("gamesbody").innerHTML = D.games.map((g) => {
+    const n = g.segments.length, step = 360 / n;
+    const art = g.id === "spin"
+      ? `<div class="wheelbox"><div class="pin"></div><div class="wheel" id="wheel" style="transform:rotate(${wheelTurn}deg);background:conic-gradient(${g.segments.map((s, i) => `${SLICE[i % SLICE.length]} ${i * step}deg ${(i + 1) * step}deg`).join(",")})">
+          ${g.segments.map((s, i) => `<span style="transform:rotate(${(i + 0.5) * step - 90}deg)">${esc(s.label)}</span>`).join("")}</div><div class="hub"></div></div>`
+      : `<div class="scratch" id="scratch">${LAST.scratch ? scratchPrize(LAST.scratch) : '<div class="prize"><b>🎟️</b><span class="mut">Buy a card, then scratch it with your finger or mouse</span></div>'}</div>`;
+    return `<div class="card"><div class="row"><h2 style="margin:0">${g.id === "spin" ? "🎡" : "🎟️"} ${esc(g.name)}</h2><span class="pill">${g.playsLeft}/${g.daily} plays left today</span></div>
+      ${art}<div class="row" style="justify-content:center;gap:8px">${gameButton(g)}</div>
+      <p class="mut" style="text-align:center;margin:8px 0 0;font-size:13px">Balance: <b>${fmt(D.me?.coins || 0)}</b> coins</p>${oddsTable(g)}</div>`;
+  }).join("");
+}
+function prizeMessage(p) {
+  return p.kind === "coins" ? `🎉 You won ${coinsText(p.coins)}!` : p.kind === "coupon" ? `🎉 You won ${p.coupon}! Code ${p.code} is in My Coupons.` : "No prize this time. Try again!";
+}
+function finishGame(r) {
+  GM = null; LAST[r.game] = r.prize;
+  D.me = r.me; D.games = r.games;
+  render();
+  toast(prizeMessage(r.prize), r.prize.kind === "none");
+  try { posthog.capture("game_played", { game: r.game, kind: r.prize.kind, coins: r.prize.coins }); } catch (e) {}
+  if (liveWaiting) liveRefresh();
+}
+async function playGame(id) {
+  if (GM) return;
+  const btn = $("play-" + id); if (btn) btn.disabled = true;
+  GM = { id };
+  let r;
+  try { r = await api("/api/games/play", { game: id }); } catch (e) { GM = null; toast(e.message, true); render(); return; }
+  r.game = id;
+  $("bal").textContent = fmt(r.me.coins);
+  if (id === "spin") {
+    const n = D.games.find((g) => g.id === "spin").segments.length, step = 360 / n;
+    const centre = (r.index + 0.5) * step + (Math.random() - 0.5) * step * 0.6; // land somewhere inside the slice
+    wheelTurn += 360 * 5 + ((360 - centre - (wheelTurn % 360)) % 360 + 360) % 360;
+    const w = $("wheel"); w.style.transform = `rotate(${wheelTurn}deg)`;
+    setTimeout(() => finishGame(r), 4400);
+  } else scratchCard(r);
+}
+const scratchPrize = (p) => `<div class="prize">${p.kind === "coins" ? `<b>${coinsText(p.coins)}</b><span>You won!</span>` : p.kind === "coupon" ? `<b>${esc(p.label)}</b><span>${esc(p.coupon)} · code ${esc(p.code)} is in My Coupons</span>` : `<b>Try again</b><span class="mut">No prize this time</span>`}</div>`;
+// The card's result is already decided; the grey layer only hides it. Scratch about half of it (or press Reveal).
+function scratchCard(r) {
+  const box = $("scratch"), p = r.prize;
+  box.innerHTML = scratchPrize(p) + "<canvas></canvas>";
+  const cv = box.querySelector("canvas"), ctx = cv.getContext("2d"), rect = box.getBoundingClientRect();
+  cv.width = rect.width; cv.height = rect.height;
+  ctx.fillStyle = "#b8bcc4"; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#6b7079"; ctx.font = "bold 18px system-ui"; ctx.textAlign = "center"; ctx.fillText("Scratch here", cv.width / 2, cv.height / 2 + 6);
+  ctx.globalCompositeOperation = "destination-out";
+  let down = false, done = false, last = null;
+  const reveal = () => { if (done) return; done = true; cv.remove(); $("play-scratch")?.remove(); finishGame(r); };
+  ctx.lineWidth = 36; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  // A line from the last point, so a quick swipe clears a whole stroke, not just the points the browser sampled.
+  const scratch = (e) => {
+    if (!down || done) return;
+    const b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+    ctx.beginPath(); ctx.moveTo(last ? last[0] : x, last ? last[1] : y); ctx.lineTo(x, y); ctx.stroke();
+    last = [x, y];
+  };
+  const cleared = () => { const d = ctx.getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 3; i < d.length; i += 64) if (!d[i]) n++; return n / (d.length / 64); };
+  cv.addEventListener("pointerdown", (e) => { down = true; cv.setPointerCapture(e.pointerId); scratch(e); });
+  cv.addEventListener("pointermove", scratch);
+  cv.addEventListener("pointerup", () => { down = false; last = null; if (cleared() > 0.5) reveal(); });
+  const btn = $("play-scratch");
+  if (btn) { btn.disabled = false; btn.textContent = "Reveal"; btn.onclick = reveal; }
+}
+
 let AD = null; // { viewId, seconds, ad, points, started, done, timer }
 async function watchAd() {
   if (!ME) return signIn();
@@ -848,6 +957,11 @@ function renderHelp() {
     <li><b>VIP pass:</b> unlocks VIP contests.</li>
   </ol></div>
 
+  ${D.games?.length ? `<div class="card"><h2 style="margin-top:0">🎰 Games</h2><ol class="howto">
+    <li><b>${D.games.map((g) => esc(g.name)).join(" and ")}:</b> spend a few coins a play (${D.games.map((g) => `${esc(g.name)} ${g.cost}`).join(", ")} coins) for a chance to win coins or a coupon.</li>
+    <li><b>Up to ${D.games.map((g) => `${g.daily} ${esc(g.name)}`).join(" and ")} plays a day</b>; they reset at midnight. Each game shows its odds under <b>See odds</b>.</li>
+    <li>Games pay <b>coins and coupons only</b>: they never add contest points. A coupon you win goes to <b>My Coupons</b>.</li>
+  </ol></div>` : ""}
   <div class="card faq"><h2 style="margin-top:0">Questions</h2>
     <details><summary>I did an action but got no points. Why?</summary><p>You need to have joined a live contest that scores that action (see "How you score" above). Reviews also need 30+ words, and each product can be reviewed, photographed and rated once.</p></details>
     <details><summary>How long does a contest last?</summary><p>The brand sets it: from a few days (Sprints) to several weeks (Season Leagues). Each contest card shows the time left; Game modes shows the end date.</p></details>
@@ -888,7 +1002,7 @@ function renderNewHere() {
   $("newhere").innerHTML = seen ? "" : `<div class="banner row"><span>👋 <b>New here?</b> See how contests, points, coins and the trivia quiz work in 2 minutes.</span><span style="white-space:nowrap"><button class="btn sm" style="margin:0" onclick="go('howto')">How to Play</button> <button class="btn ghost sm" style="margin:0" onclick="try{localStorage.setItem('crx_seen_howto','1')}catch(e){};renderNewHere()">✕</button></span></div>`;
 }
 
-refresh().catch((e) => /League not found/.test(e.message)
+refresh().then(() => { if (location.hash === "#games" && D.games?.length) go("games"); }).catch((e) => /League not found/.test(e.message)
   ? (document.querySelector("main").innerHTML = `<div class="card" style="max-width:460px;margin:60px auto;text-align:center"><h1>League not found</h1><p class="mut">There's no League at this address. Check the link, or ask the store for it.</p></div>`)
   : toast("Can't reach the server: " + e.message, true));
 startLive();

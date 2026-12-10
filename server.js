@@ -17,6 +17,7 @@ import { createStore, LOG_KINDS } from "./lib/store.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
+import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "./lib/games.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.join(ROOT, "app");
@@ -98,6 +99,12 @@ const DIFFICULTIES = ["easy", "medium", "hard", "mixed", "balanced"]; // balance
 // the end in Rewards Shop → Earn for points in contests that score "ad". Tracked per campaign: impressions (ad
 // served), plays (player pressed play), completions (watched to the end) and clicks (on the ad's link).
 const AD_DAILY_CAP = 5; // completed ads per player per day (brand time zone)
+// Instant games (Dec 10): only Apple has them for now (owner, Dec 10); other brands get games from the game library in /super.
+const SEED_GAME_BRANDS = ["apple"];
+function withSeedGames(brands) {
+  for (const id of SEED_GAME_BRANDS) if (brands[id] && !brands[id].games) brands[id].games = defaultGames(true);
+  return brands;
+}
 function seed() {
   const day = 86400000;
   const now = Date.now();
@@ -106,7 +113,7 @@ function seed() {
      ["Aisha T", 290], ["Kabir V", 240], ["Meera J", 180], ["Dev P", 130], ["Sana R", 85], ["Ishaan G", 40]]
       .map(([name, pts]) => ({ name, points: Math.round(pts * scale), seeded: true }));
   return {
-    brands: seedBrands(), // see lib/brands.js
+    brands: withSeedGames(seedBrands()), // see lib/brands.js; Apple gets the instant games
     defaultBrand: "glowcart",
     contests: [
       {
@@ -146,7 +153,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 15,
+    version: 16,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -273,6 +280,12 @@ async function load() {
       console.log(`[migrate] removed ${keys.size} test account(s) left by the Dec 2 security tests`);
     }
     db.version = 15;
+  }
+  // v16 (Dec 10): instant games (Spin Wheel, Scratch Card). Only Apple gets them for now (owner, Dec 10); every other
+  // brand has none until a super admin adds games from the game library in /super.
+  if (db.version < 16) {
+    withSeedGames(db.brands);
+    db.version = 16;
   }
   save();
   // Migrations may have changed any row: compare them all once (expected, not "unmarked") and save, before the server
@@ -845,7 +858,7 @@ setInterval(autoEndContests, 60_000).unref();
 // They hold the player's internal key, never an email; the API adds the player's email when a brand reads them.
 const TRACKED = { wallet_opened: "player.registered", joined: "contest.joined", quiz_completed: "quiz.completed", points: "points.earned", action: "action.done",
   ad_completed: "ad.watched", checkin: "streak.checkin", redeemed: "coupon.issued", prize_paid: "prize.won", coupon_used: "coupon.used",
-  api_purchase: "purchase.recorded", contest_ended: "contest.ended" };
+  api_purchase: "purchase.recorded", contest_ended: "contest.ended", game_played: "game.played" };
 const EVENT_TYPES = [...Object.values(TRACKED)];
 const DEFAULT_HOOK_EVENTS = ["player.registered", "contest.joined", "prize.won", "coupon.issued", "coupon.used", "purchase.recorded", "contest.ended"];
 // A player's id as one brand sees it: stable for that brand, different for every other brand, reveals nothing.
@@ -903,7 +916,7 @@ function findCoupon(B, code) {
   for (const u of brandPlayers(B)) { const k = u.wallets[B.id].coupons.find((x) => x.code === c); if (k) return { u, k }; }
   return null;
 }
-const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used", status: k.status || "issued", source: k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
+const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used", status: k.status || "issued", source: k.game ? "game" : k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
   issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
 const money = (x) => { if (x === undefined || x === null || x === "") return null; const n = Number(x); if (!(n >= 0 && n < 1e8)) fail(400, "amount must be a number"); return Math.round(n * 100) / 100; };
 function redeemCoupon(B, code, orderId, amount, test) {
@@ -1056,6 +1069,7 @@ const routes = {
       }),
       shop: B.shop,
       me: publicUser(me, B),
+      games: publicGames(B, me),
       general: generalLeaderboard(me, B),
     };
   },
@@ -1641,6 +1655,7 @@ const superRoutes = {
       },
       ai: { calls30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY).length,
         failed30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY && !a.ok).length },
+      games: { on: Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id]) => id), added: Object.keys(B.games || {}), stats: B.gameStats || {} },
       onboarding: onboardingChecklist(B),
     };
   },
@@ -1659,6 +1674,126 @@ function onboardingChecklist(B) {
     { id: "pool", label: "Question pool filled for every live quiz contest (at least half full)", done: quizLive.length > 0 && quizLive.every((c) => (db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0) >= POOL_TARGET / 2) },
   ];
 }
+
+// ---------- Instant games: Spin Wheel and Scratch Card (Dec 10; engine in lib/games.js) ----------
+// They pay coins and coupons only, never contest points (owner, Dec 10). The server picks the prize before the page
+// animates anything. A brand has a game only once a super admin adds it from the game library (/super); the brand's
+// admin then sets it up and switches it on (admin → Games).
+// Brand data: B.games[id] = settings (see lib/games.js), B.gameStats[id] = { plays, coinsIn, coinsOut, coupons },
+// B.gameDay = { day, coins: { id: coins paid today } } (brand time zone), B.codePools[id] = { name, codes, given }.
+// Player data: the wallet's W.games = { day, <game id>: plays today }.
+function publicGames(B, u) {
+  const W = u?.wallets?.[B.id], today = dayIn(B.timeZone);
+  return Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id, g]) => {
+    const pct = odds(g);
+    return { id, name: GAMES[id], cost: g.cost, daily: g.daily, playsLeft: g.daily - (W?.games?.day === today ? W.games[id] || 0 : 0),
+      segments: g.segments.map((s, i) => ({ label: s.label, kind: s.kind, coins: s.coins, odds: pct[i] })) };
+  });
+}
+function adminGames(B) {
+  const today = dayIn(B.timeZone);
+  return {
+    games: Object.fromEntries(Object.entries(B.games || {}).map(([id, g]) => [id, { ...g, name: GAMES[id], avgPayout: Math.round(expectedPayout(g) * 100) / 100,
+      couponChance: Math.round(couponChance(g) * 1000) / 10, odds: odds(g), paidToday: B.gameDay?.day === today ? B.gameDay.coins[id] || 0 : 0,
+      stats: B.gameStats?.[id] || { plays: 0, coinsIn: 0, coinsOut: 0, coupons: 0 } }])),
+    // Counts only: the codes themselves never leave the server.
+    pools: Object.entries(B.codePools || {}).map(([id, p]) => ({ id, name: p.name, total: p.codes.length, given: p.given, left: p.codes.length - p.given })),
+  };
+}
+const slugOf = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
+function superGames() {
+  return {
+    library: Object.entries(GAMES).map(([id, name]) => ({ id, name, ...GAME_INFO[id] })),
+    brands: Object.values(db.brands).map((B) => ({ id: B.id, name: B.name, paused: Boolean(B.paused),
+      games: Object.fromEntries(Object.entries(B.games || {}).map(([id, g]) => [id, g.on ? "on" : "off"])), stats: B.gameStats || {} })),
+  };
+}
+
+Object.assign(routes, {
+  "POST /api/games/play": (_, b, ctx) => {
+    const u = requireUser(ctx), B = ctx.brand, id = String(b.game || "");
+    const g = Object.hasOwn(GAMES, id) ? B.games?.[id] : null;
+    if (!g?.on) fail(404, "This game isn't available here");
+    limit(`game:${u.key}`, 30, 60_000);
+    const W = walletOf(u, B), today = dayIn(B.timeZone);
+    if (W.games?.day !== today) W.games = { day: today };
+    const played = W.games[id] || 0;
+    if (played >= g.daily) fail(400, `No ${GAMES[id]} plays left today. Come back tomorrow!`);
+    if (W.coins < g.cost) fail(400, `You need ${g.cost - W.coins} more coin${g.cost - W.coins === 1 ? "" : "s"} to play`);
+    moveCoins(u, B, -g.cost, "game_cost", `${GAMES[id]} play`);
+    W.games[id] = played + 1;
+    if (B.gameDay?.day !== today) B.gameDay = { day: today, coins: {} };
+    const paidToday = B.gameDay.coins[id] || 0, pools = B.codePools || {};
+    // A prize that is out of stock, over today's coin budget or out of codes can't be won now: it becomes "try again".
+    const canWin = (s) => s.kind === "none" || ((s.stock === null || s.stock > 0) &&
+      (s.kind === "coins" ? paidToday + s.coins <= g.budget : !s.pool || (pools[s.pool] && pools[s.pool].given < pools[s.pool].codes.length)));
+    let index = pickSegment(g.segments);
+    if (!canWin(g.segments[index])) index = g.segments.findIndex((s) => s.kind === "none");
+    const seg = g.segments[index];
+    const st = ((B.gameStats ??= {})[id] ??= { plays: 0, coinsIn: 0, coinsOut: 0, coupons: 0 });
+    st.plays++; st.coinsIn += g.cost;
+    let code = null;
+    if (seg.kind === "coins") {
+      // History text must not start with "Prize": the Rewards board counts only contest prizes.
+      moveCoins(u, B, seg.coins, "game_win", `Won ${seg.coins} coins on ${GAMES[id]}`);
+      B.gameDay.coins[id] = paidToday + seg.coins; st.coinsOut += seg.coins;
+    } else if (seg.kind === "coupon") {
+      const pool = seg.pool && pools[seg.pool];
+      code = pool ? pool.codes[pool.given++] : "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+      W.coupons.unshift({ code, name: seg.coupon, game: id, cost: 0, t: Date.now(), status: "issued" });
+      st.coupons++;
+    }
+    if (seg.kind !== "none" && seg.stock !== null) seg.stock--;
+    log("game_played", { user: u.key, brandId: B.id, game: id, cost: g.cost, prize: seg.label, kind: seg.kind, coins: seg.coins || 0, ...(code ? { code, reward: seg.coupon } : {}) });
+    save();
+    return { index, prize: { label: seg.label, kind: seg.kind, coins: seg.coins || 0, ...(code ? { code, coupon: seg.coupon } : {}) }, me: publicUser(u, B), games: publicGames(B, u) };
+  },
+
+  // Brand admin → Games: settings for the games the brand has in its library.
+  "GET /api/admin/games": (q, b, ctx) => adminGames(ctx.brand),
+  "POST /api/admin/games": (_, b, ctx) => {
+    const B = ctx.brand, id = String(b.game || "");
+    if (!Object.hasOwn(GAMES, id) || !B.games?.[id]) fail(404, "This game isn't in your brand's game library yet. Ask Credexon to add it.");
+    const { config, error } = validateGameConfig(b.config);
+    if (error) fail(400, error);
+    for (const s of config.segments) if (s.pool && !Object.hasOwn(B.codePools || {}, s.pool)) fail(400, `There's no code pool "${s.pool}". Add its codes first.`);
+    B.games[id] = config;
+    log("game_settings", { brandId: B.id, game: id, on: config.on, by: ctx.user.key });
+    save();
+    return adminGames(B);
+  },
+  // The brand's own coupon codes for game prizes: pasted in, one per line. Up to 20 pools of 5,000 codes each.
+  "POST /api/admin/codes": (_, b, ctx) => {
+    const B = ctx.brand, name = String(b.name || "").trim().slice(0, 40);
+    const id = slugOf(b.poolId || name) || fail(400, "Give the code pool a name");
+    B.codePools ??= {};
+    if (!Object.hasOwn(B.codePools, id) && Object.keys(B.codePools).length >= 20) fail(400, "A brand can have up to 20 code pools");
+    const pool = Object.hasOwn(B.codePools, id) ? B.codePools[id] : { name: name || id, codes: [], given: 0 };
+    const add = cleanCodes(b.codes, pool.codes);
+    if (!add.length) fail(400, "No new codes found. Paste one code per line (3 to 40 letters, digits, - or _).");
+    if (pool.codes.length + add.length > 5000) fail(400, `A pool holds up to 5,000 codes; this one already has ${pool.codes.length}`);
+    pool.codes.push(...add);
+    B.codePools[id] = pool;
+    log("codes_added", { brandId: B.id, pool: id, count: add.length, by: ctx.user.key });
+    save();
+    return { added: add.length, poolId: id, ...adminGames(B) };
+  },
+
+  // Super admin → Game library: which brand has which game. Adding a game gives the brand its default settings,
+  // switched off; the brand's admin switches it on. Removing it hides it from players (its stats are kept).
+  "GET /api/super/games": () => superGames(),
+  "POST /api/super/games": (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.brandId)) ? db.brands[b.brandId] : fail(404, "No such brand");
+    const id = String(b.game || "");
+    if (!Object.hasOwn(GAMES, id)) fail(404, "No such game");
+    B.games ??= {};
+    if (b.add) B.games[id] ??= defaultGames(false)[id];
+    else delete B.games[id];
+    log(b.add ? "game_added" : "game_removed", { brandId: B.id, game: id, by: ctx.user.key });
+    save();
+    return superGames();
+  },
+});
 
 // ---------- Admin API (Credexon staff and brand admins; brand limits enforced in the HTTP handler) ----------
 // A brand admin's AI panel counts only their brand's calls (the in-memory log; staff see the all-time platform totals).
@@ -2097,7 +2232,7 @@ async function startQuiz(u, c, ctx) {
 const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
 
 // What a paused brand refuses (423). Reading, signing in, finishing a quiz already started and the store's coupons still work.
-const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/quiz/start", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem"]);
+const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/quiz/start", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem", "POST /api/games/play"]);
 
 // Throws 429 when a key goes over its limit (see lib/ratelimit.js).
 function limit(key, max, windowMs) {
