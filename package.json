@@ -10,7 +10,8 @@
     "usage": "node scripts/usage-report.js",
     "test": "node --test tests/app.test.mjs",
     "eval": "node --env-file=.env evals/quiz-eval.mjs",
-    "speed": "node scripts/speed-test.mjs"
+    "speed": "node scripts/speed-test.mjs",
+    "load": "node scripts/load-test.mjs"
   },
   "engines": {
     "node": ">=22"
