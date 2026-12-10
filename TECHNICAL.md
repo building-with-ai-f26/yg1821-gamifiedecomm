@@ -105,7 +105,7 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 | `POST /api/join` | Join a contest (max 5 live); adds today's streak bonus if the player already checked in today on a bonus day |
 | `POST /api/action` | Rewards Shop Earn action (review, photo, rating, referral, purchase) |
 | `POST /api/checkin` | Daily login streak check-in |
-| `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server) |
+| `POST /api/quiz/start`, `/api/quiz/answer`, `/api/quiz/finish` | Play a quiz (answer key stays on the server). `start` returns the open quiz if there is one (`resumed: true`, `answered` so far, `secondsLeft`; no play used), else starts a new one. `answer {quizId, index, choice}`: in order; `choice: -1` = time's up; after the question's deadline (`QUIZ_SECONDS`, default 20, from when it was shown; +1.5 s result pause; +2 s grace) it counts as wrong (`timedOut`). Open quizzes live on the player's row (`u.quizzes[contestId]`), so they survive a refresh and a restart; one left open 30 minutes is scored with the answers given. `/api/state` marks `me.joined[id].openQuiz` |
 | `POST /api/redeem` | Spend coins in the Rewards Shop |
 | `POST /api/ads/start`, `/api/ads/play`, `/api/ads/click`, `/api/ads/complete` | Watch a sponsored ad (simulated). Start serves an active campaign (impression); play starts the timer; click returns the ad's https link; complete gives points only after the ad's full length since play, once per view, max 5 a day per player per brand (the brand's time zone) |
 | `GET /api/me/history` | My Profile game history: the player's own recent activity from the in-memory log (newest 60 lines) |

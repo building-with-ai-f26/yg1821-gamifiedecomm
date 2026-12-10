@@ -376,7 +376,49 @@ store.listen((rows) => {
 });
 
 const adViews = new Map(); // viewId -> { user, adId, t, playedAt, clicked, done } (in memory: a view lasts minutes)
-const quizzes = new Map(); // quizId -> live quiz incl. answer key (kept server-side so players can't see answers)
+// Open quizzes (Dec 9 bug sheet: a refresh used up a play). A started quiz is kept on the player's own row,
+// u.quizzes[contestId] = { id, contestId, play, questions (with the answer key), answers, askedAt, startedAt }, so a
+// refresh, a restart or the other copy during a deploy brings back the same quiz: same questions, answers so far, no
+// play lost. The answer key never goes to the browser (publicUser leaves u.quizzes out). One open quiz per contest.
+// Timer: each question has QUIZ_SECONDS from when it was shown (the first: from the start; the next: from the answer
+// before it, plus the 1.5 s the page shows the result). An answer after that, or a "time's up" (choice -1), is wrong.
+// An open quiz ends by itself QUIZ_TTL_MS after it started: the next start or page load scores the answers so far.
+const QUIZ_SECONDS = Number(process.env.QUIZ_SECONDS || 20), QUIZ_FEEDBACK_MS = 1500, QUIZ_GRACE_MS = 2000, QUIZ_TTL_MS = 30 * 60_000;
+const quizStarting = new Map(); // "user:contest" -> the start in progress (a second tap or a refresh waits for it)
+const quizDeadline = (qz) => qz.askedAt + QUIZ_SECONDS * 1000 + (qz.answers.length ? QUIZ_FEEDBACK_MS : 0);
+function openQuiz(u, quizId) { return Object.values(u.quizzes || {}).find((q) => q.id === quizId) || null; }
+// What the page gets for an open quiz: questions without the answer key, the answers so far, and time left.
+function quizView(u, c, qz) {
+  const now = Date.now();
+  return {
+    quizId: qz.id, play: qz.play, maxPlays: c.quiz.maxPlays, topic: TOPICS[c.quiz.topic], difficulty: c.quiz.difficulty,
+    pointsPerCorrect: c.scoring.quiz_correct, perfectBonus: c.scoring.quiz_perfect, secondsPerQuestion: QUIZ_SECONDS,
+    questions: qz.questions.map(({ question, options, difficulty, category }) => ({ question, options, difficulty, category })),
+    answered: qz.answers.map((choice, i) => ({ choice, correct: choice === qz.questions[i].correct, correctIndex: qz.questions[i].correct, explanation: qz.questions[i].explanation })),
+    secondsLeft: Math.max(0, Math.min(QUIZ_SECONDS, Math.ceil((quizDeadline(qz) - now) / 1000))),
+  };
+}
+// Scores an open quiz (unanswered questions count as wrong) and closes it.
+function scoreQuiz(u, qz, how = "finished") {
+  const c = contestById(qz.contestId), j = u.joined[c.id];
+  delete u.quizzes[qz.contestId];
+  markUser(u);
+  const correct = qz.questions.filter((q, i) => qz.answers[i] === q.correct).length;
+  const total = qz.questions.length;
+  const perfect = correct === total;
+  const points = c.status === "live" ? correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0) : 0;
+  if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`, "quiz");
+  u.stats.quizCorrect += correct;
+  if (j) j.bestQuiz = Math.max(j.bestQuiz ?? 0, correct);
+  log("quiz_completed", { user: u.key, contestId: c.id, correct, total, points, ...(how !== "finished" ? { how } : {}) });
+  return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - (j?.plays || 0) };
+}
+// Quizzes left open past QUIZ_TTL_MS are scored with the answers given (checked when the player next loads the app).
+function closeOldQuizzes(u) {
+  let closed = false;
+  for (const qz of Object.values(u?.quizzes || {})) if (Date.now() - qz.startedAt > QUIZ_TTL_MS) { scoreQuiz(u, qz, "expired"); closed = true; }
+  if (closed) save();
+}
 
 // ---------- Helpers ----------
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -582,7 +624,7 @@ function publicUser(u, B) {
   const W = walletOf(u, B);
   const joined = Object.fromEntries(Object.entries(u.joined).flatMap(([id, j]) => {
     const c = db.contests.find((x) => x.id === id);
-    return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u) }]] : [];
+    return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u), ...(u.quizzes?.[id] ? { openQuiz: true } : {}) }]] : [];
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
   return { key: u.key, pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
@@ -955,6 +997,7 @@ const routes = {
 
   "GET /api/state": (q, b, ctx) => {
     const me = ctx.user || null, B = ctx.brand;
+    closeOldQuizzes(me);
     return {
       brand: brandView(B),
       actions: ACTIONS,
@@ -1166,68 +1209,40 @@ const routes = {
 
   "POST /api/quiz/start": async (_, b, ctx) => {
     const u = requireUser(ctx), c = contestById(b.contestId);
-    limit(`quiz:user:${u.key}`, 10, 10 * 60_000);
-    limit(`quiz:ip:${ctx.ip}`, 400, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
-    const j = u.joined[c.id] || fail(400, "Join this contest first");
-    if (c.status !== "live") fail(400, "This contest has ended");
-    if (!c.quiz.enabled) fail(400, "This contest has no quiz");
-    if (j.plays >= c.quiz.maxPlays) fail(400, `No quiz plays left (max ${c.quiz.maxPlays})`);
-    const avoid = (u.seen[c.id] || []).slice(-60); // every question this player saw in this contest (5 plays x 5 = 25)
-    // Fast path: a ready-made set this player hasn't seen. Otherwise write one now (and keep it for other players).
-    let questions = takeFromPool(c, avoid);
-    // Pool empty but a set is being written right now: wait for it instead of starting another AI call.
-    if (!questions && refilling.has(c.id)) { await refilling.get(c.id); questions = takeFromPool(c, avoid); }
-    const source = questions ? "pool" : "live";
-    if (!questions) {
-      questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
-      addToPool(c, questions);
-    }
-    refillPool(c); // background top-up, not awaited
-    // A play is used only once questions were generated successfully.
-    j.plays++; u.stats.quizPlays++; touchBoard(c);
-    u.seen[c.id] = [...(u.seen[c.id] || []), ...questions.map((q) => q.question)].slice(-60);
-    const id = crypto.randomUUID();
-    quizzes.set(id, { id, user: u.key, contestId: c.id, questions, answers: [], finished: false });
-    log("quiz_started", { user: u.key, contestId: c.id, play: j.plays, source });
-    save();
-    return {
-      quizId: id, play: j.plays, maxPlays: c.quiz.maxPlays, topic: TOPICS[c.quiz.topic], difficulty: c.quiz.difficulty,
-      pointsPerCorrect: c.scoring.quiz_correct, perfectBonus: c.scoring.quiz_perfect,
-      questions: questions.map(({ question, options, difficulty, category }) => ({ question, options, difficulty, category })),
-    };
+    closeOldQuizzes(u);
+    // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
+    const key = `${u.key}:${c.id}`;
+    if (quizStarting.has(key)) await quizStarting.get(key).catch(() => {});
+    if (u.quizzes?.[c.id]) return { ...quizView(u, c, u.quizzes[c.id]), resumed: true };
+    const job = startQuiz(u, c, ctx);
+    quizStarting.set(key, job);
+    try { return await job; } finally { quizStarting.delete(key); }
   },
 
   "POST /api/quiz/answer": (_, b, ctx) => {
     const u = requireUser(ctx);
-    const qz = quizzes.get(b.quizId) || fail(404, "Quiz not found or expired");
-    if (qz.user !== u.key) fail(403, "This isn't your quiz");
+    const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
     const i = Number(b.index), choice = Number(b.choice);
     const q = qz.questions[i] || fail(400, "Bad question");
     if (qz.answers[i] !== undefined) fail(400, "Already answered");
-    qz.answers[i] = choice;
-    const correct = choice === q.correct;
-    log("quiz_answer", { user: qz.user, contestId: qz.contestId, correct, q: q.question.slice(0, 200) }); // per-question stats in admin
-    return { correct, correctIndex: q.correct, explanation: q.explanation };
+    if (i !== qz.answers.length) fail(400, "Answer the questions in order");
+    // The server keeps the time: an answer after the question's deadline (plus a little for the network) is wrong.
+    const timedOut = choice === -1 || Date.now() > quizDeadline(qz) + QUIZ_GRACE_MS;
+    qz.answers[i] = timedOut ? -1 : choice;
+    qz.askedAt = Date.now(); // the next question's clock starts now (its deadline adds the result pause)
+    const correct = !timedOut && choice === q.correct;
+    log("quiz_answer", { user: u.key, contestId: qz.contestId, correct, ...(timedOut ? { timedOut } : {}), q: q.question.slice(0, 200) }); // per-question stats in admin
+    save();
+    return { correct, timedOut, correctIndex: q.correct, explanation: q.explanation };
   },
 
   "POST /api/quiz/finish": (_, b, ctx) => {
-    const me = requireUser(ctx);
-    const qz = quizzes.get(b.quizId) || fail(404, "Quiz not found or expired");
-    if (qz.user !== me.key) fail(403, "This isn't your quiz");
-    if (qz.finished) fail(400, "Quiz already finished");
-    qz.finished = true;
-    const u = db.users[qz.user], c = contestById(qz.contestId), j = u.joined[c.id];
-    const correct = qz.questions.filter((q, i) => qz.answers[i] === q.correct).length;
-    const total = qz.questions.length;
-    const perfect = correct === total;
-    const points = correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0);
-    if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`, "quiz");
-    u.stats.quizCorrect += correct;
-    j.bestQuiz = Math.max(j.bestQuiz ?? 0, correct);
-    log("quiz_completed", { user: u.key, contestId: c.id, correct, total, points });
-    quizzes.delete(qz.id);
+    const u = requireUser(ctx);
+    const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
+    const c = contestById(qz.contestId);
+    const out = scoreQuiz(u, qz);
     save();
-    return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - j.plays, me: publicUser(u, brandOf(c)) };
+    return { ...out, me: publicUser(u, brandOf(c)) };
   },
 
   // Daily check-in for the login streak. The player app calls it once when a signed-in player opens it.
@@ -1985,9 +2000,39 @@ Object.assign(routes, {
   "POST /api/admin/reset": (_, b, ctx) => {
     if (IS_PROD) fail(403, "Reset is disabled on the live site");
     if (!ctx.staff) fail(403, "Only Credexon staff can reset demo data");
-    db = seed(); idx = null; boardEpoch++; quizzes.clear(); save(); store.checkAll(true); return { ok: true };
+    db = seed(); idx = null; boardEpoch++; save(); store.checkAll(true); return { ok: true };
   },
 });
+
+// Starts a new quiz (uses a play). Called by POST /api/quiz/start when the player has no open quiz in the contest.
+async function startQuiz(u, c, ctx) {
+  limit(`quiz:user:${u.key}`, 10, 10 * 60_000);
+  limit(`quiz:ip:${ctx.ip}`, 400, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
+  const j = u.joined[c.id] || fail(400, "Join this contest first");
+  if (c.status !== "live") fail(400, "This contest has ended");
+  if (!c.quiz.enabled) fail(400, "This contest has no quiz");
+  if (j.plays >= c.quiz.maxPlays) fail(400, `No quiz plays left (max ${c.quiz.maxPlays})`);
+  const avoid = (u.seen[c.id] || []).slice(-60); // every question this player saw in this contest (5 plays x 5 = 25)
+  // Fast path: a ready-made set this player hasn't seen. Otherwise write one now (and keep it for other players).
+  let questions = takeFromPool(c, avoid);
+  // Pool empty but a set is being written right now: wait for it instead of starting another AI call.
+  if (!questions && refilling.has(c.id)) { await refilling.get(c.id); questions = takeFromPool(c, avoid); }
+  const source = questions ? "pool" : "live";
+  if (!questions) {
+    questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
+    addToPool(c, questions);
+  }
+  refillPool(c); // background top-up, not awaited
+  // A play is used only once questions were generated successfully.
+  j.plays++; u.stats.quizPlays++; touchBoard(c);
+  u.seen[c.id] = [...(u.seen[c.id] || []), ...questions.map((q) => q.question)].slice(-60);
+  const qz = { id: crypto.randomUUID(), contestId: c.id, play: j.plays, questions, answers: [], startedAt: Date.now(), askedAt: Date.now() };
+  (u.quizzes ??= {})[c.id] = qz;
+  markUser(u);
+  log("quiz_started", { user: u.key, contestId: c.id, play: j.plays, source });
+  save();
+  return quizView(u, c, qz);
+}
 
 // ---------- HTTP server ----------
 const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };

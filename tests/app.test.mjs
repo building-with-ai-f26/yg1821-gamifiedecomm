@@ -42,6 +42,7 @@ function start() {
     SUPER_ADMIN_EMAILS: `${ADMIN},not-an-admin@test.local`, // a super admin must also be an admin
     STORE_VERIFY: "1", // storage compares every row on each save and counts changes the server forgot to mark
     BOARD_REFRESH_MS: "0", // leaderboards redone right after each change, so tests can check ranks at once
+    QUIZ_SECONDS: "2", // a short question timer, so the time-out test needn't wait 20 s
   };
   server = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
@@ -878,6 +879,63 @@ test("super admin: plan, monthly usage and health counts; pausing a brand stops 
   }
   assert.equal((await call("/api/state", null, alice, "glowcart")).data.brand.paused, false);
   assert.notEqual((await call("/api/join", { contestId: demoId }, alice, "glowcart")).status, 423, "resumed");
+});
+
+// ----- Quiz: resume after a refresh, timer per question (Dec 9 bug sheet) -----
+const RIGHT = (q) => q.options.indexOf("RIGHT");
+test("quiz: a refresh brings back the same quiz with answers so far, no play used, even after a restart", async () => {
+  const p = bigCookies[5];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const s1 = await call("/api/quiz/start", { contestId: quizId }, p);
+  assert.equal(s1.status, 200); assert.equal(s1.data.play, 1); assert.deepEqual(s1.data.answered, []);
+  assert.ok(s1.data.questions.every((q) => q.correct === undefined), "no answer key before answering");
+  assert.equal((await call("/api/quiz/answer", { quizId: s1.data.quizId, index: 0, choice: RIGHT(s1.data.questions[0]) }, p)).data.correct, true);
+  const s2 = await call("/api/quiz/start", { contestId: quizId }, p); // what a refresh + Play (or Resume) does
+  assert.equal(s2.data.resumed, true); assert.equal(s2.data.quizId, s1.data.quizId);
+  assert.deepEqual(s2.data.questions, s1.data.questions, "same questions, same order");
+  assert.equal(s2.data.answered.length, 1); assert.equal(s2.data.answered[0].correct, true);
+  const st = (await call("/api/state", null, p)).data;
+  assert.equal(st.me.joined[quizId].plays, 1, "no play used by resuming"); assert.equal(st.me.joined[quizId].openQuiz, true);
+  assert.ok(!JSON.stringify(st).includes('"quizzes"'), "the open quiz (and its answer key) never goes to the page");
+  assert.equal((await call("/api/quiz/answer", { quizId: s1.data.quizId, index: 2, choice: 0 }, p)).status, 400, "questions are answered in order");
+  assert.equal((await call("/api/quiz/answer", { quizId: s1.data.quizId, index: 1, choice: 0 }, bigCookies[6])).status, 404, "another player can't answer it");
+  await stop(); await start();
+  const s3 = await call("/api/quiz/start", { contestId: quizId }, p);
+  assert.equal(s3.data.quizId, s1.data.quizId, "still open after a restart"); assert.equal(s3.data.answered.length, 1);
+  for (const i of [1, 2]) await call("/api/quiz/answer", { quizId: s1.data.quizId, index: i, choice: RIGHT(s3.data.questions[i]) }, p);
+  const f = await call("/api/quiz/finish", { quizId: s1.data.quizId }, p);
+  assert.equal(f.status, 200); assert.equal(f.data.correct, 3);
+  assert.equal((await call("/api/quiz/finish", { quizId: s1.data.quizId }, p)).status, 404, "finished once");
+  const next = await call("/api/quiz/start", { contestId: quizId }, p);
+  assert.notEqual(next.data.quizId, s1.data.quizId); assert.equal(next.data.play, 2, "a new quiz uses the next play");
+});
+test("quiz: each question has a timer; time's up or a late answer counts as wrong (checked by the server)", async () => {
+  const p = bigCookies[6];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const s = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  assert.equal(s.secondsPerQuestion, 2); assert.ok(s.secondsLeft > 0 && s.secondsLeft <= 2);
+  const up = (await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: -1 }, p)).data;
+  assert.equal(up.timedOut, true); assert.equal(up.correct, false); assert.equal(typeof up.correctIndex, "number");
+  await new Promise((r) => setTimeout(r, 5800)); // question 2's time (2 s + 1.5 s result pause) and the 2 s grace run out
+  const late = (await call("/api/quiz/answer", { quizId: s.quizId, index: 1, choice: RIGHT(s.questions[1]) }, p)).data;
+  assert.equal(late.timedOut, true); assert.equal(late.correct, false, "the right answer, too late, is wrong");
+  const inTime = (await call("/api/quiz/answer", { quizId: s.quizId, index: 2, choice: RIGHT(s.questions[2]) }, p)).data;
+  assert.equal(inTime.correct, true);
+  assert.equal((await call("/api/quiz/finish", { quizId: s.quizId }, p)).data.correct, 1);
+});
+
+test("quiz: a quiz left open for 30 minutes is scored with the answers given", async () => {
+  const p = bigCookies[7];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const s = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: RIGHT(s.questions[0]) }, p);
+  await stop();
+  await editDb((db) => { const u = Object.values(db.users).find((x) => x.email === "big7@test.local"); u.quizzes[quizId].startedAt -= 31 * 60_000; });
+  await start();
+  const st = (await call("/api/state", null, p)).data;
+  assert.equal(st.me.joined[quizId].openQuiz, undefined, "closed");
+  assert.equal(st.me.joined[quizId].points, 10, "1 right answer x 10 points");
+  assert.equal(st.me.joined[quizId].plays, 1);
 });
 
 // ----- Storage (rows) -----
