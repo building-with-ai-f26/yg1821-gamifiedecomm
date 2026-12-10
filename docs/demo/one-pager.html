@@ -1,72 +1,94 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Credexon League · one-page overview</title>
+<!DOCTYPE html>
+<!-- Credexon League one-pager (Credexon brand: Play, flame orange on dark). Printed to credexon-league-one-pager.pdf (US Letter) with headless Chrome: Page.printToPDF, printBackground, preferCSSPageSize. -->
+<html lang="en"><head><meta charset="utf-8"><title>Credexon League · One-pager</title>
+<link href="https://fonts.googleapis.com/css2?family=Play:wght@400;700&display=swap" rel="stylesheet">
 <style>
-/* US Letter at 1 CSS px = 1 pt: 612 × 792. Turned into credexon-league-one-pager.pdf by scripts/html-to-pdf.swift */
-@page{size:612px 792px;margin:0}
-*{box-sizing:border-box}html,body{margin:0;width:612px;height:792px;overflow:hidden}
-body{font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;color:#1b1d2e;font-size:9.6px;line-height:1.45;background:#fff}
-.top{background:#0d0f1e;color:#f1f2fb;padding:20px 34px 16px;position:relative}
-.top .logo{display:flex;align-items:center;gap:7px;font-weight:800;font-size:13px}.top .logo img{width:22px;height:22px;border-radius:50%}
-.top h1{font-size:26px;line-height:1.1;margin:10px 0 5px;letter-spacing:-.01em}.top h1 span{color:#ffc24b}
-.top p{margin:0;color:#c3c6e6;font-size:11px;max-width:470px}
-main{padding:13px 34px 0}
-h2{font-size:11.5px;margin:0 0 6px;color:#0d0f1e;text-transform:uppercase;letter-spacing:.08em}
-.row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px}
-.box{border:1px solid #e3e4ef;border-radius:8px;padding:7px 9px;background:#fafaff}
-.box b{display:block;font-size:10.5px;margin-bottom:2px}.box p{margin:0;color:#4a4d66}
-.n{display:inline-block;width:15px;height:15px;border-radius:50%;background:#7c5cff;color:#fff;font-weight:800;font-size:9px;text-align:center;line-height:15px;margin-right:4px}
-ul{margin:0;padding-left:13px;color:#4a4d66}li{margin:1px 0}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:10px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:10px}
-.stats div{border-left:3px solid #ffc24b;padding:2px 0 2px 8px}.stats b{display:block;font-size:14px}.stats span{color:#4a4d66}
-.plans .box{background:#fff}.plans .box.hi{border:1.5px solid #ffc24b;background:#fffaf0}
-.tag{font-size:8px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:#a26b00}
-.foot{position:absolute;left:0;right:0;bottom:0;background:#0d0f1e;color:#c3c6e6;padding:12px 34px;display:flex;justify-content:space-between;font-size:9.5px}
-.foot b{color:#ffc24b}
+@page { size: 8.5in 11in; margin: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 816px; height: 1056px; font-family: 'Play', Arial, sans-serif; color: #F5EDE6; -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  background: radial-gradient(circle at 0% 0%, #5A2A10 0%, #2C1807 28%, #131012 62%); position: relative; overflow: hidden; }
+.mosaic { position: absolute; right: 0; bottom: 0; width: 300px; height: 158px; opacity: .3; }
+.wrap { position: relative; padding: 40px 44px 0; }
+.top { display: flex; align-items: center; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand img { width: 54px; height: 58px; }
+.brand b { font-size: 30px; letter-spacing: 3px; display: block; line-height: 1; }
+.brand i { font-style: normal; color: #F1762D; font-size: 15px; font-weight: 700; }
+.tagpill { border: 1.5px solid #F1762D; border-radius: 20px; padding: 6px 14px; font-size: 12px; color: #F1762D; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
+.hero { display: flex; gap: 26px; margin-top: 22px; align-items: center; }
+.hero .txt { flex: 1; }
+h1 { font-size: 42px; line-height: 1.02; font-weight: 700; text-transform: uppercase; color: #F1762D; }
+.lead { font-size: 15px; line-height: 1.45; color: #D9CBBF; margin-top: 14px; }
+.phones { display: flex; gap: 10px; }
+.phone { width: 112px; height: 242px; border: 5px solid #2E2723; border-radius: 20px; overflow: hidden; background: #000; }
+.phone img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.phone:nth-child(2) { transform: translateY(-12px); }
+.cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; margin-top: 20px; }
+.card { border: 1.5px solid #F1762D; border-radius: 14px; padding: 16px 16px 14px; background: rgba(31,18,11,.85); }
+.card h3 { font-size: 16px; text-transform: uppercase; letter-spacing: 1px; color: #F1762D; margin-bottom: 10px; }
+.card li { font-size: 12.5px; line-height: 1.4; color: #D9CBBF; margin: 0 0 7px 16px; }
+.card li b { color: #F5EDE6; }
+code { display: block; font-family: 'Courier New', monospace; font-size: 10.5px; background: #131012; color: #F5EDE6; border-radius: 8px; padding: 8px 9px; margin-top: 6px; line-height: 1.35; word-break: break-all; }
+.proof { display: flex; gap: 14px; margin-top: 8px; }
+.stat { flex: 1; text-align: left; }
+.stat b { display: block; font-size: 30px; color: #F1762D; line-height: 1.05; }
+.stat span { font-size: 12.5px; color: #BFAE9F; }
+.stat.one b { color: #ED9D18; }
+.label { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #9C8F84; margin-top: 16px; }
+.bottom { display: flex; gap: 18px; margin-top: 18px; align-items: stretch; }
+.pilot { flex: 1; background: #F1762D; color: #131012; border-radius: 16px; padding: 18px 20px; }
+.pilot h3 { font-size: 20px; text-transform: uppercase; margin-bottom: 8px; }
+.pilot p { font-size: 13px; line-height: 1.45; }
+.contact { width: 280px; display: flex; gap: 14px; align-items: center; }
+.contact img { width: 104px; height: 104px; border-radius: 8px; }
+.contact p { font-size: 13px; line-height: 1.6; color: #F5EDE6; }
+.contact small { display: block; font-size: 10.5px; color: #9C8F84; margin-top: 4px; letter-spacing: 1px; text-transform: uppercase; }
+.foot { position: relative; margin: 14px 44px 0; font-size: 10px; color: #9C8F84; width: 520px; line-height: 1.4; }
 </style></head><body>
-<div class="top">
- <div class="logo"><img src="../../app/media/credexon-logo.png" alt="">Credexon League</div>
- <h1>Turn shoppers into <span>players</span>.</h1>
- <p>Brands run game contests on their own website: AI-written trivia about their products, live leaderboards, daily streaks and real rewards. Shoppers come back, learn the catalog and buy with League coupons, and the brand sees every step.</p>
+<svg class="mosaic" viewBox="0 0 360 190" aria-hidden="true"><polygon points="223.0,1.7 239.0,1.7 231.0,15.6" fill="#E97629"/><polygon points="256.0,17.3 272.0,17.3 264.0,3.5" fill="#C4561C"/><polygon points="289.0,1.7 305.0,1.7 297.0,15.6" fill="#ED9D18"/><polygon points="333.0,1.7 349.0,1.7 341.0,15.6" fill="#F1762D"/><polygon points="223.0,36.4 239.0,36.4 231.0,22.5" fill="#ED9D18"/><polygon points="355.0,36.4 371.0,36.4 363.0,22.5" fill="#C4561C"/><polygon points="58.0,55.4 74.0,55.4 66.0,41.6" fill="#8A3A12"/><polygon points="201.0,39.8 217.0,39.8 209.0,53.7" fill="#8A3A12"/><polygon points="278.0,55.4 294.0,55.4 286.0,41.6" fill="#E97629"/><polygon points="289.0,39.8 305.0,39.8 297.0,53.7" fill="#E97629"/><polygon points="300.0,55.4 316.0,55.4 308.0,41.6" fill="#ED9D18"/><polygon points="311.0,39.8 327.0,39.8 319.0,53.7" fill="#C4561C"/><polygon points="322.0,55.4 338.0,55.4 330.0,41.6" fill="#8A3A12"/><polygon points="355.0,39.8 371.0,39.8 363.0,53.7" fill="#E97629"/><polygon points="135.0,74.5 151.0,74.5 143.0,60.6" fill="#F1762D"/><polygon points="168.0,58.9 184.0,58.9 176.0,72.7" fill="#ED9D18"/><polygon points="179.0,74.5 195.0,74.5 187.0,60.6" fill="#F1762D"/><polygon points="234.0,58.9 250.0,58.9 242.0,72.7" fill="#E97629"/><polygon points="256.0,58.9 272.0,58.9 264.0,72.7" fill="#C4561C"/><polygon points="300.0,58.9 316.0,58.9 308.0,72.7" fill="#8A3A12"/><polygon points="344.0,58.9 360.0,58.9 352.0,72.7" fill="#F1762D"/><polygon points="124.0,93.5 140.0,93.5 132.0,79.7" fill="#C4561C"/><polygon points="245.0,77.9 261.0,77.9 253.0,91.8" fill="#E97629"/><polygon points="278.0,93.5 294.0,93.5 286.0,79.7" fill="#ED9D18"/><polygon points="333.0,77.9 349.0,77.9 341.0,91.8" fill="#E97629"/><polygon points="157.0,112.6 173.0,112.6 165.0,98.7" fill="#F1762D"/><polygon points="212.0,97.0 228.0,97.0 220.0,110.8" fill="#C4561C"/><polygon points="223.0,112.6 239.0,112.6 231.0,98.7" fill="#8A3A12"/><polygon points="256.0,97.0 272.0,97.0 264.0,110.8" fill="#E97629"/><polygon points="267.0,112.6 283.0,112.6 275.0,98.7" fill="#E97629"/><polygon points="278.0,97.0 294.0,97.0 286.0,110.8" fill="#ED9D18"/><polygon points="311.0,112.6 327.0,112.6 319.0,98.7" fill="#ED9D18"/><polygon points="344.0,97.0 360.0,97.0 352.0,110.8" fill="#ED9D18"/><polygon points="355.0,112.6 371.0,112.6 363.0,98.7" fill="#F1762D"/><polygon points="-8.0,131.6 8.0,131.6 0.0,117.8" fill="#F1762D"/><polygon points="135.0,116.0 151.0,116.0 143.0,129.9" fill="#C4561C"/><polygon points="212.0,131.6 228.0,131.6 220.0,117.8" fill="#E97629"/><polygon points="234.0,131.6 250.0,131.6 242.0,117.8" fill="#8A3A12"/><polygon points="278.0,131.6 294.0,131.6 286.0,117.8" fill="#E97629"/><polygon points="289.0,116.0 305.0,116.0 297.0,129.9" fill="#F1762D"/><polygon points="311.0,116.0 327.0,116.0 319.0,129.9" fill="#ED9D18"/><polygon points="322.0,131.6 338.0,131.6 330.0,117.8" fill="#8A3A12"/><polygon points="344.0,131.6 360.0,131.6 352.0,117.8" fill="#ED9D18"/><polygon points="355.0,116.0 371.0,116.0 363.0,129.9" fill="#E97629"/><polygon points="190.0,135.1 206.0,135.1 198.0,149.0" fill="#ED9D18"/><polygon points="212.0,135.1 228.0,135.1 220.0,149.0" fill="#8A3A12"/><polygon points="223.0,150.7 239.0,150.7 231.0,136.8" fill="#F1762D"/><polygon points="234.0,135.1 250.0,135.1 242.0,149.0" fill="#C4561C"/><polygon points="245.0,150.7 261.0,150.7 253.0,136.8" fill="#E97629"/><polygon points="256.0,135.1 272.0,135.1 264.0,149.0" fill="#E97629"/><polygon points="300.0,135.1 316.0,135.1 308.0,149.0" fill="#C4561C"/><polygon points="311.0,150.7 327.0,150.7 319.0,136.8" fill="#E97629"/><polygon points="333.0,150.7 349.0,150.7 341.0,136.8" fill="#F1762D"/><polygon points="344.0,135.1 360.0,135.1 352.0,149.0" fill="#8A3A12"/><polygon points="355.0,150.7 371.0,150.7 363.0,136.8" fill="#E97629"/><polygon points="69.0,154.1 85.0,154.1 77.0,168.0" fill="#ED9D18"/><polygon points="124.0,169.7 140.0,169.7 132.0,155.9" fill="#F1762D"/><polygon points="135.0,154.1 151.0,154.1 143.0,168.0" fill="#E97629"/><polygon points="157.0,154.1 173.0,154.1 165.0,168.0" fill="#C4561C"/><polygon points="168.0,169.7 184.0,169.7 176.0,155.9" fill="#E97629"/><polygon points="179.0,154.1 195.0,154.1 187.0,168.0" fill="#E97629"/><polygon points="234.0,169.7 250.0,169.7 242.0,155.9" fill="#ED9D18"/><polygon points="256.0,169.7 272.0,169.7 264.0,155.9" fill="#C4561C"/><polygon points="267.0,154.1 283.0,154.1 275.0,168.0" fill="#F1762D"/><polygon points="289.0,154.1 305.0,154.1 297.0,168.0" fill="#F1762D"/><polygon points="300.0,169.7 316.0,169.7 308.0,155.9" fill="#F1762D"/><polygon points="311.0,154.1 327.0,154.1 319.0,168.0" fill="#C4561C"/><polygon points="322.0,169.7 338.0,169.7 330.0,155.9" fill="#E97629"/><polygon points="333.0,154.1 349.0,154.1 341.0,168.0" fill="#F1762D"/><polygon points="344.0,169.7 360.0,169.7 352.0,155.9" fill="#C4561C"/><polygon points="25.0,188.8 41.0,188.8 33.0,174.9" fill="#E97629"/><polygon points="69.0,188.8 85.0,188.8 77.0,174.9" fill="#C4561C"/><polygon points="102.0,173.2 118.0,173.2 110.0,187.1" fill="#8A3A12"/><polygon points="124.0,173.2 140.0,173.2 132.0,187.1" fill="#C4561C"/><polygon points="157.0,188.8 173.0,188.8 165.0,174.9" fill="#F1762D"/><polygon points="190.0,173.2 206.0,173.2 198.0,187.1" fill="#8A3A12"/><polygon points="201.0,188.8 217.0,188.8 209.0,174.9" fill="#8A3A12"/><polygon points="212.0,173.2 228.0,173.2 220.0,187.1" fill="#8A3A12"/><polygon points="234.0,173.2 250.0,173.2 242.0,187.1" fill="#8A3A12"/><polygon points="256.0,173.2 272.0,173.2 264.0,187.1" fill="#E97629"/><polygon points="278.0,173.2 294.0,173.2 286.0,187.1" fill="#E97629"/><polygon points="289.0,188.8 305.0,188.8 297.0,174.9" fill="#C4561C"/><polygon points="322.0,173.2 338.0,173.2 330.0,187.1" fill="#C4561C"/><polygon points="333.0,188.8 349.0,188.8 341.0,174.9" fill="#F1762D"/><polygon points="344.0,173.2 360.0,173.2 352.0,187.1" fill="#8A3A12"/><polygon points="355.0,188.8 371.0,188.8 363.0,174.9" fill="#C4561C"/></svg>
+<div class="wrap">
+ <div class="top">
+  <div class="brand"><img src="one-pager-img/credexon-mark.png" alt="Credexon logo"><div><b>CREDEXON</b><i>Built to Retain.</i></div></div>
+  <span class="tagpill">Credexon League</span>
+ </div>
+ <div class="hero">
+  <div class="txt">
+   <h1>Turn shoppers<br>into players.</h1>
+   <p class="lead">Credexon League runs contests for your shoppers: fresh AI quizzes about your brand, points for the things you want them to do, live leaderboards and real rewards. All inside your own store, in your own colors.</p>
+  </div>
+  <div class="phones">
+   <div class="phone"><img src="one-pager-img/p1-contests.jpg" alt="Contest list"></div>
+   <div class="phone"><img src="one-pager-img/p4-quiz.jpg" alt="Quiz question"></div>
+   <div class="phone"><img src="one-pager-img/p2-board.jpg" alt="Leaderboard"></div>
+  </div>
+ </div>
+ <div class="cols">
+  <div class="card"><h3>How it works</h3><ul>
+   <li><b>Join</b> with a 4-digit email code. No password, no app download.</li>
+   <li><b>Play</b> 5 fresh AI questions each round, about your brand and its industry.</li>
+   <li><b>Earn</b> points for reviews, ratings, referrals, purchases and daily visits.</li>
+   <li><b>Win</b> coins, coupons and prizes from a live leaderboard.</li></ul></div>
+  <div class="card"><h3>What you get</h3><ul>
+   <li><b>Admin panel:</b> launch, edit and end contests in minutes.</li>
+   <li><b>Your look:</b> colors, logo, catalog, prizes; USD, GBP or INR.</li>
+   <li><b>Reports</b> on players, coins, coupons and winners.</li>
+   <li><b>Trust:</b> coin ledger, brand-only admins, answer keys kept on the server.</li></ul></div>
+  <div class="card"><h3>How it plugs in</h3><ul>
+   <li><b>One line</b> embeds it on any page:</li></ul>
+   <code>&lt;script src="https://credexon-league.onrender.com/embed.js" data-brand="you" async&gt;&lt;/script&gt;</code>
+   <ul style="margin-top:9px"><li><b>Client API:</b> purchases earn points, coupons redeem at checkout, shoppers arrive signed in, webhooks.</li></ul></div>
+ </div>
+ <p class="label">Measured on Credexon League</p>
+ <div class="proof">
+  <div class="stat one"><b>$0.002</b><span>AI cost per quiz</span></div>
+  <div class="stat"><b>&lt; 1 s</b><span>to start a quiz</span></div>
+  <div class="stat"><b>50 / 0</b><span>players at once / errors</span></div>
+  <div class="stat"><b>Tested</b><span>automatically on every change</span></div>
+ </div>
+ <div class="bottom">
+  <div class="pilot"><h3>Start with a free pilot</h3><p>We load your brand facts, catalog and prizes. A group of your shoppers plays for set dates, and you watch engagement in your reports. No change to your current loyalty setup. After the pilot: a monthly plan by usage, or a revenue share plus a share of ad revenue.</p></div>
+  <div class="contact"><img src="one-pager-img/qr-demo.png" alt="QR code to the demo stores"><p>b2bsales@credexon.com<br>+91 98180 45674<br>loyalty.credexon.com<small>Scan for the demo stores</small></p></div>
+ </div>
 </div>
-<main>
-<h2>How a brand uses it</h2>
-<div class="row">
- <div class="box"><b><span class="n">1</span>Launch a contest</b><p>Pick a template (trivia sprint, review league, referral race, shopping league), set prizes and dates. The quiz writes itself from your brand facts and catalog.</p></div>
- <div class="box"><b><span class="n">2</span>Put it on your site</b><p>One script tag shows your live contests and leaderboards in your brand's look. Shoppers play on your League page; no app to install.</p></div>
- <div class="box"><b><span class="n">3</span>Track what it earns</b><p>Coupons checked and redeemed at checkout, orders reported by API, UTM-tagged links, events and webhooks into your own systems.</p></div>
-</div>
-<div class="two">
- <div><h2>What shoppers do</h2><ul>
-  <li>Play 5-question AI quizzes (brand, industry and general knowledge)</li>
-  <li>Earn points for reviews, ratings, referrals, purchases and rewarded ads</li>
-  <li>Keep a daily streak for bonus points</li>
-  <li>Climb live leaderboards; top players win coins and rewards</li>
-  <li>Spend coins on coupons and products in your Rewards Shop</li></ul></div>
- <div><h2>What brands get</h2><ul>
-  <li>Admin: contests, quiz settings, question pools, shop, ads, players</li>
-  <li>Brand look editor: your colors, fonts, corners and buttons</li>
-  <li>Reports: coins, coupons, earn actions, winners, AI cost</li>
-  <li>Client API with test keys, events feed, signed webhooks, OpenAPI spec</li>
-  <li>Embed widget with Google Tag Manager events</li></ul></div>
-</div>
-<div class="stats">
- <div><b>50 players, 0 errors</b><span>playing at once in our load test</span></div>
- <div><b>&lt; 1 second</b><span>to start a quiz, from ready-made question sets</span></div>
- <div><b>~$0.002</b><span>AI cost per quiz written</span></div>
-</div>
-<h2>Plans</h2>
-<div class="row plans">
- <div class="box hi"><span class="tag">Start here</span><b>Free 60-day pilot</b><p>Two contests of your choice on your own page, set up with you, and a results review at day 60.</p></div>
- <div class="box"><span class="tag">Performance</span><b>Revenue share</b><p>A share of sales made with League coupons and of rewarded-ad revenue, or a fee per active player. Quoted for your traffic.</p></div>
- <div class="box"><span class="tag">Custom</span><b>Custom game design</b><p>A game built around your product or campaign, with API and store integration support. Priced up front.</p></div>
-</div>
-<h2>See it</h2>
-<ul style="margin-bottom:0">
- <li><b>Demo stores</b> with the live League embedded: building-with-ai-f26.github.io/yg1821-gamifiedecomm/demo/</li>
- <li><b>Play a brand demo:</b> credexon-league.onrender.com (Apple, Amazon, Nike, Reformation, Bonobos)</li>
- <li><b>Developer guide:</b> credexon-league.onrender.com/developers</li>
-</ul>
-</main>
-<div class="foot"><span><b>Book a free pilot:</b> credexon-league.onrender.com</span><span>Demo brands: illustration only, not affiliated.</span></div>
+<p class="foot">Demo screens use sample data. Brands shown in demos are examples, not clients. Credexon League contests use coins with no cash value; no purchase is necessary to play.</p>
 </body></html>
