@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hashPassword, verifyPassword, hashToken, SESSION_COOKIE } from "../lib/auth.js";
 import { quotaFor, pickQuestions } from "../lib/quiz.js";
+import { readFileDb, createStore } from "../lib/store.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-test-"));
@@ -20,12 +21,27 @@ const PORT = 3900 + Math.floor(Math.random() * 90);
 const BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN = "admin@test.local", ADMIN_PW = "test-only-password-123";
 let server;
+// TEST_DATABASE_URL: run the same tests on a local Postgres (tables are dropped first, so never point it at Neon).
+const PG = process.env.TEST_DATABASE_URL || "";
+if (PG && !/@(localhost|127\.0\.0\.1)(:\d+)?\//.test(PG)) throw new Error("TEST_DATABASE_URL must be a local Postgres (localhost)");
+async function pgQuery(sql, params) { const { default: pg } = await import("pg"); const c = new pg.Client({ connectionString: PG }); await c.connect(); try { return await c.query(sql, params); } finally { await c.end(); } }
+if (PG) await pgQuery("drop table if exists app_row, app_log, app_state");
+// Change the stopped server's database directly (file or Postgres), through the same storage code the server uses.
+async function editDb(change) {
+  const s = await createStore({ file: DB_FILE, databaseUrl: PG });
+  const db = await s.load();
+  change(db);
+  s.save(db); s.checkAll(true);
+  await s.close();
+}
 
 function start() {
   const env = {
     ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DB_FILE, NODE_ENV: "test", APP_URL: BASE,
-    DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: `${ADMIN},brand-admin@test.local`, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW),
+    DATABASE_URL: PG, ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: `${ADMIN},brand-admin@test.local`, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW),
     SUPER_ADMIN_EMAILS: `${ADMIN},not-an-admin@test.local`, // a super admin must also be an admin
+    STORE_VERIFY: "1", // storage compares every row on each save and counts changes the server forgot to mark
+    BOARD_REFRESH_MS: "0", // leaderboards redone right after each change, so tests can check ranks at once
   };
   server = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
@@ -75,21 +91,21 @@ before(async () => {
   demoId = await launch(admin, "Demo Test", { scoring: { purchase: 10 } });
   bigId = await launch(admin, "Big Board", { scoring: { purchase: 10 } });
   await stop();
-  const db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-  db.contests.find((c) => c.id === demoId).seedPlayers = [{ name: "Demo Big", points: 1000, seeded: true }];
-  // 22 players already in "Big Board" (made here, because 22 sign-ins would hit the sign-in rate limit).
-  for (let i = 0; i < 22; i++) {
-    const key = `u_big${String(i).padStart(11, "0")}`, token = `big-session-${i}`;
-    db.users[key] = { ...JSON.parse(JSON.stringify(Object.values(db.users)[0])), key, email: `big${i}@test.local`, name: `big${i}`, joined: { [bigId]: { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() } }, done: {} };
-    db.sessions[hashToken(token)] = { user: key, exp: Date.now() + 86_400_000 };
-    bigCookies.push(`${SESSION_COOKIE}=${token}`);
-  }
-  db.pools[quizId] = { key: "general|easy|3", sets: [{ questions: [Q(1), Q(2), Q(3)], uses: 0, t: 0 }, { questions: [Q(4), Q(5), Q(6)], uses: 0, t: 0 }] };
-  // Bob opened the app yesterday on day 2 of his streak, so today is day 3.
-  const bobUser = Object.values(db.users).find((u) => u.email === "bob@test.local");
-  // Streaks live in the player's wallet for the brand (GlowCart, the default brand of a fresh database: India time).
-  bobUser.wallets.glowcart.streak = { day: 2, last: new Date(Date.now() - 86_400_000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), best: 2 };
-  fs.writeFileSync(DB_FILE, JSON.stringify(db));
+  await editDb((db) => {
+    db.contests.find((c) => c.id === demoId).seedPlayers = [{ name: "Demo Big", points: 1000, seeded: true }];
+    // 22 players already in "Big Board" (made here, because 22 sign-ins would hit the sign-in rate limit).
+    for (let i = 0; i < 22; i++) {
+      const key = `u_big${String(i).padStart(11, "0")}`, token = `big-session-${i}`;
+      db.users[key] = { ...JSON.parse(JSON.stringify(Object.values(db.users)[0])), key, email: `big${i}@test.local`, name: `big${i}`, joined: { [bigId]: { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() } }, done: {} };
+      db.sessions[hashToken(token)] = { user: key, exp: Date.now() + 86_400_000 };
+      bigCookies.push(`${SESSION_COOKIE}=${token}`);
+    }
+    db.pools[quizId] = { key: "general|easy|3", sets: [{ questions: [Q(1), Q(2), Q(3)], uses: 0, t: 0 }, { questions: [Q(4), Q(5), Q(6)], uses: 0, t: 0 }] };
+    // Bob opened the app yesterday on day 2 of his streak, so today is day 3.
+    const bobUser = Object.values(db.users).find((u) => u.email === "bob@test.local");
+    // Streaks live in the player's wallet for the brand (GlowCart, the default brand of a fresh database: India time).
+    bobUser.wallets.glowcart.streak = { day: 2, last: new Date(Date.now() - 86_400_000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), best: 2 };
+  });
   await start();
 });
 after(async () => { await stop(); fs.rmSync(DIR, { recursive: true, force: true }); });
@@ -191,8 +207,8 @@ test("coin ledger: welcome, entry fee, prize and redemption each write one line,
   const item = (await call("/api/state", null, ledgy)).data.shop.find((i) => i.stock > 0 && i.cost <= 530);
   assert.equal((await call("/api/redeem", { itemId: item.id }, ledgy)).status, 200);
   await new Promise((r) => setTimeout(r, 400)); // log lines are written in batches every 250 ms
-  const lines = fs.readFileSync(DB_FILE + ".log.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l))
-    .filter((x) => x.kind === "ledger" && x.data.user === key).map((x) => x.data);
+  const all = PG ? (await pgQuery("select kind, data from app_log order by id")).rows : fs.readFileSync(DB_FILE + ".log.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const lines = all.filter((x) => x.kind === "ledger" && x.data.user === key).map((x) => x.data);
   assert.deepEqual(lines.map((l) => [l.kind, l.amount]), [["welcome", 500], ["entry_fee", -20], ["prize", 50], ["redeem", -item.cost]]);
   assert.equal(lines.at(-1).balance, (await me(ledgy)).coins, "the newest line shows the wallet balance");
   const check = (await call("/api/super/overview", null, admin)).data.ledger;
@@ -600,7 +616,7 @@ test("brands: one-time migration keeps every contest, player and coin", async ()
   // Fail at once if the server crashes while migrating (instead of waiting forever for "running").
   await new Promise((ok, no) => { srv.stdout.on("data", (d) => String(d).includes("running") && ok()); srv.on("exit", (code) => no(new Error(`server exited (${code}) while migrating:\n${errOut.slice(0, 800)}`))); });
   srv.kill("SIGTERM"); await new Promise((r) => srv.on("exit", r));
-  const db = JSON.parse(fs.readFileSync(file, "utf8"));
+  const db = readFileDb(file);
   const ledger = fs.readFileSync(file + ".log.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((x) => x.kind === "ledger").map((x) => x.data);
   fs.rmSync(dir, { recursive: true, force: true });
   assert.deepEqual(db.brands.apple.shop.map((i) => i.id), ["as1", "as2"], "v14: GlowCart's seed items in Apple's shop become Apple's own");
@@ -862,4 +878,30 @@ test("super admin: plan, monthly usage and health counts; pausing a brand stops 
   }
   assert.equal((await call("/api/state", null, alice, "glowcart")).data.brand.paused, false);
   assert.notEqual((await call("/api/join", { contestId: demoId }, alice, "glowcart")).status, 423, "resumed");
+});
+
+// ----- Storage (rows) -----
+test("storage: a save writes only the rows that changed", async () => {
+  const lines = () => fs.readFileSync(DB_FILE, "utf8").split("\n").filter(Boolean);
+  await new Promise((r) => setTimeout(r, 300)); // let earlier saves land
+  const before = PG ? (await pgQuery("select now() as t")).rows[0].t : lines().length;
+  assert.equal((await call("/api/join", { contestId: bigId }, alice, "glowcart")).status, 200);
+  await new Promise((r) => setTimeout(r, 300));
+  const added = PG ? (await pgQuery("select kind as k, data as d from app_row where updated_at > $1", [before])).rows : lines().slice(before).map((l) => JSON.parse(l));
+  assert.ok(added.length > 0 && added.length <= 4, `one join writes a few rows, not the whole state (wrote ${added.map((x) => x.k).join(", ")})`);
+  assert.ok(added.some((x) => x.k === "user" && x.d?.email === "alice@test.local"), "Alice's row is written");
+  assert.ok(!added.some((x) => x.k === "user" && x.d?.email !== "alice@test.local"), "no other player is written");
+});
+test("storage: restart keeps every player, coin and session", async () => {
+  const st = await me(alice);
+  await stop(); await start();
+  const again = await me(alice);
+  assert.equal(again.coins, st.coins); assert.deepEqual(again.joined[bigId], st.joined[bigId]);
+  assert.equal((await me(bigCookies[3])).name, "big3", "sessions made before the restart still sign in");
+});
+// Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
+test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
+  assert.equal((await call("/api/health")).data.staleBoards, 0, "see [boards] stale lines above: a change to a board without touchBoard()");
 });

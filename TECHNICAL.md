@@ -13,12 +13,12 @@ Browser (player app /, admin /admin, sign-in page /auth/verify)
 Node 22 server (server.js) on Render ── Anthropic API (quiz questions)
    │                                 └─ Brevo API (sign-in emails)
    ▼
-Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, from the browser)
+Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, from the browser)
 ```
 
 - **One server, no framework.** `server.js` serves the pages in `app/`, the JSON API, sign-in, the admin guard, rate limits, security headers, quiz generation, question pools, contest auto-end and all points/coins rules.
 - **The browser never talks to the database or the AI.** Only the server holds secrets.
-- **Storage:** with `DATABASE_URL` set, the app state is one JSONB row in Neon (table `app_state`) and the two logs (activity events, AI calls) are one row per line in table `app_log` (indexed by kind), so a save never re-sends old log lines (`lib/store.js`, writes batched every 250 ms). The server keeps the newest 5,000 lines of each log in memory for the admin panel; all-time AI totals are kept in the state (`aiTotals`). **Coin ledger** (Dec 10, log kind `ledger`, newest 50,000 lines in memory): one line per coin change in a wallet `{t, user, brandId, amount, balance, kind, what, ref}`, written by `moveCoins()` (kinds welcome, prize, entry_fee, redeem, game_cost, game_win; `opening` lines record each wallet's balance when the ledger started). Ledger lines and the state are saved in the same transaction. `checkLedger()` compares each wallet with its newest line and checks each line follows from the one before; `/super` shows the result, and the server runs it daily and logs `ledger_mismatch`. Without `DATABASE_URL` (local), the state is in `data/db.json` and log lines in `data/db.json.log.jsonl`.
+- **Storage (rows, Dec 2026):** with `DATABASE_URL` set, the app state is stored as rows of table `app_row (kind, id, data jsonb, updated_at)`: one row per player (`user`), session (`session`), brand (`brand`), contest (`contest`) and question pool (`pool`, by contest id), plus one `meta` row for everything else (version, default brand, brand admins, sign-in codes and links, AI totals, event counter, contest order). A save writes only the rows that changed, in one transaction with the new log lines (`lib/store.js`, batched every 250 ms, 500 rows per statement). How a save knows what changed: players and sessions are **marked** by the server (`markUser(u)`, `setSession`, `dropSession`; the signed-in caller is marked after every request), and brands, contests, pools and meta are compared on every save; "compared" means a SHA-1 of the row's JSON against the last one written. A full comparison of every row runs once after start-up, after a reset, every 10 minutes in production, and on every save with `STORE_VERIFY=1` (set by `npm test`, which fails if any changed player or session was never marked: `/api/health` then shows `unmarked`). **First start on rows:** when `app_row` is empty the old one-row state (`app_state`, used up to Dec 2026) is split into rows in one transaction and `app_state` is left untouched. **Rollback caveat:** an older commit reads only `app_state`, so after a rollback it would start from the state as it was at the first rows deploy; roll back only right after a deploy, or copy rows back first. **Deploy overlap:** after each save the server sends `NOTIFY crx_rows` with the changed row ids; every other running copy (Render starts the new one before stopping the old) reads those rows and takes them in, unless it has its own unsaved change to the same row. This needs a direct connection (the `-pooler` part of a Neon host is removed for it). It covers the minute of a deploy, not two copies taking traffic for good: that would need each request to run in a database transaction. **Player indexes** (in memory, `index()` in `server.js`): players per brand, per contest and by email, so leaderboards, sign-in, admin counts and coupon look-ups don't scan every player. Load test: `npm run load` (see `scripts/load-test.mjs`). The server keeps the newest 5,000 lines of each log in memory for the admin panel; all-time AI totals are kept in the state (`aiTotals`). **Coin ledger** (Dec 10, log kind `ledger`, newest 50,000 lines in memory): one line per coin change in a wallet `{t, user, brandId, amount, balance, kind, what, ref}`, written by `moveCoins()` (kinds welcome, prize, entry_fee, redeem, game_cost, game_win; `opening` lines record each wallet's balance when the ledger started). Ledger lines and the state are saved in the same transaction. `checkLedger()` compares each wallet with its newest line and checks each line follows from the one before; `/super` shows the result, and the server runs it daily and logs `ledger_mismatch`. Without `DATABASE_URL` (local), `data/db.json` holds the same rows as one line per row write (`{k, i, d}`, newest wins, compacted on start); an old one-object `db.json` is split into rows on start (copy kept as `db.json.before-rows`). Log lines are in `data/db.json.log.jsonl`. `readFileDb()` in `lib/store.js` reads either format.
 - **Speed (Build 5):** contest and general leaderboards are cached until the next change; players get the top 20 rows plus their own; replies over 1 KB are gzipped. `npm run speed` measures it (results on the Product Page).
 
 | File | What it does |
@@ -27,8 +27,9 @@ Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, f
 | `lib/brands.js` | Seed data for the demo brands (GlowCart, Apple) |
 | `lib/quiz.js` | Quiz prompt (versions v1 and v2), output schema, category mix, question checks |
 | `lib/auth.js` | Magic-link tokens, session cookies, Brevo email, admin password hashing (scrypt) |
-| `lib/store.js` | Neon Postgres or local-file storage (state row + log lines) |
+| `lib/store.js` | Neon Postgres or local-file storage (state rows + log lines), change tracking |
 | `scripts/speed-test.mjs` | Speed test with thousands of fake players (`npm run speed`) |
+| `scripts/load-test.mjs` | Load test: many brands and players, many playing at once, live connections (`npm run load`) |
 | `lib/ratelimit.js` | In-memory rate limiter |
 | `app/index.html`, `app/admin.html`, `app/verify.html` | Player app, admin panel, sign-in confirmation page |
 | `evals/` | Quiz quality eval: rubric, 10 test inputs, results ([evals/README.md](evals/README.md)) |
@@ -37,6 +38,19 @@ Neon Postgres (state row app_state + log table app_log)    PostHog (analytics, f
 | `scripts/hash-password.js` | Makes the admin password hash |
 | `scripts/usage-report.js` | AI calls, tokens, cost and latency report (`npm run usage`) |
 | `render.yaml` | Render blueprint: build/start commands and required environment variables |
+
+**Capacity (load test, Dec 9 2026, one MacBook, one Node process; `npm run load -- --brands 20 --players 5000 --vus 2000 --think 1500 --seconds 60 --sse 300`).** 20 brands × 5,000 players = 100,000 players (109 MB of state), 2,000 of them playing at once (a tap every ~1.5 s: page loads, Earn actions, quiz plays, joins, check-ins, sign-ins, redeems), 300 live-update connections:
+
+| | Before (commit d053a4e: one-row state) | After (rows, indexes, board versions) |
+| --- | --- | --- |
+| Requests answered | 2% (98% reset or timed out) | 99.3–99.9% (the rest: one burst of reset connections when the server paused ~0.1 s; the laptop queues only 128 new connections) |
+| Time per request | server frozen up to 9 s at a time | median 2 ms, p95 17–26 ms, p99 ~40–200 ms |
+| Throughput | — | ~1,200 requests/s (file or local Postgres); ~3,450/s with no pauses between taps |
+| Each save | the whole 109 MB state | ~155 changed rows: 13 ms (file), 47 ms median (local Postgres, waiting on the database) |
+| Start-up | 1.4 s | 4 s (file), 9 s on Postgres the first time (splitting the old state into rows) |
+| Memory | 0.6–1.2 GB | 0.4–1.5 GB (about 12 KB per player plus ~150 MB) |
+
+Limits that remain: memory grows with players (Render's free plan has 512 MB, enough for roughly 25,000 players; 100,000 needs a 2 GB instance); one process uses one CPU core, and Render's CPUs are slower than this laptop; and only one copy of the app may take traffic (see Storage: deploy overlap). Going past that means moving players out of memory into per-request database reads and writes.
 
 ## 2. Third-party services and credentials
 

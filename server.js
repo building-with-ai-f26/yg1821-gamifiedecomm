@@ -64,7 +64,13 @@ const ACTIONS = {
 // Login streak (from the Credexon scoring sheet: Day 1 +5, Day 3 +10, Day 5 +15, Day 7 +25 when a contest's streak value is 5).
 // Days 2, 4 and 6 keep the streak going without points; after Day 7 it starts again at Day 1. Days follow the brand's time zone.
 const STREAK_MULTIPLIER = { 1: 1, 3: 2, 5: 3, 7: 5 };
-const dayIn = (tz, t = Date.now()) => new Date(t).toLocaleDateString("en-CA", { timeZone: tz || "Asia/Kolkata" }); // "2026-11-30"
+// One date formatter per time zone, reused (making one per call was 3% of the server's time under load).
+const dayFormat = new Map();
+const dayIn = (tz, t = Date.now()) => {
+  tz ||= "Asia/Kolkata";
+  if (!dayFormat.has(tz)) dayFormat.set(tz, new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }));
+  return dayFormat.get(tz).format(t); // "2026-11-30"
+};
 const validTz = (tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
 
 // Quiz topics the brand admin can pick per contest. Default is a mix: mostly brand questions, plus industry and general knowledge.
@@ -155,7 +161,10 @@ function seed() {
 
 // ---------- Storage ----------
 // Postgres (Neon) when DATABASE_URL is set, otherwise the local data/db.json file. See lib/store.js.
-const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABASE_URL });
+// Rows (Dec 2026): a save writes only the rows that changed. Players and sessions must be marked when they change
+// (markUser / setSession / dropSession); the tests set STORE_VERIFY=1, which fails on any unmarked change.
+const STORE_VERIFY = process.env.STORE_VERIFY === "1";
+const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABASE_URL, verify: STORE_VERIFY });
 let db;
 async function load() {
   db = await store.load();
@@ -250,6 +259,10 @@ async function load() {
     db.version = 14;
   }
   save();
+  // Migrations may have changed any row: compare them all once (expected, not "unmarked") and save, before the server
+  // takes requests (with 100,000 players this takes about a second; done later it would stall players).
+  store.checkAll(true);
+  await store.sync();
 }
 // v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
 // db.brands[<its id>]; GlowCart is rebuilt from its seed data if it isn't that brand; every contest gets a brandId;
@@ -304,6 +317,13 @@ function keepLog(kind, row) {
 // `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
 let changes = 0;
 function save() { changes++; store.save(db); notifyLive(); }
+// A player changed: their row is written with the next save (see lib/store.js). Anything that changes a player who isn't
+// the signed-in caller (ctx.user, marked after every request) must call this.
+function markUser(u) { if (u) store.mark("user", u.key); }
+function setSession(hash, s) { db.sessions[hash] = s; store.mark("session", hash); }
+function dropSession(hash) { delete db.sessions[hash]; store.mark("session", hash); }
+// Production: compare every row every 10 minutes, so a change that was never marked is still saved (and logged).
+if (IS_PROD) setInterval(() => store.checkAll(), 10 * 60_000).unref();
 
 // ---------- Live updates (Build 5) ----------
 // Open pages keep one Server-Sent Events connection (GET /api/live). After a change the server sends "change"
@@ -331,6 +351,29 @@ function notifyLive() {
 // A comment line every 25 s keeps proxies from closing quiet connections.
 setInterval(() => { for (const c of liveClients) c.res.write(": ping\n\n"); }, 25_000).unref();
 await load();
+// Deploys overlap the old and new copy of the app for a minute or so (Render starts the new one before stopping the old).
+// Each copy hears which rows the other saved (Postgres NOTIFY) and takes them in, so neither works from stale rows.
+// Objects are updated in place, so a request in progress keeps working on the same player, brand or contest.
+// This is for that overlap only: two copies taking traffic for long could still both change one row at once.
+function replaceInPlace(target, data) { for (const k of Object.keys(target)) delete target[k]; return Object.assign(target, data); }
+store.listen((rows) => {
+  for (const [kind, id, data] of rows) {
+    if (kind === "meta") {
+      Object.assign(db, data.state);
+      const at = new Map(data.contestOrder.map((x, i) => [x, i]));
+      db.contests.sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9));
+    } else if (kind === "contest") {
+      const c = db.contests.find((x) => x.id === id);
+      if (data === null) { if (c) db.contests.splice(db.contests.indexOf(c), 1); } else if (c) replaceInPlace(c, data); else db.contests.push(data);
+    } else {
+      const m = db[{ user: "users", session: "sessions", brand: "brands", pool: "pools" }[kind]];
+      if (!m) continue;
+      if (data === null) delete m[id]; else if (m[id]) replaceInPlace(m[id], data); else m[id] = data;
+    }
+  }
+  idx = null; boardEpoch++; changes++; notifyLive();
+  console.log(`[store] took in ${rows.length} row(s) saved by another copy of the app`);
+});
 
 const adViews = new Map(); // viewId -> { user, adId, t, playedAt, clicked, done } (in memory: a view lasts minutes)
 const quizzes = new Map(); // quizId -> live quiz incl. answer key (kept server-side so players can't see answers)
@@ -340,7 +383,8 @@ class HttpError extends Error { constructor(status, msg) { super(msg); this.stat
 const fail = (status, msg) => { throw new HttpError(status, msg); };
 const contestById = (id) => db.contests.find((c) => c.id === id) || fail(404, "Contest not found");
 // Admin routes: the contest must belong to the brand being managed, so a brand admin can't touch another brand's contest.
-const brandContest = (id, B) => { const c = contestById(id); if (c.brandId !== B.id) fail(404, "Contest not found"); return c; };
+// Admin routes change contests through this (prizes, demo players, dates), so its board is redone (touchBoard).
+const brandContest = (id, B) => { const c = contestById(id); if (c.brandId !== B.id) fail(404, "Contest not found"); touchBoard(c); return c; };
 // The signed-in player comes from the session cookie (set in the HTTP handler), never from the request body.
 function requireUser(ctx) {
   return ctx.user || fail(401, "Please sign in first");
@@ -377,7 +421,9 @@ const cleanTheme = (t = {}) => ({
 function walletOf(u, B) {
   u.wallets ??= {};
   if (!u.wallets[B.id]) {
+    markUser(u);
     u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [] };
+    indexUser(u);
     moveCoins(u, B, WELCOME_COINS, "welcome", "Welcome bonus");
     log("wallet_opened", { user: u.key, brandId: B.id, coins: WELCOME_COINS });
     save();
@@ -392,6 +438,7 @@ function moveCoins(u, B, amount, kind, what, ref) {
   amount = Math.round(amount);
   if (!amount) return W;
   if (W.coins + amount < 0) fail(400, "Not enough coins");
+  markUser(u);
   W.coins += amount;
   if (amount > 0) u.stats.coinsEarned += amount; else u.stats.coinsSpent -= amount;
   W.history.unshift({ t: Date.now(), what, coins: amount });
@@ -420,6 +467,27 @@ function checkLedger() {
 }
 // Once a day the server runs the check and logs any mismatch (shown in /super too, worked out fresh on each visit).
 setInterval(() => { const r = checkLedger(); if (r.mismatches.length) { console.error(`[ledger] ${r.mismatches.length} wallet(s) don't match the ledger`); log("ledger_mismatch", { count: r.mismatches.length }); save(); } }, 86_400_000).unref();
+// ---- Player indexes (Dec 2026, scaling) ----
+// Who has a wallet at each brand, who is in each contest, and each email's player, so leaderboards, sign-in, admin
+// counts and coupon look-ups don't go through every player in the app. Worked out from db.users when first needed
+// (and again after a reset or a change saved by another copy); kept up to date by newUser, walletOf and join.
+// Look-ups re-check the player itself, so an extra entry can never show the wrong player.
+let idx = null;
+function index() {
+  if (!idx) { idx = { email: new Map(), brand: new Map(), contest: new Map() }; for (const u of Object.values(db.users)) indexUser(u); }
+  return idx;
+}
+function indexUser(u) {
+  if (!idx) return;
+  const add = (m, id) => { let s = m.get(id); if (!s) m.set(id, (s = new Set())); s.add(u.key); };
+  if (u.email) idx.email.set(u.email, u.key);
+  for (const b of Object.keys(u.wallets || {})) add(idx.brand, b);
+  for (const c of Object.keys(u.joined || {})) add(idx.contest, c);
+}
+const usersIn = (m, id) => { const out = []; for (const k of index()[m].get(id) || []) if (db.users[k]) out.push(db.users[k]); return out; };
+const brandPlayers = (B) => usersIn("brand", B.id).filter((u) => u.wallets?.[B.id]);
+const contestPlayers = (c) => usersIn("contest", c.id).filter((u) => u.joined[c.id]);
+function userByEmail(email) { const u = db.users[index().email.get(email)]; return u && u.email === email ? u : null; }
 function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = email.split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
@@ -428,6 +496,7 @@ function newUser(email) {
     stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: 0, coinsSpent: 0, contestsJoined: 0 },
     createdAt: Date.now(),
   };
+  markUser(db.users[key]); indexUser(db.users[key]);
   log("registered", { user: key });
   return db.users[key];
 }
@@ -443,13 +512,35 @@ function activeJoins(u, B) {
 // - Real players are ranked 1, 2, 3… by points. On equal points, whoever reached that score first ranks higher.
 // - Demo players (seeded so a new contest isn't empty) are shown in points order but have no rank and never win:
 //   prizes go to real players by their rank, so a demo player can never take a prize place from a real one.
-// Worked out once per change and reused (see `changes` in save()), instead of on every request.
-const boardCache = new Map(); // contestId -> { v, rows, rankOf }
+// Worked out again only when something shown on that board changed (Dec 2026, scaling: before, every save threw away
+// every board, and each page load re-ranked every player). touchBoard(c) is called where points, quiz plays,
+// membership, names, prizes or the contest itself change; touchBrandBoards(B) where a brand's player boards change
+// (streaks, prizes). A changed board is redone at most once a second (BOARD_REFRESH_MS): with many people playing a
+// brand's boards change several times a second, and pages hear about changes at most once a second anyway (live
+// updates); a player's own points and coins are always exact. Safety net: a board is also redone after 10 s, and with
+// STORE_VERIFY=1 (tests) every cached board is compared with a fresh one and a stale one is counted (/api/health "staleBoards").
+const boardVer = new Map(); // contestId or "brand:<id>" -> version
+let boardEpoch = 0, staleBoards = 0; // boardEpoch: every board at once (names, reset, rows from another copy)
+const BOARD_MAX_AGE = 10_000, BOARD_REFRESH_MS = Number(process.env.BOARD_REFRESH_MS ?? 1000);
+// A cached board is used while nothing on it changed, or while it is less than BOARD_REFRESH_MS old; never past BOARD_MAX_AGE.
+const boardFresh = (hit, key) => hit && Date.now() - hit.at < BOARD_MAX_AGE && (hit.v === boardKey(key) || Date.now() - hit.at < BOARD_REFRESH_MS);
+function touchBoard(c) { if (!c) return; boardVer.set(c.id, (boardVer.get(c.id) || 0) + 1); touchBrandBoards({ id: c.brandId }); }
+function touchBrandBoards(B) { const k = "brand:" + B.id; boardVer.set(k, (boardVer.get(k) || 0) + 1); }
+const boardKey = (id) => `${boardEpoch}:${boardVer.get(id) || 0}`;
+const boardCache = new Map(); // contestId -> { v, at, rows, rankOf, rowOf }
 function standings(c) {
   const hit = boardCache.get(c.id);
-  if (hit && hit.v === changes) return hit.rows;
-  const real = Object.values(db.users)
-    .filter((u) => u.joined[c.id])
+  if (boardFresh(hit, c.id)) {
+    if (STORE_VERIFY && hit.v === boardKey(c.id)) { const fresh = buildStandings(c); if (JSON.stringify(fresh.rows) !== JSON.stringify(hit.rows)) { staleBoards++; console.error(`[boards] stale board for contest ${c.id}`); boardCache.set(c.id, fresh); return fresh.rows; } }
+    return hit.rows;
+  }
+  const b = buildStandings(c);
+  boardCache.set(c.id, b);
+  return b.rows;
+}
+function buildStandings(c) {
+  const v = boardKey(c.id);
+  const real = contestPlayers(c)
     .map((u) => { const j = u.joined[c.id]; return { name: u.name, points: j.points, user: u.key, at: j.lastScoredAt ?? j.joinedAt ?? 0 }; })
     .sort((a, b) => b.points - a.points || a.at - b.at)
     .map(({ at, ...p }, i) => ({ ...p, rank: i + 1, prize: prizeFor(c, i + 1) }));
@@ -458,8 +549,7 @@ function standings(c) {
   const rows = [];
   let d = [...demo].sort((a, b) => b.points - a.points), i = 0, k = 0;
   while (i < real.length || k < d.length) rows.push(k >= d.length || (i < real.length && real[i].points >= d[k].points) ? real[i++] : d[k++]);
-  boardCache.set(c.id, { v: changes, rows, rankOf: new Map(real.map((p) => [p.user, p.rank])) });
-  return rows;
+  return { v, at: Date.now(), rows, rankOf: new Map(real.map((p) => [p.user, p.rank])), rowOf: new Map(real.map((p) => [p.user, p])) };
 }
 const rankIn = (c, u) => { standings(c); return boardCache.get(c.id).rankOf.get(u.key) ?? null; };
 const realPlayers = (c) => { standings(c); return boardCache.get(c.id).rankOf.size; };
@@ -469,7 +559,7 @@ function publicBoard(c, me) {
   const rows = standings(c);
   const view = (p) => ({ rank: p.rank, name: p.name, points: p.points, prize: p.prize, demo: Boolean(p.demo), you: Boolean(me && p.user === me.key) });
   const top = rows.slice(0, BOARD_TOP).map(view);
-  const mine = me && !top.some((r) => r.you) ? rows.find((p) => p.user === me.key) : null;
+  const mine = me && !top.some((r) => r.you) ? boardCache.get(c.id).rowOf.get(me.key) : null;
   return mine ? [...top, { ...view(mine), gap: true }] : top;
 }
 function prizeFor(c, rank) {
@@ -478,6 +568,7 @@ function prizeFor(c, rank) {
 }
 // kind: the Earn action type (review, rating, purchase, …), "quiz" or "streak"; counted per contest for admin Reports.
 function credit(u, c, points, reason, kind) {
+  markUser(u); touchBoard(c);
   u.joined[c.id].points += points;
   c.tally ??= {};
   const t = (c.tally[kind] ??= { count: 0, points: 0 });
@@ -641,6 +732,7 @@ function endContest(c, how = "manual") {
   for (const p of standings(c)) {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user], W = walletOf(u, brandOf(c));
+    markUser(u);
     const coins = p.prize.coins || 0, note = p.prize.note || "";
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
     const code = note ? "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase() : null;
@@ -651,6 +743,7 @@ function endContest(c, how = "manual") {
     paid.push({ name: u.name, rank: p.rank, coins, note, user: u.key, code });
   }
   c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
+  touchBoard(c);
   c.status = "ended";
   c.endedAt = Date.now();
   delete db.pools[c.id];
@@ -726,7 +819,7 @@ async function sendWebhook(B, type, data) { return deliver(B, { id: "evt_test_" 
 function findCoupon(B, code) {
   const c = String(code || "").trim().toUpperCase();
   if (!/^(CRX|WIN)-[0-9A-F]{6}$/.test(c)) return null;
-  for (const u of Object.values(db.users)) { const k = u.wallets?.[B.id]?.coupons.find((x) => x.code === c); if (k) return { u, k }; }
+  for (const u of brandPlayers(B)) { const k = u.wallets[B.id].coupons.find((x) => x.code === c); if (k) return { u, k }; }
   return null;
 }
 const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used", status: k.status || "issued", source: k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
@@ -738,6 +831,7 @@ function redeemCoupon(B, code, orderId, amount, test) {
   if (k.status === "used") { if (orderId && k.orderId === orderId) return { ...couponView(B, found), duplicate: true }; fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`); }
   if (test) return { ...couponView(B, found), status: "used", valid: false, test: true };
   Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount });
+  markUser(u);
   const T = (B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 });
   T.couponOrders++; T.couponSales = Math.round((T.couponSales + (amount || 0)) * 100) / 100;
   log("coupon_used", { user: u.key, brandId: B.id, code: k.code, orderId: orderId || null, amount, by: "api" });
@@ -783,8 +877,8 @@ const v1Routes = {
     const p = B.products.find((x) => x.id === String(b.productId || "")) || fail(404, "productId isn't in your catalog");
     const amount = money(b.amount);
     let u = null;
-    if (b.playerId) u = Object.values(db.users).find((x) => x.wallets?.[B.id] && playerId(B, x.key) === String(b.playerId)) || null;
-    else { const email = auth.normalizeEmail(b.email) || fail(400, "email or playerId is required"); u = Object.values(db.users).find((x) => x.email === email) || null; }
+    if (b.playerId) u = brandPlayers(B).find((x) => playerId(B, x.key) === String(b.playerId)) || null;
+    else { const email = auth.normalizeEmail(b.email) || fail(400, "email or playerId is required"); u = userByEmail(email); }
     if (b.couponCode && !findCoupon(B, b.couponCode)) fail(404, "couponCode isn't a coupon of this brand");
     const line = `${orderId}:${p.id}`;
     B.api.orders ??= [];
@@ -795,7 +889,7 @@ const v1Routes = {
     B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
     B.productStats[p.id].purchases++;
     B.api.totals.purchases++; B.api.totals.purchaseValue = Math.round((B.api.totals.purchaseValue + (amount || 0)) * 100) / 100;
-    if (u) { u.stats.purchases++; for (const x of credited) credit(u, contestById(x.contestId), x.points, `${ACTIONS.purchase}: ${p.name}`, "purchase"); }
+    if (u) { markUser(u); u.stats.purchases++; for (const x of credited) credit(u, contestById(x.contestId), x.points, `${ACTIONS.purchase}: ${p.name}`, "purchase"); }
     let coupon = null;
     if (b.couponCode) { try { coupon = redeemCoupon(B, b.couponCode, orderId, amount, false); } catch (e) { coupon = { code: String(b.couponCode).toUpperCase(), error: e.message }; } }
     log("api_purchase", { user: u?.key, brandId: B.id, orderId, productId: p.id, amount, couponCode: coupon?.code || null, credited: credited.length });
@@ -825,7 +919,7 @@ const v1Routes = {
 
   // Totals for dashboards and invoices.
   "GET /api/v1/brand/stats": (q, b, ctx) => {
-    const B = ctx.brand, players = Object.values(db.users).filter((u) => u.wallets?.[B.id]);
+    const B = ctx.brand, players = brandPlayers(B);
     const coupons = players.flatMap((u) => u.wallets[B.id].coupons);
     return { currency: B.currency, players: players.length, contests: brandContests(B).length, liveContests: brandContests(B).filter((c) => c.status === "live").length,
       joins: players.reduce((n, u) => n + Object.keys(u.joined).filter((id) => contestById(id)?.brandId === B.id).length, 0),
@@ -857,7 +951,7 @@ const v1Routes = {
 
 // ---------- Player API ----------
 const routes = {
-  "GET /api/health": () => ({ ok: true, storage: store.kind }),
+  "GET /api/health": () => ({ ok: true, storage: store.kind, ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
 
   "GET /api/state": (q, b, ctx) => {
     const me = ctx.user || null, B = ctx.brand;
@@ -891,7 +985,7 @@ const routes = {
     // Housekeeping: forget expired links and sessions.
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.exp < Date.now()) delete db.loginTokens[k];
     for (const [k, v] of Object.entries(db.loginCodes)) if (v.exp < Date.now()) delete db.loginCodes[k];
-    for (const [k, v] of Object.entries(db.sessions)) if (v.exp < Date.now()) delete db.sessions[k];
+    for (const [k, v] of Object.entries(db.sessions)) if (v.exp < Date.now()) dropSession(k);
     const token = auth.newToken();
     db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS };
     const code = auth.newCode(); // a new request replaces the email's old code (and its wrong-try count)
@@ -926,11 +1020,11 @@ const routes = {
     }
     delete db.loginCodes[email]; // one-time use
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.email === email) delete db.loginTokens[k]; // the emailed link is used up too
-    const u = Object.values(db.users).find((x) => x.email === email) || newUser(email);
+    const u = userByEmail(email) || newUser(email);
     // A code typed on /admin by an admin signs in to the admin panel only (its own cookie), like an admin link.
     const toAdmin = Boolean(b.admin) && isAdmin(u), ttl = toAdmin ? ADMIN_SESSION_TTL_MS : auth.SESSION_TTL_MS;
     const session = auth.newToken();
-    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ttl };
+    setSession(auth.hashToken(session), { user: u.key, exp: Date.now() + ttl });
     log("signed_in", { user: u.key, how: toAdmin ? "admin code" : "code" });
     save();
     ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ttl, ...(toAdmin ? { name: auth.ADMIN_COOKIE } : {}) }));
@@ -949,9 +1043,9 @@ const routes = {
     const hash = ADMIN_EMAILS.has(email) ? (process.env.ADMIN_PASSWORD_HASH || "").trim() : ba?.brands?.length ? ba.passwordHash || "" : "";
     const ok = Boolean(email && hash && auth.verifyPassword(String(b.password || ""), hash));
     if (!ok) { log("admin_login_failed", {}); save(); fail(401, "Wrong email or password"); }
-    const u = Object.values(db.users).find((x) => x.email === email) || newUser(email);
+    const u = userByEmail(email) || newUser(email);
     const session = auth.newToken();
-    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ADMIN_SESSION_TTL_MS };
+    setSession(auth.hashToken(session), { user: u.key, exp: Date.now() + ADMIN_SESSION_TTL_MS });
     log("signed_in", { user: u.key, how: "password" });
     save();
     ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ADMIN_SESSION_TTL_MS, name: auth.ADMIN_COOKIE }));
@@ -966,10 +1060,10 @@ const routes = {
     delete db.loginTokens[h]; // one-time use
     if (t) delete db.loginCodes[t.email]; // the emailed code is used up too
     if (!t || t.exp < Date.now()) { save(); fail(400, "This sign-in link has expired or was already used. Request a new one."); }
-    const u = Object.values(db.users).find((x) => x.email === t.email) || newUser(t.email);
+    const u = userByEmail(t.email) || newUser(t.email);
     if (t.brand) { // made by a brand's store through the client API: a player session for that brand only
       const session = auth.newToken();
-      db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS, brand: t.brand };
+      setSession(auth.hashToken(session), { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS, brand: t.brand });
       log("signed_in", { user: u.key, how: "brand store", brandId: t.brand });
       save();
       ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
@@ -979,7 +1073,7 @@ const routes = {
     const toAdmin = isAdmin(u) && b.next === "/admin";
     const ttl = toAdmin ? ADMIN_SESSION_TTL_MS : auth.SESSION_TTL_MS;
     const session = auth.newToken();
-    db.sessions[auth.hashToken(session)] = { user: u.key, exp: Date.now() + ttl };
+    setSession(auth.hashToken(session), { user: u.key, exp: Date.now() + ttl });
     log("signed_in", { user: u.key, ...(toAdmin ? { how: "admin link" } : {}) });
     save();
     ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: ttl, name: toAdmin ? auth.ADMIN_COOKIE : auth.SESSION_COOKIE }));
@@ -989,7 +1083,7 @@ const routes = {
   // { admin: true } signs out of the admin panel only; otherwise out of the player app only.
   "POST /api/auth/logout": (_, b, ctx) => {
     const hash = b.admin ? ctx.admin.sessionHash : ctx.sessionHash;
-    if (hash) { delete db.sessions[hash]; save(); }
+    if (hash) { dropSession(hash); save(); }
     ctx.setCookie(auth.sessionCookie("", { secure: IS_PROD, maxAgeMs: 0, name: b.admin ? auth.ADMIN_COOKIE : auth.SESSION_COOKIE }));
     return { ok: true };
   },
@@ -1003,6 +1097,7 @@ const routes = {
     if (Object.values(db.users).some((x) => x.key !== u.key && taken(x.name)) || db.contests.some((c) => c.seedPlayers.some((p) => taken(p.name))))
       fail(409, "That name is taken. Pick another one.");
     u.name = name;
+    boardEpoch++; // the name shows on every board this player is on
     save();
     return publicUser(u, ctx.brand);
   },
@@ -1018,6 +1113,7 @@ const routes = {
       moveCoins(u, B, -c.entry.fee, "entry_fee", `Entry fee: ${c.name}`, c.id);
     }
     u.joined[c.id] = { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() };
+    indexUser(u); touchBoard(c);
     u.stats.contestsJoined++;
     // Check-in runs at sign-in, often before a new player has joined anything. If they already
     // checked in today on a bonus day, give this contest today's streak bonus too (once: a contest is joined once).
@@ -1088,7 +1184,7 @@ const routes = {
     }
     refillPool(c); // background top-up, not awaited
     // A play is used only once questions were generated successfully.
-    j.plays++; u.stats.quizPlays++;
+    j.plays++; u.stats.quizPlays++; touchBoard(c);
     u.seen[c.id] = [...(u.seen[c.id] || []), ...questions.map((q) => q.question)].slice(-60);
     const id = crypto.randomUUID();
     quizzes.set(id, { id, user: u.key, contestId: c.id, questions, answers: [], finished: false });
@@ -1142,7 +1238,7 @@ const routes = {
     if (st.last === today) return { already: true, day: st.day, credited: [], me: publicUser(u, B) };
     st.day = st.last === yesterday ? (st.day % 7) + 1 : 1;
     st.last = today;
-    st.best = Math.max(st.best || 0, st.day);
+    st.best = Math.max(st.best || 0, st.day); touchBrandBoards(B);
     const mult = STREAK_MULTIPLIER[st.day] || 0;
     const credited = [];
     if (mult) for (const id of activeJoins(u, B)) {
@@ -1266,18 +1362,32 @@ const PLAYER_BOARDS = {
   mostQuizPlays: (u, B) => joinedAt(u, B).reduce((s, j) => s + (j.plays || 0), 0),
   longestStreak: (u, B) => u.wallets[B.id].streak?.best || 0,
 };
-// Each brand's boards are worked out once per change (like contest leaderboards) and reused.
-let generalCache = { v: -1, boards: new Map() }, contestBrand = new Map();
+// Each brand's boards are worked out again only when that brand's boards changed (see touchBoard), like contest leaderboards.
+const generalCache = new Map(); // brandId -> { v, at, boards: { name -> { list, rankOf } } }
+let contestBrand = new Map();
+function buildGeneral(B) {
+  contestBrand = new Map(db.contests.map((c) => [c.id, c.brandId]));
+  const users = brandPlayers(B), boards = {};
+  for (const [k, fn] of Object.entries(PLAYER_BOARDS)) {
+    const list = users.map((u) => ({ name: u.name, value: fn(u, B), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+    boards[k] = { list, rankOf: new Map(list.map((r, i) => [r.user, i])) };
+  }
+  return { v: boardKey("brand:" + B.id), at: Date.now(), boards };
+}
 function generalLeaderboard(me = null, B) {
-  if (generalCache.v !== changes) { generalCache = { v: changes, boards: new Map() }; contestBrand = new Map(db.contests.map((c) => [c.id, c.brandId])); }
-  const users = Object.values(db.users).filter((u) => u.wallets?.[B.id]);
-  const ranked = (fn) => {
-    const k = B.id + ":" + Object.keys(PLAYER_BOARDS).find((x) => PLAYER_BOARDS[x] === fn);
-    if (!generalCache.boards.has(k)) generalCache.boards.set(k, users.map((u) => ({ name: u.name, value: fn(u, B), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value));
-    return generalCache.boards.get(k);
+  let g = generalCache.get(B.id);
+  if (!boardFresh(g, "brand:" + B.id)) generalCache.set(B.id, (g = buildGeneral(B)));
+  else if (STORE_VERIFY && g.v === boardKey("brand:" + B.id)) {
+    const fresh = buildGeneral(B), view = (x) => JSON.stringify(Object.values(x.boards).map((b) => b.list));
+    if (view(fresh) !== view(g)) { staleBoards++; console.error(`[boards] stale player boards for brand ${B.id}`); generalCache.set(B.id, (g = fresh)); }
+  }
+  const name = (fn) => Object.keys(PLAYER_BOARDS).find((x) => PLAYER_BOARDS[x] === fn);
+  const top = (fn, n = 5) => g.boards[name(fn)].list.slice(0, n).map(({ user, ...r }) => ({ ...r, you: Boolean(me && user === me.key) }));
+  const mine = (fn) => {
+    if (!me) return null;
+    const { list, rankOf } = g.boards[name(fn)], i = rankOf.get(me.key);
+    return i === undefined ? { rank: null, value: me.wallets?.[B.id] ? fn(me, B) : 0, of: list.length } : { rank: i + 1, value: list[i].value, of: list.length };
   };
-  const top = (fn, n = 5) => ranked(fn).slice(0, n).map(({ user, ...r }) => ({ ...r, you: Boolean(me && user === me.key) }));
-  const mine = (fn) => { if (!me) return null; const all = ranked(fn); const i = all.findIndex((r) => r.user === me.key); return i < 0 ? { rank: null, value: me.wallets?.[B.id] ? fn(me, B) : 0, of: all.length } : { rank: i + 1, value: all[i].value, of: all.length }; };
   const prods = B.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: B.productStats[p.id] }));
   return {
     ...Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, top(fn)])),
@@ -1297,7 +1407,7 @@ function brandEvents(B) {
 }
 function brandSummary(B, now = Date.now()) {
   const contests = brandContests(B), ev = brandEvents(B);
-  const players = Object.values(db.users).filter((u) => u.email && u.wallets?.[B.id]);
+  const players = brandPlayers(B).filter((u) => u.email);
   const coupons = players.flatMap((u) => u.wallets[B.id].coupons || []);
   const quizDone = ev.filter((e) => e.type === "quiz_completed");
   const ai = db.aiUsage.filter((a) => a.brandId === B.id);
@@ -1488,7 +1598,7 @@ Object.assign(routes, {
   // Admin pages show one brand: the X-Brand header (Step 2 adds a brand picker), else the default brand.
   "GET /api/admin/overview": (q, b, ctx) => {
     const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
-    const users = Object.values(db.users).filter((u) => u.wallets?.[B.id]); // this brand's players only
+    const users = brandPlayers(B); // this brand's players only
     const mine = new Set(users.map((u) => u.key));
     // This brand's activity: its contests, events naming it, and brand-less events (sign-ins) of its own players only.
     const ev = db.events.filter((e) => e.contestId ? ids.has(e.contestId) : e.brandId ? e.brandId === B.id : Boolean(e.user && mine.has(e.user)));
@@ -1573,6 +1683,7 @@ Object.assign(routes, {
     if (isNew) {
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) + "-" + crypto.randomBytes(2).toString("hex");
       db.contests.push({ id, brandId: ctx.brand.id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
+      touchBrandBoards(ctx.brand);
       log("contest_launched", { contestId: id });
     } else {
       Object.assign(c, fields);
@@ -1764,6 +1875,7 @@ Object.assign(routes, {
     const found = findCoupon(ctx.brand, b.code) || fail(404, "Coupon not found");
     const status = b.status === "issued" ? "issued" : "used";
     found.k.status = status;
+    markUser(found.u);
     found.k.usedAt = status === "used" ? Date.now() : null;
     log("coupon_" + status, { user: found.u.key, brandId: ctx.brand.id, code: found.k.code, by: "admin" });
     save();
@@ -1806,7 +1918,7 @@ Object.assign(routes, {
   // depends on how much of the activity log is in memory.
   "GET /api/admin/reports": (q, b, ctx) => {
     const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
-    const users = Object.values(db.users).filter((u) => u.wallets?.[B.id]);
+    const users = brandPlayers(B);
     const W = (u) => u.wallets[B.id];
     const kindOf = (h) => h.what === "Welcome bonus" ? "welcome" : h.what.startsWith("Prize") ? "prizes"
       : h.what.startsWith("Redeemed") ? "shop" : h.what.startsWith("Entry fee") ? "entryFees" : h.coins > 0 ? "otherIn" : "otherOut";
@@ -1873,7 +1985,7 @@ Object.assign(routes, {
   "POST /api/admin/reset": (_, b, ctx) => {
     if (IS_PROD) fail(403, "Reset is disabled on the live site");
     if (!ctx.staff) fail(403, "Only Credexon staff can reset demo data");
-    db = seed(); quizzes.clear(); save(); return { ok: true };
+    db = seed(); idx = null; boardEpoch++; quizzes.clear(); save(); store.checkAll(true); return { ok: true };
   },
 });
 
@@ -1930,7 +2042,7 @@ function sessionUser(req, cookie = auth.SESSION_COOKIE) {
   if (!token) return {};
   const h = auth.hashToken(token);
   const s = db.sessions[h];
-  if (!s || s.exp < Date.now() || !db.users[s.user]) { if (s) { delete db.sessions[h]; save(); } return {}; }
+  if (!s || s.exp < Date.now() || !db.users[s.user]) { if (s) { dropSession(h); save(); } return {}; }
   return { user: db.users[s.user], sessionHash: h, brandScope: s.brand || null };
 }
 
@@ -2018,6 +2130,8 @@ const server = http.createServer(async (req, res) => {
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
       res.writeHead(status); res.end(JSON.stringify({ error: status === 500 ? "Server error" : err.message }));
     }
+    // Routes change the signed-in caller freely (points, stats, wallet): their row is compared and saved if it changed.
+    markUser(ctx.user); markUser(ctx.admin?.user);
     return;
   }
   // "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.

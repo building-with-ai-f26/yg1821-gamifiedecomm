@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { hashToken, SESSION_COOKIE } from "../lib/auth.js";
+import { readFileDb } from "../lib/store.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const arg = (name, d) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -40,7 +41,7 @@ const stop = () => new Promise((r) => { server.removeAllListeners("exit"); serve
 // Fill the database with PLAYERS fake players, each in 1–5 live contests with some points and history,
 // plus a full event log and an AI cost log the size a busy month would leave.
 function fill() {
-  const db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+  const db = readFileDb(DB_FILE);
   const live = db.contests.filter((c) => c.status === "live").map((c) => c.id);
   const sessions = [];
   for (let i = 0; i < PLAYERS; i++) {
