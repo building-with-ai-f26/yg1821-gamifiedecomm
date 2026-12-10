@@ -380,22 +380,31 @@ const adViews = new Map(); // viewId -> { user, adId, t, playedAt, clicked, done
 // u.quizzes[contestId] = { id, contestId, play, questions (with the answer key), answers, askedAt, startedAt }, so a
 // refresh, a restart or the other copy during a deploy brings back the same quiz: same questions, answers so far, no
 // play lost. The answer key never goes to the browser (publicUser leaves u.quizzes out). One open quiz per contest.
-// Timer: each question has QUIZ_SECONDS from when it was shown (the first: from the start; the next: from the answer
-// before it, plus the 1.5 s the page shows the result). An answer after that, or a "time's up" (choice -1), is wrong.
+// Timer: each question has QUIZ_SECONDS from when it was shown. The first: from the start. The next: from when the page
+// shows it (POST /api/quiz/next), so time on the answer's result isn't taken from it (Dec 9 QA, L-01); at most
+// QUIZ_READ_MAX_MS after the answer before it, so the clock can't be held back for long. An answer after the
+// deadline, or a "time's up" (choice -1), is wrong. qz.answeredAt is set while the next question waits to be shown.
 // An open quiz ends by itself QUIZ_TTL_MS after it started: the next start or page load scores the answers so far.
-const QUIZ_SECONDS = Number(process.env.QUIZ_SECONDS || 20), QUIZ_FEEDBACK_MS = 1500, QUIZ_GRACE_MS = 2000, QUIZ_TTL_MS = 30 * 60_000;
+const QUIZ_SECONDS = Number(process.env.QUIZ_SECONDS || 20), QUIZ_READ_MAX_MS = Number(process.env.QUIZ_READ_MAX_SECONDS || 10) * 1000, QUIZ_GRACE_MS = 2000, QUIZ_TTL_MS = 30 * 60_000;
 const quizStarting = new Map(); // "user:contest" -> the start in progress (a second tap or a refresh waits for it)
-const quizDeadline = (qz) => qz.askedAt + QUIZ_SECONDS * 1000 + (qz.answers.length ? QUIZ_FEEDBACK_MS : 0);
+const quizDeadline = (qz) => (qz.answeredAt != null ? qz.answeredAt + QUIZ_READ_MAX_MS : qz.askedAt) + QUIZ_SECONDS * 1000;
+const quizSecondsLeft = (qz) => Math.max(0, Math.min(QUIZ_SECONDS, Math.ceil((quizDeadline(qz) - Date.now()) / 1000)));
+// The page shows the next question: its clock starts now (or at the reading limit). Returns true if anything changed.
+function showNextQuestion(qz) {
+  if (qz.answeredAt == null) return false;
+  qz.askedAt = Math.min(Date.now(), qz.answeredAt + QUIZ_READ_MAX_MS);
+  delete qz.answeredAt;
+  return true;
+}
 function openQuiz(u, quizId) { return Object.values(u.quizzes || {}).find((q) => q.id === quizId) || null; }
 // What the page gets for an open quiz: questions without the answer key, the answers so far, and time left.
 function quizView(u, c, qz) {
-  const now = Date.now();
   return {
     quizId: qz.id, play: qz.play, maxPlays: c.quiz.maxPlays, topic: TOPICS[c.quiz.topic], difficulty: c.quiz.difficulty,
     pointsPerCorrect: c.scoring.quiz_correct, perfectBonus: c.scoring.quiz_perfect, secondsPerQuestion: QUIZ_SECONDS,
     questions: qz.questions.map(({ question, options, difficulty, category }) => ({ question, options, difficulty, category })),
     answered: qz.answers.map((choice, i) => ({ choice, correct: choice === qz.questions[i].correct, correctIndex: qz.questions[i].correct, explanation: qz.questions[i].explanation })),
-    secondsLeft: Math.max(0, Math.min(QUIZ_SECONDS, Math.ceil((quizDeadline(qz) - now) / 1000))),
+    secondsLeft: quizSecondsLeft(qz),
   };
 }
 // Scores an open quiz (unanswered questions count as wrong) and closes it.
@@ -503,7 +512,7 @@ function checkLedger() {
     const k = u.key + "|" + brandId, r = last.get(k);
     if (!r) { unchecked++; continue; }
     checked++;
-    if (r.balance !== W.coins || broken.has(k)) mismatches.push({ name: u.name, brandId, wallet: W.coins, ledger: r.balance, chainBroken: broken.has(k) });
+    if (r.balance !== W.coins || broken.has(k)) mismatches.push({ name: publicName(u), brandId, wallet: W.coins, ledger: r.balance, chainBroken: broken.has(k) });
   }
   return { at: Date.now(), checked, unchecked, mismatches };
 }
@@ -530,9 +539,17 @@ const usersIn = (m, id) => { const out = []; for (const k of index()[m].get(id) 
 const brandPlayers = (B) => usersIn("brand", B.id).filter((u) => u.wallets?.[B.id]);
 const contestPlayers = (c) => usersIn("contest", c.id).filter((u) => u.joined[c.id]);
 function userByEmail(email) { const u = db.users[index().email.get(email)]; return u && u.email === email ? u : null; }
+// Names never come from the email (Dec 9 QA, L-02): a new player is "Player 12345" until they pick a name. Players who
+// signed up before that still have the part of their email before the @ stored as their name; publicName() shows them
+// as "Player 12345" too (nothing stored changes), until they pick a name in My Profile.
+const defaultName = (key) => "Player " + (parseInt(crypto.createHash("sha256").update(key).digest("hex").slice(0, 8), 16) % 90000 + 10000);
+const emailName = (email) => String(email).split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
+const publicName = (u) => (u.email && u.name === emailName(u.email) ? defaultName(u.key) : u.name);
+// A saved winner's name, hidden the same way if it was the email-based one.
+const winnerName = (w) => { const u = w.user && db.users[w.user]; return u?.email && w.name === emailName(u.email) ? defaultName(u.key) : w.name; };
 function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
-  const name = email.split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
+  const name = defaultName(key);
   db.users[key] = {
     key, email, name, joined: {}, done: {}, seen: {}, wallets: {}, // wallets: one per brand, opened on first visit (walletOf)
     stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: 0, coinsSpent: 0, contestsJoined: 0 },
@@ -583,7 +600,7 @@ function standings(c) {
 function buildStandings(c) {
   const v = boardKey(c.id);
   const real = contestPlayers(c)
-    .map((u) => { const j = u.joined[c.id]; return { name: u.name, points: j.points, user: u.key, at: j.lastScoredAt ?? j.joinedAt ?? 0 }; })
+    .map((u) => { const j = u.joined[c.id]; return { name: publicName(u), points: j.points, user: u.key, at: j.lastScoredAt ?? j.joinedAt ?? 0 }; })
     .sort((a, b) => b.points - a.points || a.at - b.at)
     .map(({ at, ...p }, i) => ({ ...p, rank: i + 1, prize: prizeFor(c, i + 1) }));
   const demo = c.seedPlayers.map((p) => ({ name: p.name, points: p.points, demo: true, rank: null, prize: null }));
@@ -627,7 +644,7 @@ function publicUser(u, B) {
     return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u), ...(u.quizzes?.[id] ? { openQuiz: true } : {}) }]] : [];
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
-  return { key: u.key, pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: u.name, createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
+  return { key: u.key, pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -782,7 +799,7 @@ function endContest(c, how = "manual") {
     if (coins) moveCoins(u, brandOf(c), coins, "prize", `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, c.id);
     else W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name} ${note}`, coins: 0 });
     log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code });
-    paid.push({ name: u.name, rank: p.rank, coins, note, user: u.key, code });
+    paid.push({ name: publicName(u), rank: p.rank, coins, note, user: u.key, code });
   }
   c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
   touchBoard(c);
@@ -1005,7 +1022,7 @@ const routes = {
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
       contests: brandContests(B).map((c) => ({
-        ...c, seedPlayers: undefined, tally: undefined, winners: c.winners?.map(({ name, rank, coins, note }) => ({ name, rank, coins, note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
+        ...c, seedPlayers: undefined, tally: undefined, winners: c.winners?.map((w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: B.products.map((p) => {
         const s = B.productStats[p.id];
@@ -1135,6 +1152,7 @@ const routes = {
     const u = requireUser(ctx);
     const name = String(b.name || "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 24);
     if (name.length < 2) fail(400, "Pick a name of 2–24 letters or numbers");
+    if (/^player\s*\d+$/i.test(name)) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
     // No impersonation on leaderboards: a name already used by another player (real or demo) is taken.
     const taken = (n) => n.toLowerCase() === name.toLowerCase();
     if (Object.values(db.users).some((x) => x.key !== u.key && taken(x.name)) || db.contests.some((c) => c.seedPlayers.some((p) => taken(p.name))))
@@ -1213,7 +1231,8 @@ const routes = {
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
     if (quizStarting.has(key)) await quizStarting.get(key).catch(() => {});
-    if (u.quizzes?.[c.id]) return { ...quizView(u, c, u.quizzes[c.id]), resumed: true };
+    const open = u.quizzes?.[c.id];
+    if (open) { if (showNextQuestion(open)) save(); return { ...quizView(u, c, open), resumed: true }; } // the page shows the next question now
     const job = startQuiz(u, c, ctx);
     quizStarting.set(key, job);
     try { return await job; } finally { quizStarting.delete(key); }
@@ -1229,11 +1248,20 @@ const routes = {
     // The server keeps the time: an answer after the question's deadline (plus a little for the network) is wrong.
     const timedOut = choice === -1 || Date.now() > quizDeadline(qz) + QUIZ_GRACE_MS;
     qz.answers[i] = timedOut ? -1 : choice;
-    qz.askedAt = Date.now(); // the next question's clock starts now (its deadline adds the result pause)
+    qz.answeredAt = Date.now(); // the next question's clock starts when the page shows it (POST /api/quiz/next)
     const correct = !timedOut && choice === q.correct;
     log("quiz_answer", { user: u.key, contestId: qz.contestId, correct, ...(timedOut ? { timedOut } : {}), q: q.question.slice(0, 200) }); // per-question stats in admin
     save();
     return { correct, timedOut, correctIndex: q.correct, explanation: q.explanation };
+  },
+
+  // The page shows the next question after an answer's result: that question's clock starts now.
+  "POST /api/quiz/next": (_, b, ctx) => {
+    const u = requireUser(ctx);
+    const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
+    if (Number(b.index) !== qz.answers.length || !qz.questions[qz.answers.length]) fail(400, "Answer the questions in order");
+    if (showNextQuestion(qz)) save();
+    return { secondsLeft: quizSecondsLeft(qz) };
   },
 
   "POST /api/quiz/finish": (_, b, ctx) => {
@@ -1384,7 +1412,7 @@ function buildGeneral(B) {
   contestBrand = new Map(db.contests.map((c) => [c.id, c.brandId]));
   const users = brandPlayers(B), boards = {};
   for (const [k, fn] of Object.entries(PLAYER_BOARDS)) {
-    const list = users.map((u) => ({ name: u.name, value: fn(u, B), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+    const list = users.map((u) => ({ name: publicName(u), value: fn(u, B), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
     boards[k] = { list, rankOf: new Map(list.map((r, i) => [r.user, i])) };
   }
   return { v: boardKey("brand:" + B.id), at: Date.now(), boards };

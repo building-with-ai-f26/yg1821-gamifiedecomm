@@ -59,7 +59,7 @@ The five checks from class, the two extra ones, and what fits this app:
 | 10 | Removed the production connection string from my laptop's `.env`; local runs (and my coding agent) now use `data/db.json`. `AGENTS.md` now says to check `/api/health` shows `"storage":"file"` before running tests locally. I left the 3 test players on the live leaderboard: they have 0 points and win nothing. | Local `/api/health` returns `"storage":"file"`; live returns `"storage":"postgres"` |
 | — | **Cross-site request forgery:** POSTs must be JSON from our own site (other origins get 403, other content types 415). | "Cross-site POST blocked (403)" · "Non-JSON POST refused (415)" |
 | — | **Browser security headers:** Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, Referrer-Policy, Permissions-Policy, and HSTS on the live site. | "Content-Security-Policy header set" and the two header checks |
-| — | **No emails in public data:** leaderboards show display names only; emails are visible only to the player themself and to admins. | "Public state has no emails" |
+| — | **No emails in public data:** leaderboards show display names only; emails are visible only to the player themself and to admins. Default names are "Player 12345", never the part of the email before the @ (Dec 9 QA); older email-based names are shown the same way. | "Public state has no emails" · `npm test`: "new players get a 'Player 12345' name, never their email" |
 
 **Test results:** full local suite **26 passed, 0 failed** (now also: "Non-admin can't edit the brand facts the quiz uses (403)" and "Second player's quiz comes from the pool"); live suite (safe checks, no sign-in) **11 passed, 0 failed**, including the rate limit answering 429 on 25 of 30 calls.
 

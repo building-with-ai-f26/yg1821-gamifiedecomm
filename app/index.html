@@ -475,11 +475,16 @@ async function answer(k) {
     const at = QZ.i; QZ.timer = setTimeout(() => { if (QZ && QZ.i === at) nextStep(); }, 1500);
   } catch (e) { toast(e.message, true); }
 }
-function nextStep() {
+async function nextStep() {
   if (!QZ || QZ.moving) return;
   clearTimeout(QZ.timer);
-  if (QZ.i === QZ.questions.length - 1) { QZ.moving = true; return finishQuiz(); }
-  QZ.i++; showQuestion();
+  QZ.moving = true;
+  if (QZ.i === QZ.questions.length - 1) return finishQuiz();
+  // The server starts the next question's clock when it is shown, so time on this result isn't taken from it.
+  const qz = QZ; let seconds;
+  try { seconds = (await api("/api/quiz/next", { quizId: qz.quizId, index: qz.i + 1 })).secondsLeft; } catch {}
+  if (QZ !== qz) return; // closed meanwhile
+  QZ.moving = false; QZ.i++; showQuestion(seconds);
 }
 async function finishQuiz() {
   try {
@@ -525,6 +530,7 @@ function render() {
   $("bal").textContent = fmt(me ? me.coins : 0);
   $("switchbtn").textContent = me ? "Sign out" : "Sign in";
   $("namebtn").style.display = me ? "inline-block" : "none";
+  $("namebtn").textContent = me && /^Player \d+$/.test(me.name) ? "Pick a name" : "Edit name"; // the app's own "Player 12345" name
   $("adminlink").style.display = me && me.isAdmin ? "block" : "none";
   $("needreg").style.display = me ? "none" : "block";
   renderNewHere(); renderHelp();
@@ -652,7 +658,7 @@ function renderProfile() {
   <div class="card"><div style="display:flex;gap:14px;align-items:center">
     <div class="avatar">${esc((me.name || "?")[0].toUpperCase())}</div>
     <div style="flex:1"><h2 style="margin:0">${esc(me.name)}</h2><small class="mut">${esc(me.email || "")} · playing since ${new Date(me.createdAt || Date.now()).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</small></div>
-    <button class="btn ghost sm" onclick="editName()">Edit name</button></div></div>
+    <button class="btn ${/^Player \d+$/.test(me.name) ? "" : "ghost "}sm" onclick="editName()">${/^Player \d+$/.test(me.name) ? "Pick a name" : "Edit name"}</button></div></div>
   <div class="pkpis">
     ${k("🪙 Coins", fmt(me.coins), `<a href="#" onclick="go('wallet');return false">wallet →</a>`)}
     ${k("⭐ Points earned", fmt(st.pointsEarned), "all contests")}

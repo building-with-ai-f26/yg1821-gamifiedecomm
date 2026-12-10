@@ -74,7 +74,10 @@ if (!LIVE) {
   const aAfter = (await call("/api/state", { cookie: A.cookie })).data.me;
   const bAfter = (await call("/api/state", { cookie: B.cookie })).data.me;
   check("B naming A in a request still only affects B", !aAfter.joined.winter && Boolean(bAfter.joined.winter));
-  r = await call("/api/profile", { cookie: B.cookie, body: { name: aAfter.name } });
+  // A picks a name of their own first (new players are "Player 12345", a name no one can pick).
+  const aName = "Sec A " + Math.floor(Math.random() * 1e6);
+  await call("/api/profile", { cookie: A.cookie, body: { name: aName } });
+  r = await call("/api/profile", { cookie: B.cookie, body: { name: aName } });
   check("B can't take A's display name (409)", r.status === 409, `got ${r.status}`);
   r = await call("/api/profile", { cookie: B.cookie, body: { name: "vishal" } });
   check("B can't copy a leaderboard player's name (409)", r.status === 409, `got ${r.status}`);
@@ -97,7 +100,8 @@ if (!LIVE) {
     check("A started a quiz", qa.status === 200, `got ${qa.status} ${qa.data?.error || ""}`);
     check("Quiz sent to browser without answer key", qa.status === 200 && !JSON.stringify(qa.data).includes('"correct"'));
     r = await call("/api/quiz/answer", { cookie: B.cookie, body: { quizId: qa.data?.quizId, index: 0, choice: 0 } });
-    check("B can't answer A's quiz (403)", r.status === 403, `got ${r.status}`);
+    // 404: open quizzes live on the player's own row, so another player's quiz id isn't found at all.
+    check("B can't answer A's quiz (403 or 404)", r.status === 403 || r.status === 404, `got ${r.status}`);
     // Question pools: A's quiz set is kept, so B's first quiz starts instantly without a new AI call.
     await call("/api/join", { cookie: B.cookie, body: { contestId: "trivia" } });
     const t0 = Date.now();

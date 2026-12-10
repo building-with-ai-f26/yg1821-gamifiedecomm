@@ -43,6 +43,7 @@ function start() {
     STORE_VERIFY: "1", // storage compares every row on each save and counts changes the server forgot to mark
     BOARD_REFRESH_MS: "0", // leaderboards redone right after each change, so tests can check ranks at once
     QUIZ_SECONDS: "2", // a short question timer, so the time-out test needn't wait 20 s
+    QUIZ_READ_MAX_SECONDS: "6", // and a short limit on time reading an answer's result
   };
   server = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
   return new Promise((resolve, reject) => {
@@ -97,7 +98,7 @@ before(async () => {
     // 22 players already in "Big Board" (made here, because 22 sign-ins would hit the sign-in rate limit).
     for (let i = 0; i < 22; i++) {
       const key = `u_big${String(i).padStart(11, "0")}`, token = `big-session-${i}`;
-      db.users[key] = { ...JSON.parse(JSON.stringify(Object.values(db.users)[0])), key, email: `big${i}@test.local`, name: `big${i}`, joined: { [bigId]: { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() } }, done: {} };
+      db.users[key] = { ...JSON.parse(JSON.stringify(Object.values(db.users)[0])), key, email: `big${i}@test.local`, name: `Big ${i}`, joined: { [bigId]: { points: 0, plays: 0, bestQuiz: null, joinedAt: Date.now() } }, done: {} };
       db.sessions[hashToken(token)] = { user: key, exp: Date.now() + 86_400_000 };
       bigCookies.push(`${SESSION_COOKIE}=${token}`);
     }
@@ -321,11 +322,12 @@ test("contest ties: on equal points, whoever reached the score first ranks highe
 });
 test("demo players have no rank and never take a prize from a real player", async () => {
   const kim = await player("kim@test.local");
+  await call("/api/profile", { name: "Kim" }, kim);
   await call("/api/join", { contestId: demoId }, kim);
   const product = (await call("/api/state")).data.products[0].id;
   await call("/api/action", { type: "purchase", productId: product }, kim); // 10 points vs the demo player's 1000
   const c = await board(demoId, kim);
-  assert.deepEqual(c.leaderboard.map((r) => [r.name, r.rank, r.demo]), [["Demo Big", null, true], ["kim", 1, false]]);
+  assert.deepEqual(c.leaderboard.map((r) => [r.name, r.rank, r.demo]), [["Demo Big", null, true], ["Kim", 1, false]]);
   assert.equal(c.leaderboard[1].prize.coins, 300);
   assert.equal(c.players, 1, "player count is real players only");
   const before = (await me(kim)).coins;
@@ -431,6 +433,7 @@ test("Reports: points per action per contest, coins spent, and coupons marked us
 
 test("winners are saved on the contest when it ends", async () => {
   const dave = await player("winner@test.local");
+  assert.equal((await call("/api/profile", { name: "Dave Winner" }, dave)).status, 200);
   const id = await launch(admin, "Winners Test");
   await call("/api/join", { contestId: id }, dave);
   const { products } = (await call("/api/state", null, dave)).data;
@@ -438,7 +441,7 @@ test("winners are saved on the contest when it ends", async () => {
   assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
   const R = (await call("/api/admin/reports", null, admin)).data;
   const w = R.winners.find((c) => c.name === "Winners Test").winners;
-  assert.deepEqual(w.map(({ name, rank, coins }) => ({ name, rank, coins })), [{ name: "winner", rank: 1, coins: 300 }]);
+  assert.deepEqual(w.map(({ name, rank, coins }) => ({ name, rank, coins })), [{ name: "Dave Winner", rank: 1, coins: 300 }]);
 });
 
 // ----- Ads (simulated) and My Profile history -----
@@ -448,7 +451,7 @@ test("sign-in code: right code signs in once; wrong codes lock it after 5 tries;
   assert.match(r.data.devCode, /^\d{4}$/);
   const ok = await call("/api/auth/code", { email: "coder@test.local", code: r.data.devCode });
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
-  assert.equal((await me(ok.cookie)).name, "coder");
+  assert.match((await me(ok.cookie)).name, /^Player \d{5}$/, "a new player's name doesn't come from the email");
   assert.equal((await call("/api/auth/code", { email: "coder@test.local", code: r.data.devCode })).status, 400);
   const token = new URL(r.data.devLink).searchParams.get("token");
   assert.equal((await call("/api/auth/verify", { token })).status, 400);
@@ -916,11 +919,19 @@ test("quiz: each question has a timer; time's up or a late answer counts as wron
   assert.equal(s.secondsPerQuestion, 2); assert.ok(s.secondsLeft > 0 && s.secondsLeft <= 2);
   const up = (await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: -1 }, p)).data;
   assert.equal(up.timedOut, true); assert.equal(up.correct, false); assert.equal(typeof up.correctIndex, "number");
-  await new Promise((r) => setTimeout(r, 5800)); // question 2's time (2 s + 1.5 s result pause) and the 2 s grace run out
-  const late = (await call("/api/quiz/answer", { quizId: s.quizId, index: 1, choice: RIGHT(s.questions[1]) }, p)).data;
+  // Dec 9 QA (L-01): time on the result isn't taken from the next question. 6 s reading, then question 2 is shown
+  // with its full 2 s (before the fix its clock had run out after 2 s + 1.5 s + the 2 s grace).
+  await new Promise((r) => setTimeout(r, 6000));
+  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 2 }, p)).status, 400, "only the next question");
+  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 1 }, bigCookies[5])).status, 404, "only your own quiz");
+  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 1 }, p)).data.secondsLeft, 2);
+  const read = (await call("/api/quiz/answer", { quizId: s.quizId, index: 1, choice: RIGHT(s.questions[1]) }, p)).data;
+  assert.equal(read.correct, true, "reading the result didn't use up question 2's time");
+  // Once a question is shown its clock runs: 2 s + the 2 s grace later, the right answer is too late.
+  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 2 }, p)).data.secondsLeft, 2);
+  await new Promise((r) => setTimeout(r, 4300));
+  const late = (await call("/api/quiz/answer", { quizId: s.quizId, index: 2, choice: RIGHT(s.questions[2]) }, p)).data;
   assert.equal(late.timedOut, true); assert.equal(late.correct, false, "the right answer, too late, is wrong");
-  const inTime = (await call("/api/quiz/answer", { quizId: s.quizId, index: 2, choice: RIGHT(s.questions[2]) }, p)).data;
-  assert.equal(inTime.correct, true);
   assert.equal((await call("/api/quiz/finish", { quizId: s.quizId }, p)).data.correct, 1);
 });
 
@@ -955,11 +966,35 @@ test("storage: restart keeps every player, coin and session", async () => {
   await stop(); await start();
   const again = await me(alice);
   assert.equal(again.coins, st.coins); assert.deepEqual(again.joined[bigId], st.joined[bigId]);
-  assert.equal((await me(bigCookies[3])).name, "big3", "sessions made before the restart still sign in");
+  assert.equal((await me(bigCookies[3])).name, "Big 3", "sessions made before the restart still sign in");
 });
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));
   assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
   assert.equal((await call("/api/health")).data.staleBoards, 0, "see [boards] stale lines above: a change to a board without touchBoard()");
+});
+
+// ----- Names never come from the email (Dec 9 QA, L-02) -----
+test("new players get a 'Player 12345' name, never their email; old email-based names are hidden on boards", async () => {
+  const fresh = await player("jane.doe.private@test.local");
+  const m = await me(fresh);
+  assert.match(m.name, /^Player \d{5}$/); assert.ok(!m.name.includes("jane"));
+  // A player from before the fix, whose stored name is still the part of the email before the @.
+  const old = await player("legacy.person@test.local");
+  const id = await launch(admin, "Names Test");
+  for (const c of [fresh, old]) assert.equal((await call("/api/join", { contestId: id }, c)).status, 200);
+  const { products } = (await call("/api/state", null, old)).data;
+  await call("/api/action", { type: "rating", productId: products[0].id, stars: 5 }, old);
+  const key = (await me(old)).key;
+  await stop();
+  await editDb((db) => { db.users[key].name = "legacy.person"; });
+  await start();
+  const board = async () => JSON.stringify((await call("/api/state", null, fresh)).data.contests.find((c) => c.id === id).leaderboard);
+  assert.ok(!(await board()).includes("legacy"), "the old email-based name isn't on the board");
+  assert.ok(!JSON.stringify((await call("/api/state", null, fresh)).data).includes("legacy"), "nor anywhere else another player sees");
+  assert.match((await me(old)).name, /^Player \d{5}$/, "the player sees the same name, and can pick one");
+  assert.equal((await call("/api/profile", { name: "Player 123" }, old)).status, 400, "Player + number names are the app's");
+  assert.equal((await call("/api/profile", { name: "Legacy Pro" }, old)).status, 200);
+  assert.ok((await board()).includes("Legacy Pro"));
 });
