@@ -88,6 +88,20 @@
 
 ## Shipping
 The live app is on Render, deployed from the public GitHub repo URL (no auto-deploy).
+
+**Two environments (Dec 10):** test every change on **staging** first, and ship it to **production** only after the owner has tried it there and said yes.
+| | Production | Staging (testing copy) |
+| --- | --- | --- |
+| Render service | `credexon-league` | `credexon-league-staging` (free plan) |
+| URL | https://credexon-league.onrender.com | https://credexon-league-staging.onrender.com |
+| Git branch | `main` | `staging` |
+| Data | Neon Postgres (`DATABASE_URL`, Render only) | Its own file database on the server: no `DATABASE_URL`, so it can never touch live data. Resets on each deploy or restart (the free instance sleeps after 15 idle minutes) |
+| Email | Brevo, real sign-in emails | Same Brevo key and sender, so sign-in works the same way |
+| AI quiz | `ANTHROPIC_API_KEY` set | No key ($0): quizzes don't generate there; everything else works |
+
+Staging runs with `NODE_ENV=production` (never remove it: without it, sign-in codes appear on screen for any email). Its admins are set in its own `ADMIN_EMAILS` / `SUPER_ADMIN_EMAILS`.
+
+**Flow:** push the change to `staging` (`git push origin <branch-or-main>:staging`), Render → `credexon-league-staging` → Manual Deploy → Deploy latest commit, send the owner the staging link, and only after their yes run the production steps below.
 1. Run `npm test` and the security tests locally (see Commands) and click through the changed screens at http://localhost:3000.
 2. Commit with a clear message and push to `main` (as GitHub user `yg1821-droid`; the other account is read-only).
 3. In Render (dashboard.render.com → `credexon-league`), click **Manual Deploy → Deploy latest commit** and watch the log until **Live**.

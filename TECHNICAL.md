@@ -150,4 +150,6 @@ npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```
 
+**Environments (Dec 10):** production `credexon-league` (branch `main`, Neon Postgres) and staging `credexon-league-staging` (branch `staging`, free plan, its own file database with no `DATABASE_URL`, `NODE_ENV=production`, same Brevo key and sender, no Anthropic key). Changes are tried on https://credexon-league-staging.onrender.com before production; see the table in [AGENTS.md](AGENTS.md#shipping).
+
 Security suite and the shipping checklist (push as `yg1821-droid`, Manual Deploy on Render, cache-busted check, live security tests) are in [AGENTS.md](AGENTS.md). The security audit is in [SECURITY.md](SECURITY.md).
