@@ -32,8 +32,11 @@ Credexon League lets a brand run points contests for its shoppers. A shopper joi
 You need Node.js 22 or newer. No database server, no email account and no paid key is needed to start.
 
 ```
-git clone https://github.com/building-with-ai-f26/yg1821-gamifiedecomm.git
+# 1. On GitHub, fork building-with-ai-f26/yg1821-gamifiedecomm to your own account
+#    (or: gh repo fork building-with-ai-f26/yg1821-gamifiedecomm --clone)
+git clone https://github.com/<your-github-user>/yg1821-gamifiedecomm.git
 cd yg1821-gamifiedecomm
+git remote add upstream https://github.com/building-with-ai-f26/yg1821-gamifiedecomm.git
 npm install
 cp .env.example .env
 ```
@@ -81,11 +84,16 @@ Plain Node.js with no framework, and plain HTML/CSS/JS pages with no build step.
 2. Security suite on a local copy started with `BREVO_API_KEY=` empty: `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<your admin email> node tests/security-test.mjs`.
 3. If you touched storage, leaderboards or anything every request uses: `npm run load` and `npm run speed`, before and after.
 4. Click through the screens you changed at localhost.
-5. GitHub Actions runs `npm test` on every push and pull request.
+5. GitHub Actions runs `npm test` on every pull request. Pull requests from a fork may wait for Yash to click **Approve and run** before the tests start.
 
 ## 7. Working in parallel
 
-- **Branches and pull requests**, not direct pushes to `main`: name branches `vishal/<short-topic>`, open a pull request into `main`, Yash reviews and merges. Pull `main` often; most changes touch `server.js`, so small pull requests avoid painful conflicts.
+- **Work from your fork.** Your access to the main repo is read and triage only, so you can't push to it; that keeps `main` safe. For each piece of work:
+  1. `git fetch upstream` and `git switch -c vishal/<short-topic> upstream/main`;
+  2. commit in small steps, then `git push origin vishal/<short-topic>` (your fork);
+  3. open a pull request from your fork's branch into `building-with-ai-f26/yg1821-gamifiedecomm` `main` (`gh pr create --repo building-with-ai-f26/yg1821-gamifiedecomm`);
+  4. Yash reviews and merges. Before asking for review, bring your branch up to date: `git fetch upstream && git rebase upstream/main`.
+- Most changes touch `server.js`, so small, short-lived pull requests avoid painful conflicts. You can still comment on and label issues and pull requests in the main repo.
 - **Deploys are done by Yash only** (Render, Manual Deploy). You don't need Render, Neon, Brevo or PostHog access to build.
 - **Never** point a local copy at the production database, run tests against the live site except the read-only `--live` security checks, or send real emails to anyone.
 - **What's built (Dec 10):** multi-brand with brand admins, contests and templates, AI quiz with question pools, a 20-second timer and resume after a refresh, Earn actions (once per product), login streak, simulated ads, Rewards Shop and coupons, coin ledger with a wallet check, client API with test keys, webhooks and embed, super admin with pause and client report, draft legal pages, row storage tested at 100,000 players. `BACKLOG.md` still lists some of these as open; trust the git log.
