@@ -205,6 +205,30 @@ class CredexonClient:
         return self.request("POST", "/brand/shoppers/token", body=_clean({"email": email, "externalId": external_id, "vendorId": vendor_id,
                                                                           "adminId": admin_id, "metadata": metadata}))
 
+    def sign_out_shopper(self, email: Optional[str] = None, external_id: Optional[str] = None, player_id: Optional[str] = None) -> Dict[str, Any]:
+        """POST /brand/shoppers/signout: call when the shopper signs out of your store -> {ok, sessionsEnded, linksCancelled}.
+
+        Give ONE of player_id, external_id or email (the first one given is used). Ends only the League sessions your
+        sign-in links started, and cancels your unused links for them; someone who isn't your player gets 0.
+        """
+        return self.request("POST", "/brand/shoppers/signout", body=_clean({"playerId": player_id, "externalId": external_id, "email": email}))
+
+    def update_shopper_context(self, player_id: Optional[str] = None, email: Optional[str] = None, external_id: Optional[str] = None,
+                               vendor_id: Optional[str] = None, admin_id: Optional[str] = None,
+                               metadata: Optional[Dict[str, Union[str, int, float, bool]]] = None) -> Dict[str, Any]:
+        """POST /brand/shoppers/context: change your ids for one of your players -> {ok, player}.
+
+        The player is named by player_id, else email, else external_id (given alone, external_id only names the player).
+        Fields left out are kept; metadata is replaced as a whole ({} clears it). 404: not your player; 409: id taken.
+        """
+        return self.request("POST", "/brand/shoppers/context", body=_clean({"playerId": player_id, "email": email, "externalId": external_id,
+                                                                            "vendorId": vendor_id, "adminId": admin_id, "metadata": metadata}))
+
+    def find_player(self, player_id: Optional[str] = None, external_id: Optional[str] = None, email: Optional[str] = None) -> Dict[str, Any]:
+        """GET /brand/players: one of your players (first of player_id, external_id, email given) -> the player object
+        events carry, with your full context. Raises CredexonError with status 404 when they aren't one of your players."""
+        return self.request("GET", "/brand/players", query={"playerId": player_id, "externalId": external_id, "email": email})
+
     def contests(self) -> Dict[str, Any]:
         """GET /brand/contests."""
         return self.request("GET", "/brand/contests")

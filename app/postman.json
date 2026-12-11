@@ -50,7 +50,7 @@
       "name": "Replace the catalog (1–100 products)",
       "request": {
         "method": "PUT",
-        "description": "PUT /api/v1/brand/catalog. Level 1, required for purchase points: send your products with YOUR product ids once, and again when they change. Products added in the admin get random ids, so purchases reported with your ids would 404 without this sync. At most 100 products, because every product goes into the AI quiz prompt. Guide: https://credexon-league.onrender.com/developers",
+        "description": "PUT /api/v1/brand/catalog. Level 1, required for purchase points: send your products with YOUR product ids once, and again when they change. Products added in the admin get random ids, so purchases reported with your ids would 404 without this sync. At most 100 products, because every product goes into the AI quiz prompt. Ids are never shortened: an id over 40 characters, or with other characters than A-Z a-z 0-9 _ . -, answers 400 naming the product, and nothing is saved. Guide: https://credexon-league.onrender.com/developers",
         "header": [
           {
             "key": "Content-Type",
@@ -207,6 +207,116 @@
               "language": "json"
             }
           }
+        }
+      }
+    },
+    {
+      "name": "Sign a shopper out of the League sessions your store started",
+      "request": {
+        "method": "POST",
+        "description": "POST /api/v1/brand/shoppers/signout. Level 2, optional: call it when the shopper signs out of your store. Ends the shopper's League sessions that came from YOUR sign-in links and cancels your unused links for them; sessions from other brands' stores and the shopper's own email sign-ins are left alone. Name the shopper with playerId, externalId or email (the first one sent, no fallback). Someone who isn't one of your players gets the same answer as a player with nothing to end: sessionsEnded 0. Test keys count and change nothing. Guide: https://credexon-league.onrender.com/developers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/shoppers/signout",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "shoppers",
+            "signout"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"externalId\": \"cust-8812\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Update your ids and metadata for one of your players",
+      "request": {
+        "method": "POST",
+        "description": "POST /api/v1/brand/shoppers/context. Optional at every level: change your ids and metadata for one of your players outside a sign-in (for example a shopper who signed in with an email code, or a vendor change). Same checks and per-field merge as /brand/shoppers/token: each field sent replaces the stored one, fields not sent are kept, metadata is replaced as a whole and {} clears it; an externalId can be changed but not removed. Name the player with playerId, else email, else externalId (an externalId sent alone only names the player and isn't changed). 404 when they aren't one of your players; 409 when another of your players has the new externalId. Test keys answer what would be stored and change nothing. Guide: https://credexon-league.onrender.com/developers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/shoppers/context",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "shoppers",
+            "context"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"maya@example.com\",\n  \"vendorId\": \"vendor-18\",\n  \"metadata\": {\n    \"tier\": \"platinum\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Look up one of your players",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand/players. Optional at every level: find one of your players by playerId, externalId or email (the first one sent, no fallback). Answers the same player object events carry, with your full context for them. 404 when they aren't one of your players (other brands' shoppers are never revealed). Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/players",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "players"
+          ],
+          "query": [
+            {
+              "key": "externalId",
+              "value": "cust-8812",
+              "disabled": true,
+              "description": "Your own user id for the shopper"
+            },
+            {
+              "key": "email",
+              "value": "maya@example.com",
+              "disabled": true,
+              "description": "Matched only among your brand's players"
+            },
+            {
+              "key": "playerId",
+              "value": "plr_3f9a1c2b7d4e5f60",
+              "disabled": true,
+              "description": "plr_… id"
+            }
+          ]
         }
       }
     },

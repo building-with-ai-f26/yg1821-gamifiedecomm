@@ -143,6 +143,16 @@ export class CredexonClient {
   stats() { return this.request("GET", "/brand/stats"); }
   /** POST /brand/shoppers/token: one-time sign-in link {email, externalId?, vendorId?, adminId?, metadata?} → {url, expiresAt, playerId}. */
   shopperLink(shopper) { return this.request("POST", "/brand/shoppers/token", { body: typeof shopper === "string" ? { email: shopper } : shopper }); }
+  /** POST /brand/shoppers/signout: call when the shopper signs out of your store. {playerId | externalId | email} (or an
+   *  email string) → {ok, sessionsEnded, linksCancelled}. Ends only sessions your sign-in links started; 0 for strangers. */
+  signOutShopper(shopper) { return this.request("POST", "/brand/shoppers/signout", { body: typeof shopper === "string" ? { email: shopper } : shopper }); }
+  /** POST /brand/shoppers/context: change your ids for one of your players {playerId | email | externalId, externalId?,
+   *  vendorId?, adminId?, metadata?} → {ok, player}. Named by playerId, else email, else externalId (sent alone, it only
+   *  names the player). Fields left out are kept; metadata is replaced as a whole. 404 not your player, 409 id taken. */
+  updateShopperContext(update) { return this.request("POST", "/brand/shoppers/context", { body: update }); }
+  /** GET /brand/players: one of your players by {playerId | externalId | email} (first one given) → the player object
+   *  events carry, with your full context. Throws CredexonError with status 404 when they aren't one of your players. */
+  findPlayer({ playerId, externalId, email } = {}) { return this.request("GET", "/brand/players", { query: { playerId, externalId, email } }); }
   /** GET /brand/contests. */
   contests() { return this.request("GET", "/brand/contests"); }
   /** GET /brand/leaderboard: standings of real players (limit 1–100, default 20). */

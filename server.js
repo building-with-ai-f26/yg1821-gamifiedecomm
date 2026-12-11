@@ -920,9 +920,12 @@ function track(type, d) {
   const B = db.brands[brandId];
   if (B.api?.webhookUrl && (B.api.webhookEvents || DEFAULT_HOOK_EVENTS).includes(name)) deliver(B, publicEvent(B, ev));
 }
+// A player as one brand sees them (events, webhooks, coupons, GET /brand/players): this brand's player id, email, the
+// name other players see (publicName, never the raw stored name) and the brand's current context for them (W.ext:
+// externalId, vendorId, adminId, metadata; null / {} when never sent). Other brands' context is never included.
 function publicPlayer(B, key) {
-  const u = key && db.users[key], externalId = u?.wallets?.[B.id]?.ext?.externalId;
-  return u ? { id: playerId(B, u.key), email: u.email, name: u.name, ...(externalId ? { externalId } : {}) } : null;
+  const u = key && db.users[key];
+  return u ? { id: playerId(B, u.key), email: u.email, name: publicName(u), ...extView(u.wallets?.[B.id]?.ext || {}) } : null;
 }
 function publicEvent(B, ev) {
   const { note, code, ...rest } = ev.data;
@@ -930,7 +933,7 @@ function publicEvent(B, ev) {
   if (ev.type === "contest.ended") {
     const c = db.contests.find((x) => x.id === ev.data.contestId);
     data = { contestId: c?.id, name: c?.name, endedAt: c?.endedAt, how: ev.data.how,
-      winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: w.name, coins: w.coins, reward: w.note || "", code: w.code || null, player: publicPlayer(B, w.user) })) };
+      winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note || "", code: w.code || null, player: publicPlayer(B, w.user) })) };
   }
   return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, brandExternalId: B.externalId || null, player: publicPlayer(B, ev.user), context: ev.ext || null, data };
 }
@@ -1030,7 +1033,18 @@ function redeemCoupon(B, code, orderId, amount, test) {
 const apiView = (B) => ({ keys: (B.api?.keys || []).map(({ hash, ...k }) => k), webhookUrl: B.api?.webhookUrl || "", webhookSecret: B.api?.webhookSecret || "",
   webhookEvents: B.api?.webhookEvents || DEFAULT_HOOK_EVENTS, eventTypes: EVENT_TYPES, deliveries: B.api?.deliveries || [],
   totals: B.api?.totals || { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 }, currency: B.currency, embedOrigins: B.api?.embedOrigins || [], appUrl: APP_URL });
-const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: c.scoring, winners: c.status === "ended" ? (c.winners || []).map(({ name, rank, coins, note }) => ({ rank, name, coins, reward: note })) : undefined });
+// One of this brand's players, named by the first of `order` the call sent (no fallback): playerId, externalId or email.
+// u is null when none of this brand's players matches, so a key never learns whether someone plays at another brand.
+// 400 when no identifier is sent or the one sent is malformed. email: the normalized email when that was the identifier.
+function brandShopper(B, b, order = ["playerId", "externalId", "email"]) {
+  const by = order.find((k) => b[k] !== undefined && b[k] !== null && b[k] !== "") || fail(400, "playerId, externalId or email is required");
+  let u = null, email = null;
+  if (by === "playerId") u = brandPlayers(B).find((x) => playerId(B, x.key) === String(b.playerId)) || null;
+  else if (by === "externalId") u = userByExternalId(B, extId(b.externalId, "externalId"));
+  else { email = auth.normalizeEmail(b.email) || fail(400, "email must be a valid email address"); u = userByEmail(email); }
+  return { u: u?.wallets?.[B.id] ? u : null, by, email };
+}
+const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: c.scoring, winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note })) : undefined });
 const v1Routes = {
   // externalId: the client's own id for this brand (vendor id), set by Credexon staff in /super; null when not set.
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
@@ -1041,9 +1055,13 @@ const v1Routes = {
     if (!Array.isArray(b.products) || !b.products.length || b.products.length > 100) fail(400, "Send products: a list of 1 to 100 products");
     const seen = new Set();
     const products = b.products.map((x, i) => {
-      const id = String(x.id || "").trim().slice(0, 40);
-      if (!/^[\w.-]+$/.test(id)) fail(400, `products[${i}].id: letters, numbers, _ . - only`);
-      if (seen.has(id)) fail(400, `products[${i}].id is repeated`); seen.add(id);
+      // A too-long or odd id is refused, never cut: a cut id would make later purchases with the full SKU answer 404.
+      if (!x || typeof x !== "object" || Array.isArray(x)) fail(400, `products[${i}] must be an object`);
+      const id = String(x.id ?? "").trim(), what = `products[${i}]${x.name ? ` (${String(x.name).trim().slice(0, 60)})` : ""}`;
+      if (!id) fail(400, `${what}: id is missing`);
+      if (id.length > 40) fail(400, `${what}: id is ${id.length} characters; at most 40`);
+      if (!/^[\w.-]+$/.test(id)) fail(400, `${what}: id may have letters, numbers and _ . - only`);
+      if (seen.has(id)) fail(400, `${what}: id ${id} is repeated`); seen.add(id);
       const name = String(x.name || "").trim().slice(0, 60) || fail(400, `products[${i}].name is missing`);
       const price = Number(x.price);
       if (!(price >= 0 && price < 1e7)) fail(400, `products[${i}].price must be a number`);
@@ -1141,6 +1159,46 @@ const v1Routes = {
     log("api_signin_link", { brandId: B.id });
     save();
     return { url: `${APP_URL}/auth/verify?token=${token}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS, playerId: pid };
+  },
+
+  // Store sign-out: ends this shopper's League sessions that came from THIS brand's sign-in links, and cancels unused
+  // links this brand made for them. Sessions from other brands' stores and the shopper's own sign-ins are left alone.
+  // Someone who isn't one of this brand's players gets the same answer as a player with no sessions.
+  "POST /api/v1/brand/shoppers/signout": (q, b, ctx) => {
+    const B = ctx.brand, { u, email } = brandShopper(B, b);
+    const sessions = u ? Object.entries(db.sessions).filter(([, s]) => s.user === u.key && s.brand === B.id).map(([h]) => h) : [];
+    const mail = u?.email || email;
+    const links = mail ? Object.entries(db.loginTokens).filter(([, t]) => t.brand === B.id && t.email === mail).map(([h]) => h) : [];
+    if (ctx.apiTest) return { ok: true, sessionsEnded: sessions.length, linksCancelled: links.length, test: true };
+    for (const h of sessions) dropSession(h);
+    for (const h of links) delete db.loginTokens[h];
+    if (sessions.length || links.length) { log("api_signout", { brandId: B.id, sessions: sessions.length, links: links.length }); save(); }
+    return { ok: true, sessionsEnded: sessions.length, linksCancelled: links.length };
+  },
+
+  // Update the client context (externalId, vendorId, adminId, metadata) of one of this brand's players, outside a
+  // sign-in. Same checks and per-field merge as /brand/shoppers/token. The player is named by playerId, else email, else
+  // externalId (then externalId only names them and isn't changed). 404 for anyone who isn't this brand's player.
+  "POST /api/v1/brand/shoppers/context": (q, b, ctx) => {
+    const B = ctx.brand, ext = cleanExt(b);
+    const { u, by } = brandShopper(B, b, ["playerId", "email", "externalId"]);
+    if (!u) fail(404, `No player of your brand has that ${by}`);
+    if (by === "externalId") delete ext.externalId; // it named the player
+    if (!ext || !Object.keys(ext).length) fail(400, "Send at least one of externalId, vendorId, adminId or metadata to change");
+    if (ext.externalId) { const other = userByExternalId(B, ext.externalId); if (other && other !== u) fail(409, "externalId already belongs to another of your players"); }
+    if (ctx.apiTest) return { ok: true, player: { ...publicPlayer(B, u.key), ...extView({ ...u.wallets[B.id].ext, ...ext }) }, test: true };
+    applyExt(u, B, ext);
+    log("api_context_set", { brandId: B.id });
+    save();
+    return { ok: true, player: publicPlayer(B, u.key) };
+  },
+
+  // Look up one of this brand's players by ?playerId=, ?externalId= or ?email= (first one sent, no fallback): the same
+  // player object events carry, with the brand's full context. 404 for anyone who isn't this brand's player.
+  "GET /api/v1/brand/players": (q, b, ctx) => {
+    const { u, by } = brandShopper(ctx.brand, q);
+    if (!u) fail(404, `No player of your brand has that ${by}`);
+    return publicPlayer(ctx.brand, u.key);
   },
 
   "GET /api/v1/brand/contests": (q, b, ctx) => ({ contests: brandContests(ctx.brand).map(apiContest) }),
@@ -2246,15 +2304,20 @@ Object.assign(routes, {
     save();
     return apiView(B);
   },
-  // Websites allowed to show the embed widget, e.g. https://www.nike.com (origins only).
+  // Websites allowed to show the embed widget, e.g. https://www.nike.com (exact origins only, up to 10). Anything else is
+  // refused with a 400 saying why, never quietly cut or dropped, so the saved list is always what the admin typed.
   "POST /api/admin/api/embed": (_, b, ctx) => {
     const B = ctx.brand; B.api ??= { keys: [] };
-    const list = String(b.origins || "").split(/[\s,]+/).filter(Boolean).slice(0, 10).map((o) => {
+    const list = [...new Set(String(b.origins || "").split(/[\s,]+/).filter(Boolean).map((o) => {
+      if (o.length > 200) fail(400, `Not a web address: ${o.slice(0, 60)}…`);
+      if (o.includes("*")) fail(400, `No wildcards: list each website on its own, like https://shop.example.com (${o})`);
       let u; try { u = new URL(o); } catch { fail(400, `Not a web address: ${o}`); }
       const local = ["localhost", "127.0.0.1"].includes(u.hostname);
       if (u.protocol !== "https:" && !(local && !IS_PROD)) fail(400, `Use https:// addresses (${o})`);
+      if (u.pathname !== "/" || /[?#@]/.test(o)) fail(400, `Use the website's address only, with no path, query, # or user name: ${u.origin} instead of ${o}`);
       return u.origin;
-    });
+    }))];
+    if (list.length > 10) fail(400, `Up to 10 websites: you entered ${list.length}`);
     B.api.embedOrigins = list;
     log("embed_origins_set", { brandId: B.id, count: list.length });
     save();

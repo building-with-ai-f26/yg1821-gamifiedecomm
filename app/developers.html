@@ -59,12 +59,12 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <p>Credexon League runs game contests for your shoppers (AI trivia, reviews, referrals, purchases, streaks, instant games) with live leaderboards and rewards. Your shoppers play on your League page, <code>https://credexon-league.onrender.com/b/&lt;brand-id&gt;</code>, in your brand look. The integration has three parts:</p>
 <table><tr><th>Part</th><th>What it does</th><th>Where it runs</th></tr>
 <tr><td><b>Embed</b></td><td>Shows your live contests and leaderboards on any page of your website, with a Play button</td><td>Your web pages</td></tr>
-<tr><td><b>Client API</b></td><td>Syncs your catalog, reports orders, checks and redeems League coupons, signs shoppers in, reads contests, leaderboards, events and stats</td><td>Your server (never the browser)</td></tr>
+<tr><td><b>Client API</b></td><td>Syncs your catalog, reports orders, checks and redeems League coupons, signs shoppers in and out, keeps your ids for them, looks players up, reads contests, leaderboards, events and stats</td><td>Your server (never the browser)</td></tr>
 <tr><td><b>Webhooks</b></td><td>Pushes events to your server as they happen: new players, joins, coupons, prizes, orders, contest results</td><td>Your server</td></tr></table>
 <p>Base URL: <code>https://credexon-league.onrender.com/api/v1</code>. Requests and responses are JSON (UTF-8). Times are Unix milliseconds. Money is in your brand's currency (<code>GET /brand</code> → <code>currency</code>).</p>
 
 <h2 id="levels">Integration levels</h2>
-<p>You don't need all 10 endpoints. Level 0 (the widget) is the base. Levels 1, 2 and 3 are separate add-ons on top of it: pick the ones you want, in any order, and go live with any mix. Most brands start at Level 0 and add Level 1 when they want purchase points. Adding Level 2 without Level 1 has a cost: see <a href="#level2-alone">below</a>.</p>
+<p>You don't need all 13 endpoints. Level 0 (the widget) is the base. Levels 1, 2 and 3 are separate add-ons on top of it: pick the ones you want, in any order, and go live with any mix. Most brands start at Level 0 and add Level 1 when they want purchase points. Adding Level 2 without Level 1 has a cost: see <a href="#level2-alone">below</a>.</p>
 <table><tr><th>Level</th><th>What your shoppers get</th><th>What you build</th></tr>
 <tr><td><span class="tag lvl">Level 0</span><br><b>Widget only</b></td><td>Your contests and leaderboards on your site; Play opens your League, where shoppers sign in with an email code. Reviews, quiz, streaks, ads and the Rewards Shop all work</td><td>No backend and no API key: paste the <a href="#embed">embed snippet</a> and run everything from the admin panel. Shoppers can tap to claim purchases and referrals in the League until you create a live key</td></tr>
 <tr><td><span class="tag lvl">Level 1</span><br><b>Purchases and coupons</b></td><td>Real orders earn contest points; League coupons work at your checkout</td><td>A catalog sync with <b>your own product ids</b>, purchase reports from your order system, and a coupon check and claim at checkout. <a href="#level1-why">Why all three</a></td></tr>
@@ -80,6 +80,9 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td><span class="ep GET">GET</span><a href="#coupon-check">/brand/coupons</a></td><td>–</td><td><span class="tag req">Required</span> if you accept League coupons</td><td>–</td><td>–</td></tr>
 <tr><td><span class="ep POST">POST</span><a href="#coupon-redeem">/brand/coupons/redeem</a></td><td>–</td><td><span class="tag req">Required</span> if you accept League coupons</td><td>–</td><td>–</td></tr>
 <tr><td><span class="ep POST">POST</span><a href="#signin">/brand/shoppers/token</a></td><td>–</td><td>–</td><td><span class="tag req">Required</span></td><td>–</td></tr>
+<tr><td><span class="ep POST">POST</span><a href="#signout">/brand/shoppers/signout</a></td><td>–</td><td>–</td><td><span class="tag opt">Optional</span> (recommended)</td><td>–</td></tr>
+<tr><td><span class="ep POST">POST</span><a href="#context">/brand/shoppers/context</a></td><td>–</td><td><span class="tag opt">Optional</span></td><td><span class="tag opt">Optional</span></td><td><span class="tag opt">Optional</span></td></tr>
+<tr><td><span class="ep GET">GET</span><a href="#player-lookup">/brand/players</a></td><td>–</td><td><span class="tag opt">Optional</span></td><td><span class="tag opt">Optional</span></td><td><span class="tag opt">Optional</span></td></tr>
 <tr><td>Webhook receiver (your URL)</td><td>–</td><td>–</td><td><span class="tag req">One of these two</span></td><td><span class="tag opt">Optional</span></td></tr>
 <tr><td><span class="ep GET">GET</span><a href="#events">/brand/events</a></td><td>–</td><td>–</td><td><span class="tag req">One of these two</span></td><td><span class="tag opt">Optional</span></td></tr>
 <tr><td><span class="ep GET">GET</span><a href="#contests">/brand/contests</a></td><td>–</td><td>–</td><td>–</td><td><span class="tag opt">Optional</span></td></tr>
@@ -148,7 +151,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <h2 id="catalog"><span class="ep PUT">PUT</span>/brand/catalog <span class="tag req">Level 1: required</span></h2>
 <p>Replaces the whole catalog (1 to 100 products) with your own product ids, so purchases you report later can name them. Products added by hand in the admin panel get random ids, which your store doesn't know: without this sync, purchases answer 404. The AI quiz uses these products as brand facts, so it starts fresh question sets after a sync; sync when products change, not on every page view. Review and purchase counts stay with products whose <code>id</code> is unchanged.</p>
 <table><tr><th>Field</th><th>Type</th><th></th></tr>
-<tr><td><code>products[].id</code></td><td>string</td><td>Required. Your SKU or product id: letters, numbers, <code>_ . -</code>, up to 40</td></tr>
+<tr><td><code>products[].id</code></td><td>string</td><td>Required. Your SKU or product id: letters, numbers, <code>_ . -</code>, up to 40. Ids are never shortened: a longer or invalid id answers <b>400</b> naming the product (for example <code>products[3] (Echo Dot): id is 44 characters; at most 40</code>), and nothing is saved</td></tr>
 <tr><td><code>products[].name</code></td><td>string</td><td>Required, up to 60 characters</td></tr>
 <tr><td><code>products[].price</code></td><td>number</td><td>Required, in your currency</td></tr>
 <tr><td><code>products[].url</code></td><td>string</td><td>Optional https link to the product in your store. Players see "Shop at &lt;brand&gt;" with <a href="#tracking">tracking tags</a></td></tr>
@@ -249,7 +252,8 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
  <li><code>playerId</code> is the shopper's <code>plr_…</code> id when they already play at your brand, else <code>null</code> (it never says whether they play at other brands).</li>
  <li><b>When the ids are saved.</b> They ride on the link and are saved on the shopper's account at your brand when they tap <b>Sign me in</b>, not when you ask for the link (the shopper may be new).</li>
  <li><b>Merged per field.</b> Each field you send replaces the stored one; fields you leave out keep their value, so a later link with only a <code>vendorId</code> never erases the <code>externalId</code> your purchases are matched by. <code>metadata</code> is replaced as a whole, and <code>"metadata": {}</code> clears it. An <code>externalId</code> can be changed but not removed.</li>
- <li><b>Where they come back.</b> <code>player.externalId</code> on your events, webhooks and coupons, and <code>context</code> (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) on each <a href="#events">event</a> as it was when the event happened. Never on leaderboards, other players' screens, other brands or Credexon's own staff views.</li>
+ <li><b>Change them later without a sign-in</b> with <a href="#context"><code>POST /brand/shoppers/context</code></a>, and read them back with <a href="#player-lookup"><code>GET /brand/players</code></a>.</li>
+ <li><b>Where they come back.</b> On <code>player</code> (your current <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code>) in your events, webhooks, coupons and the player lookup, and <code>context</code> (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) on each <a href="#events">event</a> as it was when the event happened. Never on leaderboards, other players' screens, other brands or Credexon's own staff views.</li>
  <li>A session made this way plays only your League: it can't join or play other brands' contests and never opens an admin page.</li>
  <li><b>Test keys</b> answer your League page (<code>https://…/b/&lt;brand&gt;</code>), not a sign-in link, and save nothing. The widget accepts only real sign-in links, so with a test key Play falls back to the normal email sign-in.</li>
 </ul>
@@ -307,12 +311,46 @@ CredexonLeague.mount(el, { brand: "amazon", getPlayUrl: ({ contestId }) =&gt; ge
 <p>Only a link to this League's <code>/auth/verify?token=</code> page is accepted; anything else sends the shopper to the normal sign-in.</p>
 <p class="mut"><b>Older option:</b> <code>data-play-url="&lt;link&gt;"</code> renders one link into the page. It still works, but only <b>once per page load</b> (later clicks use the normal sign-in) and it goes stale after 15 minutes, so prefer the endpoint. Never cache a page that holds one.</p>
 
+<h3 id="signout"><span class="ep POST">POST</span>/brand/shoppers/signout</h3>
+<p>Call it from your server when a shopper signs out of your store. It ends the shopper's League sessions that came from <b>your</b> sign-in links (on every device) and cancels any of your links they haven't used yet. Sessions that came from other brands' stores, and the shopper's own email sign-ins to Credexon, are left alone.</p>
+<table><tr><th>Field</th><th>Type</th><th></th></tr>
+<tr><td><code>playerId</code>, <code>externalId</code> or <code>email</code></td><td>string</td><td>One of them names the shopper. Only the first one sent is used (in that order), with no fallback, and only among your brand's players</td></tr></table>
+<pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/shoppers/signout \
+  -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" -d '{"externalId":"cust-8812"}'</code></pre>
+<pre><code>{ "ok": true, "sessionsEnded": 2, "linksCancelled": 0 }</code></pre>
+<ul>
+ <li>Someone who isn't one of your players gets the same answer as a player with nothing to end (<code>0</code>), so the call never tells you whether an email plays at another brand.</li>
+ <li>An open League tab shows the signed-out view at its next update (not in the middle of a quiz question). The shopper's points, coins and your ids for them are kept for their next sign-in.</li>
+ <li>One browser holds one League sign-in at a time: a later sign-in from another store, or the shopper's own, replaces yours in that browser, and then there is nothing of yours left there to end.</li>
+ <li><b>Test keys</b> count what would be ended and end nothing (<code>"test": true</code>).</li>
+</ul>
+
+<h3 id="context"><span class="ep POST">POST</span>/brand/shoppers/context</h3>
+<p>Changes your ids and metadata for one of your players without a sign-in: for example a shopper who signed in with an email code, a shopper who moved to another vendor, or a new <code>externalId</code> after you merged two customer accounts. Same fields, checks and merge as the <a href="#signin">sign-in link</a>: each field you send replaces the stored one, fields you leave out are kept, <code>metadata</code> is replaced as a whole (<code>{}</code> clears it), and an <code>externalId</code> can be changed but not removed.</p>
+<table><tr><th>Field</th><th>Type</th><th></th></tr>
+<tr><td><code>playerId</code> or <code>email</code></td><td>string</td><td>Names the player (<code>playerId</code> first). Only your brand's players</td></tr>
+<tr><td><code>externalId</code></td><td>string</td><td>With <code>playerId</code> or <code>email</code>: the new id (409 if another of your players has it). Sent alone, it names the player and isn't changed</td></tr>
+<tr><td><code>vendorId</code>, <code>adminId</code></td><td>string</td><td>Optional. <code>adminId</code> is free text for your own use: it isn't linked to League admin accounts</td></tr>
+<tr><td><code>metadata</code></td><td>object</td><td>Optional. Up to 10 fields, as on the sign-in link</td></tr></table>
+<pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/shoppers/context \
+  -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
+  -d '{"email":"maya@example.com","vendorId":"vendor-18","metadata":{"tier":"platinum"}}'</code></pre>
+<pre><code>{ "ok": true, "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya",
+    "externalId": "cust-8812", "vendorId": "vendor-18", "adminId": "seller-204", "metadata": { "tier": "platinum" } } }</code></pre>
+<p><b>404</b> when the shopper isn't one of your players yet (they become one on their first visit to your League); <b>400</b> when nothing to change is sent or a field is invalid. Events written from now on carry the new <code>context</code>; old events keep what they had. <b>Test keys</b> answer what would be stored and change nothing.</p>
+
 <h2 id="players">Player ids and privacy</h2>
 <ul>
  <li>Each player has a <b>player id</b> (<code>plr_…</code>) for your brand: stable for you, different for every other brand, and it reveals nothing on its own. It appears in events, coupons and webhooks, and as <code>crx_pid</code> on links from the League to your store.</li>
- <li>Events, coupons and webhooks also carry the player's email, display name and your <code>externalId</code> for them, so you can match them to your customers. Leaderboards and the embed show display names and points only.</li>
+ <li>Events, coupons, webhooks and the <a href="#player-lookup">player lookup</a> also carry the player's email, the name other players see (<code>"Player 12345"</code> until they pick one) and your current ids for them (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>; <code>null</code> and <code>{}</code> when never sent), so you can match them to your customers. Leaderboards and the embed show display names and points only.</li>
  <li>Players agreed to the League's terms when they signed up with your brand. Use their data under your own privacy policy, and keep your webhook endpoint and stored events private.</li>
 </ul>
+
+<h3 id="player-lookup"><span class="ep GET">GET</span>/brand/players?externalId=… (or ?email=…, ?playerId=…)</h3>
+<p>Finds one of your players, for example to get their <code>playerId</code> or check the ids you stored, without waiting for an event. Only the first of <code>playerId</code>, <code>externalId</code>, <code>email</code> is used, with no fallback. Read-only, so test keys work too. Answers the same player object events carry:</p>
+<pre><code>{ "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya",
+  "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": { "tier": "gold" } }</code></pre>
+<p><b>404</b> when they aren't one of your players: a shopper who plays only at other brands is never revealed.</p>
 
 <h2 id="contests"><span class="ep GET">GET</span>/brand/contests <span class="tag opt">Level 3: optional</span></h2>
 <pre><code>{ "contests": [ { "id": "amazon-league", "name": "Amazon Deal Hunter League", "status": "live",
@@ -345,14 +383,15 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <pre><code>{ "events": [
     { "id": "evt_1042", "seq": 1042, "type": "coupon.used", "created": 1765300100000,
       "brandId": "amazon", "brandExternalId": "vendor-17",
-      "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812" },
+      "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya",
+                  "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": { "tier": "gold" } },
       "context": { "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": { "tier": "gold" } },
       "data": { "code": "CRX-4A1F9C", "orderId": "ORD-10045", "amount": 120.5, "by": "api" } } ],
   "next": 1042, "hasMore": false, "oldestAvailable": 1 }</code></pre>
 <table><tr><th>Field</th><th></th></tr>
 <tr><td><code>brandId</code>, <code>brandExternalId</code></td><td>Our id for your brand, and your own vendor id for it (or <code>null</code>). See <a href="#marketplaces">Marketplaces</a></td></tr>
-<tr><td><code>player</code></td><td>The player as they are now: id, email, name and your <code>externalId</code> (when a sign-in sent one). <code>null</code> for events without a player</td></tr>
-<tr><td><code>context</code></td><td>Your ids for the shopper (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) <b>as they were when the event happened</b>, so an old event keeps the vendor it had. <code>null</code> when no sign-in sent any</td></tr></table>
+<tr><td><code>player</code></td><td>The player as they are now: id, email, the name other players see, and your current <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> (<code>null</code> / <code>{}</code> when never sent). The same object as <a href="#player-lookup"><code>GET /brand/players</code></a>. <code>null</code> for events without a player</td></tr>
+<tr><td><code>context</code></td><td>Your ids for the shopper (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) <b>as they were when the event happened</b>, so an old event keeps the vendor it had. <code>null</code> when no sign-in or context update had sent any</td></tr></table>
 <p class="mut">The feed keeps the newest 50,000 events <b>across all brands</b>, so poll at least daily (more often if you are busy). <code>seq</code> only ever goes up; use it (or <code>id</code>) to ignore an event you already have.</p>
 
 <h3 id="event-types">Event types</h3>
@@ -388,7 +427,7 @@ X-Credexon-Delivery: evt_1043-1
 X-Credexon-Signature: t=1765300100,v1=5f2b…
 
 { "id": "evt_1043", "seq": 1043, "type": "prize.won", "created": 1765300100000, "brandId": "amazon", "brandExternalId": "vendor-17",
-  "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812" },
+  "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
   "context": { "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
   "data": { "contestId": "amazon-league", "rank": 1, "coins": 0, "reward": "Amazon gift card", "code": "WIN-3FA91C" } }</code></pre>
 <ul>
@@ -522,7 +561,7 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
 <p class="mut">The widget's internal messages (its height, and its request for a sign-in link) are handled by embed.js and never reach your listeners.</p>
 
 <h3 id="embed-sites">Websites allowed</h3>
-<p>Choose which websites may show the widget in <b>Admin → 🔌 Developers → Websites allowed</b>: up to <b>10</b> exact https origins (scheme and host, plus a port if you use one; no paths or wildcards), comma separated, for example <code>https://www.your-store.com, https://shop.your-store.com</code>. Browsers then refuse to show it anywhere else.</p>
+<p>Choose which websites may show the widget in <b>Admin → 🔌 Developers → Websites allowed</b>: up to <b>10</b> exact https origins (scheme and host, plus a port if you use one; no paths or wildcards), comma separated, for example <code>https://www.your-store.com, https://shop.your-store.com</code>. Browsers then refuse to show it anywhere else. More than 10, or an address with a path, query, <code>#</code>, user name or <code>*</code>, is refused with a message saying which one, and nothing is saved; list each subdomain on its own.</p>
 <div class="note">While the list is <b>empty, any https site can show your widget</b>. It is read-only, but fill the list in before you go live so nobody else can put your League on their pages.</div>
 
 <h3 id="embed-play">Where Play goes, and why not inside your page</h3>
@@ -533,7 +572,7 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
 <p>If you run a marketplace or manage several stores, give each vendor its own <b>brand</b>. A brand has its own League page, contests, catalog, Rewards Shop, coin wallets, admins, API keys, webhook and websites allowed.</p>
 <table><tr><th>Need</th><th>How</th></tr>
 <tr><td>Your own id for each vendor</td><td>Credexon sets the brand's <code>externalId</code> (your vendor id; up to 80 of <code>A-Z a-z 0-9 _ . : @ -</code>, unique across brands). It comes back as <code>externalId</code> on <a href="#brand"><code>GET /brand</code></a> and as <code>brandExternalId</code> on every <a href="#events">event</a> and <a href="#webhooks">webhook</a>, so one receiver can route by vendor. Brand admins and API keys can't change it</td></tr>
-<tr><td>Your ids for each shopper</td><td>Send <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> with each <a href="#signin">sign-in link</a>. They are kept <b>per brand</b>: the same shopper at two vendors has two separate sets of ids, player ids and coin wallets</td></tr>
+<tr><td>Your ids for each shopper</td><td>Send <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> with each <a href="#signin">sign-in link</a>, or set them later with <a href="#context"><code>POST /brand/shoppers/context</code></a>; read them with <a href="#player-lookup"><code>GET /brand/players</code></a>. They are kept <b>per brand</b>: the same shopper at two vendors has two separate sets of ids, player ids and coin wallets</td></tr>
 <tr><td>One person managing several vendors</td><td>One brand admin can manage several brands and switches between them in the admin panel. Credexon can also record your own id for each admin</td></tr>
 <tr><td>Keys per vendor</td><td>Each brand's admins create their own keys (up to 5 per brand) in <b>Admin → 🔌 Developers</b>, together with the webhook and websites allowed. There is no single key for all vendors yet</td></tr>
 <tr><td>Setting up many vendors</td><td>Credexon staff import vendors in bulk from a list (name, industry, market, currency, time zone, your vendor id; up to 200 at a time), optionally with a test key each. Send us the list. We then invite your admins to their brands (one admin can get several), and they create live keys themselves; bulk setup never creates live keys</td></tr></table>
@@ -542,7 +581,8 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
 <ul>
  <li><b>A key sees only its own brand.</b> The key decides the brand on our side; nothing in the request can point it at another one.</li>
  <li><b>Emails only for that brand's players.</b> Events, webhooks and coupons carry emails and your ids only for players of that brand. Purchases by <code>email</code> or <code>externalId</code> match only that brand's players, and <code>playerId</code> from the sign-in call is <code>null</code> for a shopper who plays only elsewhere, so a key can't find out whether an email plays at another vendor.</li>
- <li><b>Store sign-ins are locked to their brand.</b> A session made from one vendor's link can't join, play or spend at another vendor's League, and never opens an admin page.</li>
+ <li><b>Store sign-ins are locked to their brand.</b> A session made from one vendor's link can't join, play or spend at another vendor's League, and never opens an admin page. A brand's <a href="#signout">sign-out</a> ends only the sessions its own links made.</li>
+ <li><b>Sign-out, context updates and lookups</b> reach only that brand's players: another brand's <code>playerId</code>, <code>externalId</code> or a shopper who plays only elsewhere is "not found" (sign-out answers <code>0</code>).</li>
  <li><b>Player ids differ per brand</b>, so two vendors can't join up their data by player id.</li>
  <li>A shopper is still one Credexon account: their display name is the same on every brand's leaderboards.</li>
 </ul>
@@ -590,6 +630,7 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
  <li>Tried with a live key and a shopper email that isn't a Credexon staff or brand admin account anywhere (those get 403): Play → "Sign me in" → the right contest, and your <code>externalId</code> shows up on the next event.</li>
  <li>If you run Level 2 without Level 1: purchase and referral points set to 0 in your contests, since your live key switches off tap-to-claim (<a href="#level2-alone">why</a>).</li>
  <li>Webhook endpoint verifies signatures, answers fast and ignores repeats; or a job polls the events feed at least daily.</li>
+ <li>Your store's sign-out calls <a href="#signout"><code>POST /brand/shoppers/signout</code></a>, so a shared computer doesn't stay signed in to the League.</li>
 </ol>
 <h3>Level 3: reporting</h3>
 <ol>

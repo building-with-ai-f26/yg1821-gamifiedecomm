@@ -901,6 +901,7 @@ test("tracking: coupons check and redeem once, events feed, stats, test keys", a
   assert.equal((await v1("GET", `/api/v1/brand/coupons?code=${code}`, (await call("/api/admin/api/key/new", {}, admin, "nike")).data.key)).status, 404, "another brand can't see it");
   const chk = await v1("GET", `/api/v1/brand/coupons?code=${code.toLowerCase()}`, key);
   assert.equal(chk.data.valid, true); assert.equal(chk.data.player.email, "alice@test.local"); assert.match(chk.data.player.id, /^plr_/);
+  assert.deepEqual({ ...chk.data.player, id: undefined, email: undefined }, { id: undefined, email: undefined, name: st.me.name, externalId: null, vendorId: null, adminId: null, metadata: {} }, "the shown name and the full (empty) context");
   const dry = await v1("POST", "/api/v1/brand/coupons/redeem", testKey, { code, orderId: "T-1", amount: 10 });
   assert.equal(dry.data.test, true);
   assert.equal((await v1("GET", `/api/v1/brand/coupons?code=${code}`, key)).data.valid, true, "test keys change nothing");
@@ -945,8 +946,21 @@ test("embed: only the widget page can be framed, by the brand's listed websites"
   assert.equal(w.headers.get("x-frame-options"), null);
   assert.match(w.headers.get("content-security-policy"), /frame-ancestors https:/);
   assert.equal((await call("/api/admin/api/embed", { origins: "http://shop.example.com" }, admin, "nike")).status, 400);
-  assert.equal((await call("/api/admin/api/embed", { origins: "https://www.shop.example.com/some/page" }, admin, "nike")).status, 200);
-  assert.match((await fetch(`${BASE}/embed/nike`)).headers.get("content-security-policy"), /frame-ancestors https:\/\/www\.shop\.example\.com;/);
+  // Anything but exact origins is refused with a reason, never cut or dropped (review fix).
+  const saved = (await call("/api/admin/api", null, admin, "nike")).data.embedOrigins;
+  const many = Array.from({ length: 11 }, (_, i) => `https://s${i}.shop.example.com`).join(", ");
+  for (const [origins, why] of [["https://www.shop.example.com/some/page", /no path/], ["https://www.shop.example.com?x=1", /no path, query/], ["https://www.shop.example.com/#top", /#/],
+    ["https://*.shop.example.com", /wildcard/i], ["*", /wildcard/i], ["https://user@www.shop.example.com", /user name/], [many, /Up to 10 websites: you entered 11/], ["shop.example.com", /Not a web address/]]) {
+    const r = await call("/api/admin/api/embed", { origins }, admin, "nike");
+    assert.equal(r.status, 400, origins); assert.match(r.data.error, why, origins);
+  }
+  assert.deepEqual((await call("/api/admin/api", null, admin, "nike")).data.embedOrigins, saved, "a refused list saves nothing");
+  const ok = await call("/api/admin/api/embed", { origins: `https://www.shop.example.com/, https://www.shop.example.com, https://Shop.example.com:8443 ${many.split(", ").slice(0, 7).join(" ")} http://localhost:5173` }, admin, "nike");
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.deepEqual(ok.data.embedOrigins.slice(0, 2), ["https://www.shop.example.com", "https://shop.example.com:8443"], "a trailing / is fine, repeats count once");
+  assert.equal(ok.data.embedOrigins.length, 10, "exactly 10 is allowed");
+  assert.equal(ok.data.embedOrigins.at(-1), "http://localhost:5173", "http://localhost for local testing (not on the live site)");
+  assert.match((await fetch(`${BASE}/embed/nike`)).headers.get("content-security-policy"), /frame-ancestors https:\/\/www\.shop\.example\.com /);
   await call("/api/admin/api/embed", { origins: "" }, admin, "nike");
   const js = await fetch(`${BASE}/embed.js`);
   assert.equal(js.status, 200); assert.match(js.headers.get("content-type"), /javascript/);
@@ -2153,6 +2167,128 @@ test("client API as documented: one purchase identifier with no fallback, non-Le
   assert.match(spec.paths["/brand/purchases"].post.description, /no fallback/);
   assert.match(spec.paths["/brand/purchases"].post.requestBody.content["application/json"].schema.properties.couponCode.description, /404/);
 });
+// ---------- Shopper API (integration review follow-up): store sign-out, context updates and player lookup, this brand's players only ----------
+test("shopper API: store sign-out ends only this brand's store sessions; context updates and lookups reach only this brand's players", async () => {
+  const mk = async (name) => { const r = await call("/api/super/brand/new", { name }, admin); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.id; };
+  const A = await mk("Shopper Api A"), Bb = await mk("Shopper Api B");
+  const keyA = (await call("/api/admin/api/key/new", {}, admin, A)).data.key;
+  const testA = (await call("/api/admin/api/key/new", { test: true }, admin, A)).data.key;
+  const keyB = (await call("/api/admin/api/key/new", {}, admin, Bb)).data.key;
+  const tok = (k, body) => v1("POST", "/api/v1/brand/shoppers/token", k, body);
+  const tokenOf = (t) => { assert.equal(t.status, 200, JSON.stringify(t.data)); return new URL(t.data.url).searchParams.get("token"); };
+  const signIn = async (k, body) => (await call("/api/auth/verify", { token: tokenOf(await tok(k, body)) })).cookie;
+  const signedIn = async (ck) => Boolean((await state(ck)).me);
+  const look = (k, qs) => v1("GET", `/api/v1/brand/players?${new URLSearchParams(qs)}`, k);
+  const signOut = (k, body) => v1("POST", "/api/v1/brand/shoppers/signout", k, body);
+  const setCtx = (k, body) => v1("POST", "/api/v1/brand/shoppers/context", k, body);
+  const email = "shopper-api@test.local";
+  const own = await player(email); // the shopper's own sign-in (not from a store)
+  const atA = await signIn(keyA, { email, externalId: "sa-1", vendorId: "v-a", metadata: { tier: "gold" } });
+  const atA2 = await signIn(keyA, { email }); // a second device
+  const atB = await signIn(keyB, { email, externalId: "sb-1" });
+  const onlyA = await signIn(keyA, { email: "shopper-api-only-a@test.local", externalId: "oa-1" });
+  // The shown name (publicName), never a stored name that came from the email.
+  assert.equal((await call("/api/profile", { name: "shopper-api" }, own)).status, 200);
+  const meA = (await state(atA)).me, pidA = meA.pid;
+  assert.match(meA.name, /^Player \d+$/);
+
+  // ---- Lookup: by playerId, externalId or email; the same object events carry, with the full context ----
+  const wantA = { id: pidA, email, name: meA.name, externalId: "sa-1", vendorId: "v-a", adminId: null, metadata: { tier: "gold" } };
+  for (const qs of [{ playerId: pidA }, { externalId: "sa-1" }, { email: "Shopper-API@test.local" }]) {
+    const r = await look(keyA, qs);
+    assert.equal(r.status, 200, JSON.stringify(r.data)); assert.deepEqual(r.data, wantA, JSON.stringify(qs));
+  }
+  assert.deepEqual((await look(testA, { externalId: "sa-1" })).data, wantA, "test keys can read");
+  for (const qs of [{}, { externalId: "bad id" }, { email: "not-an-email" }]) assert.equal((await look(keyA, qs)).status, 400, JSON.stringify(qs));
+  assert.equal((await look(keyA, { externalId: "nobody" })).status, 404);
+  assert.equal((await look(keyA, { email: "nobody-anywhere@test.local" })).status, 404);
+  assert.equal((await look(keyA, { externalId: "nobody", email })).status, 404, "first identifier only, no fallback");
+  // Brand B: never A's player, A's ids or A's context.
+  assert.equal((await look(keyB, { playerId: pidA })).status, 404);
+  assert.equal((await look(keyB, { externalId: "sa-1" })).status, 404);
+  assert.equal((await look(keyB, { email: "shopper-api-only-a@test.local" })).status, 404, "plays only at A: unknown to B");
+  const atBView = (await look(keyB, { email })).data;
+  assert.deepEqual({ ...atBView, id: undefined }, { id: undefined, email, name: meA.name, externalId: "sb-1", vendorId: null, adminId: null, metadata: {} });
+  assert.notEqual(atBView.id, pidA, "player ids differ per brand");
+
+  // ---- Context update: same checks and merge as sign-in ----
+  for (const bad of [{ playerId: pidA, externalId: "has space" }, { playerId: pidA, vendorId: "v/1" }, { playerId: pidA, metadata: [1] }, { playerId: pidA, metadata: { a: { b: 1 } } },
+    { vendorId: "v-x" }, { playerId: pidA }, { externalId: "sa-1" }, { email: "not-an-email", vendorId: "v-x" }]) {
+    const r = await setCtx(keyA, bad);
+    assert.equal(r.status, 400, JSON.stringify(bad)); assert.ok(r.data.error.length > 10, r.data.error);
+  }
+  const dry = await setCtx(testA, { playerId: pidA, vendorId: "v-test", metadata: {} });
+  assert.equal(dry.status, 200, JSON.stringify(dry.data)); assert.equal(dry.data.test, true);
+  assert.deepEqual(dry.data.player, { ...wantA, vendorId: "v-test", metadata: {} }, "a test key answers what would be stored");
+  assert.deepEqual((await look(keyA, { playerId: pidA })).data, wantA, "and changes nothing");
+  // Named by externalId alone: it isn't changed; other fields merge, the rest are kept.
+  const up = await setCtx(keyA, { externalId: "sa-1", adminId: "seller-9" });
+  assert.equal(up.status, 200, JSON.stringify(up.data)); assert.deepEqual(up.data, { ok: true, player: { ...wantA, adminId: "seller-9" } });
+  // Named by email: a new externalId replaces the old one (index kept right), metadata {} clears.
+  assert.equal((await setCtx(keyA, { email, externalId: "sa-2", metadata: {} })).status, 200);
+  const now = { ...wantA, externalId: "sa-2", adminId: "seller-9", metadata: {} };
+  assert.deepEqual((await look(keyA, { externalId: "sa-2" })).data, now);
+  assert.equal((await look(keyA, { externalId: "sa-1" })).status, 404, "the old id no longer finds them");
+  // One externalId per player at a brand: 409, as on sign-in. The freed id can be taken.
+  assert.equal((await setCtx(keyA, { playerId: pidA, externalId: "oa-1" })).status, 409);
+  assert.equal((await tok(keyA, { email: "shopper-api-taker@test.local", externalId: "sa-2" })).status, 409, "sign-in sees the moved id");
+  assert.equal((await setCtx(keyA, { email: "shopper-api-only-a@test.local", externalId: "sa-1" })).status, 200);
+  assert.equal((await look(keyA, { externalId: "sa-1" })).data.email, "shopper-api-only-a@test.local");
+  // Brand B can't update A's player, by A's playerId, A's externalId, or the email of someone who plays only at A.
+  for (const body of [{ playerId: pidA, vendorId: "evil" }, { externalId: "sa-2", vendorId: "evil" }, { email: "shopper-api-only-a@test.local", vendorId: "evil" }]) {
+    const r = await setCtx(keyB, body);
+    assert.equal(r.status, 404, JSON.stringify(body)); assert.doesNotMatch(JSON.stringify(r.data), /sa-2|seller-9|only-a/);
+  }
+  // B updates its own view of the same shopper only.
+  assert.equal((await setCtx(keyB, { email, vendorId: "v-b" })).data.player.vendorId, "v-b");
+  assert.deepEqual((await look(keyA, { playerId: pidA })).data, now, "A's context is untouched by B");
+
+  // ---- Events carry the same player object (full context, shown name); B's feed has none of A's ids ----
+  const evA = (await v1("GET", "/api/v1/brand/events?limit=500", keyA)).data.events.filter((e) => e.player?.id === pidA);
+  assert.ok(evA.length, "the shopper has events at A");
+  for (const e of evA) assert.deepEqual(e.player, now, e.type);
+  const feedB = JSON.stringify((await v1("GET", "/api/v1/brand/events?limit=500", keyB)).data);
+  for (const s of ["sa-1", "sa-2", "v-a", "seller-9", "oa-1", pidA]) assert.ok(!feedB.includes(s), `B's events never show ${s}`);
+  assert.ok(!feedB.includes('"shopper-api"'), "never the raw stored name");
+
+  // ---- Sign-out ----
+  for (const ck of [atA, atA2, atB, own, onlyA]) assert.ok(await signedIn(ck));
+  assert.equal((await signOut(keyA, {})).status, 400);
+  const pending = tokenOf(await tok(keyA, { email })); // an unused link of A's
+  const pendingB = tokenOf(await tok(keyB, { email })); // and one of B's
+  assert.deepEqual((await signOut(testA, { email })).data, { ok: true, sessionsEnded: 2, linksCancelled: 1, test: true }, "a test key counts");
+  for (const ck of [atA, atA2]) assert.ok(await signedIn(ck), "and changes nothing");
+  // B can't sign out A's player: by A's playerId or externalId B knows no one (same answer as a player with no sessions).
+  for (const body of [{ playerId: pidA }, { externalId: "sa-2" }, { email: "shopper-api-only-a@test.local" }, { email: "nobody-anywhere@test.local" }, { externalId: "nobody" }, { playerId: "plr_0000000000000000" }])
+    assert.deepEqual((await signOut(keyB, body)).data, { ok: true, sessionsEnded: 0, linksCancelled: 0 }, JSON.stringify(body));
+  for (const ck of [atA, atA2, onlyA]) assert.ok(await signedIn(ck), "B's calls leave A's sessions alone");
+  // A signs the shopper out: both of A's store sessions and A's unused link; B's store session, B's link and the
+  // shopper's own sign-in stay.
+  assert.deepEqual((await signOut(keyA, { externalId: "sa-2" })).data, { ok: true, sessionsEnded: 2, linksCancelled: 1 });
+  for (const ck of [atA, atA2]) assert.equal(await signedIn(ck), false);
+  assert.ok(await signedIn(atB), "B's store session is untouched"); assert.ok(await signedIn(own), "the shopper's own sign-in is untouched");
+  assert.ok(await signedIn(onlyA), "A's other players are untouched");
+  assert.equal((await call("/api/auth/verify", { token: pending })).status, 400, "A's unused link no longer signs in");
+  assert.deepEqual((await signOut(keyA, { playerId: pidA })).data, { ok: true, sessionsEnded: 0, linksCancelled: 0 }, "again: nothing left");
+  // B signs out its own session (by email), and its link.
+  assert.deepEqual((await signOut(keyB, { email })).data, { ok: true, sessionsEnded: 1, linksCancelled: 1 });
+  assert.equal(await signedIn(atB), false); assert.ok(await signedIn(own));
+  assert.equal((await call("/api/auth/verify", { token: pendingB })).status, 400);
+  // Signed out of the store, the shopper is still a player: the lookup and context are kept.
+  assert.deepEqual((await look(keyA, { playerId: pidA })).data, now);
+});
+test("client API: catalog ids longer than 40 characters are refused, naming the product, never cut", async () => {
+  const key = (await call("/api/admin/api/key/new", { test: true }, admin, "shopper-api-a")).data.key;
+  const long = "x".repeat(41);
+  const r = await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "ok-1", name: "Fine", price: 1 }, { id: long, name: "Long Sku Jacket", price: 2 }] });
+  assert.equal(r.status, 400); assert.match(r.data.error, /products\[1\] \(Long Sku Jacket\): id is 41 characters; at most 40/);
+  assert.match((await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "a b", name: "Spaced", price: 1 }] })).data.error, /products\[0\] \(Spaced\): id may have/);
+  assert.match((await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ name: "No Id", price: 1 }] })).data.error, /No Id\): id is missing/);
+  assert.equal((await v1("PUT", "/api/v1/brand/catalog", key, { products: [null] })).status, 400, "not a 500");
+  assert.match((await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "d", name: "One", price: 1 }, { id: "d", name: "Two", price: 1 }] })).data.error, /\(Two\): id d is repeated/);
+  const ok = await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "x".repeat(40), name: "Exactly 40", price: 1 }] });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data)); assert.equal(ok.data.test, true);
+});
 // ---------- Backend starter kit (Batch 6): Postman collection and the Node / Python clients ----------
 test("starter kit: /postman.json has one request per /api/v1 endpoint in /openapi.json and is current", async () => {
   const spec = await (await fetch(BASE + "/openapi.json")).json();
@@ -2350,6 +2486,33 @@ test("starter kit: a coupon redeem without order_id is not retried after a lost 
     assert.deepEqual(await py(tryRedeem(`"CRX-ABC123", order_id="ORD-1"`)), { status: 0, out: "{'ok': True}" });
     assert.equal(api.hits, 2, "with an order_id a 503 is retried");
   } finally { api.close(); }
+});
+test("starter kit: both clients have the shopper calls (sign-out, context, lookup), and a test key changes nothing", async (t) => {
+  const { CredexonClient } = await import("../app/sdk/credexon.mjs");
+  const testKey = (await call("/api/admin/api/key/new", { test: true, label: "SDK shopper" }, admin, "shopper-api-b")).data.key;
+  const c = new CredexonClient({ apiKey: testKey, baseUrl: BASE });
+  const p = await c.findPlayer({ externalId: "sb-1" });
+  assert.equal(p.email, "shopper-api@test.local"); assert.equal(p.vendorId, "v-b");
+  assert.equal((await c.updateShopperContext({ externalId: "sb-1", vendorId: "v-sdk" })).player.vendorId, "v-sdk");
+  assert.equal((await c.findPlayer({ email: "shopper-api@test.local" })).vendorId, "v-b", "test key: nothing stored");
+  assert.deepEqual(await c.signOutShopper("shopper-api@test.local"), { ok: true, sessionsEnded: 0, linksCancelled: 0, test: true });
+  await assert.rejects(c.findPlayer({ externalId: "nobody" }), (e) => e.status === 404);
+  if (spawnSync("python3", ["--version"]).status !== 0) return t.skip("python3 not installed");
+  const code = `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "app/sdk"))})
+from credexon import CredexonClient, CredexonError
+c = CredexonClient(api_key=${JSON.stringify(testKey)}, base_url=${JSON.stringify(BASE)})
+print(c.find_player(external_id="sb-1")["vendorId"])
+print(c.update_shopper_context(email="shopper-api@test.local", admin_id="py-1")["player"]["adminId"])
+print(c.sign_out_shopper(external_id="sb-1"))
+try:
+    c.find_player(player_id="plr_0000000000000000")
+except CredexonError as e:
+    print("error", e.status)`;
+  const out = await new Promise((resolve) => {
+    const pr = spawn("python3", ["-I", "-c", code]); let o = "";
+    pr.stdout.on("data", (d) => (o += d)); pr.stderr.on("data", (d) => (o += d)); pr.on("close", () => resolve(o.trim()));
+  });
+  assert.equal(out, "v-b\npy-1\n{'ok': True, 'sessionsEnded': 0, 'linksCancelled': 0, 'test': True}\nerror 404");
 });
 test("starter kit: the play-url examples answer within the widget's 8 s", () => {
   // The widget (app/embed.html) gives up after 8 s; the examples' client must make one short try, no retries.
