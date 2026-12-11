@@ -754,6 +754,72 @@ test("contest deep link (Batch 5d): a store sign-in lands on a live contest of i
   const v = await call("/api/auth/verify", { token: new URL(r.data.devLink).searchParams.get("token"), contest: "bonobos-league" });
   assert.equal(v.data.next, "/");
 });
+test("no tap when already signed in as that shopper: {auto: true} uses the link only for the same account, never another brand's store session or an admin link", async () => {
+  const mk = async (name) => { const r = await call("/api/super/brand/new", { name }, admin); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.id; };
+  const A = await mk("Auto Tap A"), Bb = await mk("Auto Tap B");
+  const keyA = (await call("/api/admin/api/key/new", {}, admin, A)).data.key, keyB = (await call("/api/admin/api/key/new", {}, admin, Bb)).data.key;
+  const made = await call("/api/admin/contest", { name: "Auto tap league", days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 10 }], scoring: { review: 1 }, quiz: { enabled: false } }, admin, A);
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  const cid = (await state(admin, A)).contests.find((c) => c.name === "Auto tap league").id;
+  const link = async (k, body) => { const t = await v1("POST", "/api/v1/brand/shoppers/token", k, body); assert.equal(t.status, 200, JSON.stringify(t.data)); return new URL(t.data.url).searchParams.get("token"); };
+  const verify = (body, cookie) => call("/api/auth/verify", body, cookie);
+  const email = "auto-tap@test.local";
+  const atA = (await verify({ token: await link(keyA, { email }) })).cookie; // first time: the tap
+  assert.ok(atA);
+
+  // Same shopper, session locked to the same brand: signed in with no tap; the link is used up, its ids applied,
+  // the existing session kept (no new cookie), and the contest deep link answered as usual.
+  let token = await link(keyA, { email, externalId: "at-1", vendorId: "v-auto" });
+  let r = await verify({ token, auto: true, next: "/", contest: cid }, atA);
+  assert.equal(r.status, 200, JSON.stringify(r.data)); assert.deepEqual(r.data, { ok: true, next: `/b/${A}#contest=${cid}` });
+  assert.equal(r.cookie, "", "the session is kept, not replaced");
+  assert.equal((await verify({ token }, atA)).status, 400, "the link is used up");
+  const who = await v1("GET", "/api/v1/brand/players?externalId=at-1", keyA);
+  assert.equal(who.status, 200, JSON.stringify(who.data)); assert.equal(who.data.email, email); assert.equal(who.data.vendorId, "v-auto");
+  assert.equal((await state(atA)).brand.id, A, "still the same store session, locked to A");
+
+  // The shopper's own (unlocked) sign-in counts too, and stays unlocked.
+  const own = await player(email);
+  r = await verify({ token: await link(keyA, { email, adminId: "seller-1" }), auto: true, next: "/" }, own);
+  assert.deepEqual(r.data, { ok: true, next: `/b/${A}` }); assert.equal(r.cookie, "");
+  assert.equal((await v1("GET", "/api/v1/brand/players?externalId=at-1", keyA)).data.adminId, "seller-1");
+  assert.equal((await state(own, Bb)).brand.id, Bb, "an unlocked session stays unlocked");
+
+  // Everything else: {needsTap}, and the link still works with the tap.
+  const tapStill = async (tk) => { const v = await verify({ token: tk }); assert.equal(v.status, 200, JSON.stringify(v.data)); assert.ok(v.cookie, "the tap signs in"); };
+  // Another shopper's session: never switched into this account.
+  const other = await player("auto-tap-other@test.local");
+  token = await link(keyA, { email, externalId: "at-2" });
+  r = await verify({ token, auto: true, next: "/" }, other);
+  assert.deepEqual(r.data, { needsTap: true }); assert.equal(r.cookie, "");
+  assert.equal((await v1("GET", "/api/v1/brand/players?externalId=at-1", keyA)).status, 200, "no context applied");
+  await tapStill(token);
+  // The same shopper, but a store session locked to another brand (another vendor): the tap replaces it.
+  const atB = (await verify({ token: await link(keyB, { email }) })).cookie;
+  token = await link(keyA, { email });
+  assert.deepEqual((await verify({ token, auto: true, next: "/" }, atB)).data, { needsTap: true });
+  assert.equal((await state(atB)).brand.id, Bb, "B's store session is untouched");
+  await tapStill(token);
+  // No session.
+  token = await link(keyA, { email });
+  assert.deepEqual((await verify({ token, auto: true, next: "/" })).data, { needsTap: true });
+  await tapStill(token);
+  // An admin link (next=/admin), even when signed in as that account: always the tap.
+  const req = await call("/api/auth/request", { email });
+  token = new URL(req.data.devLink).searchParams.get("token");
+  assert.deepEqual((await verify({ token, auto: true, next: "/admin" }, own)).data, { needsTap: true });
+  // An emailed (non-store) link for the same unlocked account: no tap, the usual "/".
+  assert.deepEqual((await verify({ token, auto: true, next: "/" }, own)).data, { ok: true, next: "/" });
+  assert.equal((await verify({ token }, own)).status, 400, "used up");
+  // ...but not for an unlocked link while this browser holds a store session (it would stay brand-locked).
+  token = new URL((await call("/api/auth/request", { email })).data.devLink).searchParams.get("token");
+  assert.deepEqual((await verify({ token, auto: true, next: "/" }, atA)).data, { needsTap: true });
+  // Only auto: true (the boolean) asks; a used or unknown link is the usual 400.
+  token = await link(keyA, { email });
+  assert.equal((await verify({ token, auto: "true", next: "/" })).status, 200, "a string is an ordinary tap");
+  assert.equal((await verify({ token, auto: true, next: "/" }, atA)).status, 400);
+  assert.equal((await verify({ token: "x".repeat(43), auto: true }, atA)).status, 400);
+});
 // A store session for a shopper email (one-time link from the brand's key, swapped for a session cookie).
 async function storeSession(key, email) {
   const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email });
@@ -1525,23 +1591,49 @@ test("contest deep link pages: the wait page and sign-in page keep only a contes
   assert.equal(wait("?brand=nike"), "/b/nike");
   for (const c of ["https://evil.example", "x#y", "a/b", "a".repeat(65)]) assert.equal(wait(`?brand=nike&contest=${encodeURIComponent(c)}`), "/b/nike", c);
   assert.equal(wait("?contest=c1"), "/play");
-  // /auth/verify: sends the contest id with the token (only after the tap) and follows the server's answer.
-  const verify = async (hash, answer, later = "") => {
-    const loc = { search: "", hash, href: "" }, btn = {}, msg = { appendChild() {} }, sent = [], ev = {}, hidden = [];
+  // /auth/verify: first asks with {auto: true} (no tap when already signed in as that shopper); on {needsTap} shows the
+  // button, sends the contest id with the token on the tap and follows the server's answer.
+  const verify = async (hash, answer, later = "", autoAnswer = { needsTap: true }) => {
+    const loc = { search: "", hash, href: "" }, btn = {}, msg = { textContent: "Tap the button", appendChild() {} }, sent = [], ev = {}, hidden = [];
+    const reply = (a) => ({ ok: a.ok !== false, status: a.ok === false ? 400 : 200, json: async () => a });
     new Function("location", "history", "document", "localStorage", "fetch", "addEventListener", script("verify.html"))(
       loc, { replaceState: (_, __, u) => hidden.push(u) }, { getElementById: (id) => (id === "go" ? btn : msg), createElement: () => ({}) }, { getItem: () => "" },
-      async (url, o) => { sent.push(JSON.parse(o.body)); return { ok: answer.ok !== false, json: async () => answer }; }, (t, fn) => (ev[t] = fn));
+      async (url, o) => { const body = JSON.parse(o.body); sent.push(body); return reply(body.auto ? autoAnswer : answer); }, (t, fn) => (ev[t] = fn));
+    await new Promise((r) => setImmediate(r));
+    const auto = sent.shift();
+    assert.equal(auto?.auto, true, "the page asks once with auto before showing the button");
+    if (autoAnswer.ok === true) { assert.equal(sent.length, 0); return { auto, href: loc.href }; } // signed in with no tap
+    if (autoAnswer.ok === false) { btn.onclick(); return { auto, back: loc.href, error: btn.textContent }; }
+    assert.equal(btn.disabled, false, "the button is back after needsTap"); assert.equal(msg.textContent, "Tap the button");
     // The widget's popup moves this page to another contest before the tap (#contest=<id>; the token stays in the page).
     if (later) { loc.hash = later; ev.hashchange(); assert.deepEqual(hidden, ["/auth/verify", "/auth/verify"]); }
-    assert.equal(sent.length, 0, "nothing is sent before the tap");
+    assert.equal(sent.length, 0, "nothing else is sent before the tap");
     await btn.onclick();
     const href = loc.href;
     if (answer.ok === false) btn.onclick(); // the button is now "Back to the League"
-    return { body: sent[0], href, back: loc.href };
+    return { auto, body: sent[0], href, back: loc.href };
   };
   const tok = "t".repeat(30);
   let r = await verify(`#token=${tok}&brand=nike&contest=c-2_b`, { ok: true, next: "/b/nike#contest=c-2_b" });
+  assert.deepEqual(r.auto, { token: tok, next: "/", contest: "c-2_b", auto: true });
   assert.deepEqual(r.body, { token: tok, next: "/", contest: "c-2_b" }); assert.equal(r.href, "/b/nike#contest=c-2_b");
+  // Already signed in as that shopper: the server's answer to the auto check is followed with no tap.
+  r = await verify(`#token=${tok}&brand=nike&contest=c-2_b`, {}, "", { ok: true, next: "/b/nike#contest=c-2_b" });
+  assert.equal(r.href, "/b/nike#contest=c-2_b");
+  // A used or expired link: the auto check shows the error at once, and the button goes back to the League.
+  r = await verify(`#token=${tok}&brand=nike&contest=c1`, {}, "", { ok: false, error: "This sign-in link has expired" });
+  assert.equal(r.back, "/b/nike#contest=c1"); assert.equal(r.error, "Back to the League");
+  // An admin link (?next=/admin) never asks with auto: only the tap sends it.
+  {
+    const loc = { search: `?token=${tok}&next=/admin`, hash: "", href: "" }, btn = {}, sent = [];
+    new Function("location", "history", "document", "localStorage", "fetch", "addEventListener", script("verify.html"))(
+      loc, { replaceState() {} }, { getElementById: (id) => (id === "go" ? btn : { appendChild() {} }), createElement: () => ({}) }, { getItem: () => "" },
+      async (url, o) => { sent.push(JSON.parse(o.body)); return { ok: true, status: 200, json: async () => ({ ok: true, next: "/admin" }) }; }, () => {});
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sent.length, 0, "an admin link waits for the tap");
+    await btn.onclick();
+    assert.deepEqual(sent, [{ token: tok, next: "/admin" }]); assert.equal(loc.href, "/admin");
+  }
   r = await verify(`#token=${tok}&brand=nike&contest=${encodeURIComponent("https://evil.example")}`, { ok: true, next: "/b/nike" });
   assert.deepEqual(r.body, { token: tok, next: "/" }, "a contest that isn't an id is never sent");
   r = await verify(`#token=${tok}&brand=nike&contest=c1`, { ok: true, next: "/b/nike#contest=c-2_b" }, "#contest=c-2_b");

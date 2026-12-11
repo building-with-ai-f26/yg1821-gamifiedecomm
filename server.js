@@ -1323,6 +1323,28 @@ const routes = {
     limit(`verify:ip:${ctx.ip}`, 150, 15 * 60_000); // same as codes: a class or a store launch shares one Wi-Fi; link tokens are 32 random bytes, so nothing to guess
     const h = auth.hashToken(b.token);
     const t = db.loginTokens[h];
+    // Contest deep link (Batch 5d): the widget's Play passes the contest's id (never a URL). Only a live contest of
+    // this token's brand is used, and only as a #contest= on the brand's own page; anything else is ignored.
+    const storeNext = () => {
+      const cid = typeof b.contest === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(b.contest) ? b.contest : "";
+      const c = cid && db.contests.find((x) => x.id === cid && x.brandId === t.brand && x.status === "live");
+      return `/b/${t.brand}${c ? `#contest=${c.id}` : ""}`;
+    };
+    // No tap when already signed in as that shopper ({auto: true}, sent by the page before it shows the button).
+    // Used only when this browser's player session is already the link's own account, and that session is not locked
+    // to another brand: then nobody can be switched into another account (no login CSRF), so nothing is lost by not
+    // asking. The existing session is kept; the link is used up and its context applied. Anything else (no session,
+    // another account, a store session of another brand, an admin link) answers {needsTap} and leaves the link unused.
+    if (b.auto === true && t && t.exp >= Date.now()) {
+      const same = ctx.user && ctx.sessionHash && b.next !== "/admin" && userByEmail(t.email)?.key === ctx.user.key
+        && (!ctx.brandScope || ctx.brandScope === t.brand);
+      if (!same) return { needsTap: true };
+      delete db.loginTokens[h]; delete db.loginCodes[t.email];
+      if (t.brand && t.ext && db.brands[t.brand]) applyExt(ctx.user, db.brands[t.brand], t.ext);
+      log("signed_in", { user: ctx.user.key, how: t.brand ? "brand store, already signed in" : "link, already signed in", ...(t.brand ? { brandId: t.brand } : {}) });
+      save();
+      return { ok: true, next: t.brand ? storeNext() : "/" };
+    }
     delete db.loginTokens[h]; // one-time use
     if (t) delete db.loginCodes[t.email]; // the emailed code is used up too
     if (!t || t.exp < Date.now()) { save(); fail(400, "This sign-in link has expired or was already used. Request a new one."); }
@@ -1334,11 +1356,7 @@ const routes = {
       log("signed_in", { user: u.key, how: "brand store", brandId: t.brand });
       save();
       ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
-      // Contest deep link (Batch 5d): the widget's Play passes the contest's id (never a URL). Only a live contest of
-      // this token's brand is used, and only as a #contest= on the brand's own page; anything else is ignored.
-      const cid = typeof b.contest === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(b.contest) ? b.contest : "";
-      const c = cid && db.contests.find((x) => x.id === cid && x.brandId === t.brand && x.status === "live");
-      return { ok: true, next: `/b/${t.brand}${c ? `#contest=${c.id}` : ""}` };
+      return { ok: true, next: storeNext() };
     }
     // An admin's link opened from /admin signs in to the admin panel only (its own cookie), leaving any player account in this browser alone.
     const toAdmin = isAdmin(u) && b.next === "/admin";

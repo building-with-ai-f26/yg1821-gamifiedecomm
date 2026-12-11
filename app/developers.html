@@ -68,7 +68,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <table><tr><th>Level</th><th>What your shoppers get</th><th>What you build</th></tr>
 <tr><td><span class="tag lvl">Level 0</span><br><b>Widget only</b></td><td>Your contests and leaderboards on your site; Play opens your League, where shoppers sign in with an email code. Reviews, quiz, streaks, ads and the Rewards Shop all work</td><td>No backend and no API key: paste the <a href="#embed">embed snippet</a> and run everything from the admin panel. Shoppers can tap to claim purchases and referrals in the League until you create a live key</td></tr>
 <tr><td><span class="tag lvl">Level 1</span><br><b>Purchases and coupons</b></td><td>Real orders earn contest points; League coupons work at your checkout</td><td>A catalog sync with <b>your own product ids</b>, purchase reports from your order system, and a coupon check and claim at checkout. <a href="#level1-why">Why all three</a></td></tr>
-<tr><td><span class="tag lvl">Level 2</span><br><b>Shopper sign-in and events</b></td><td>Shoppers already signed in to your store play with one tap, no email code</td><td>A small <a href="#play-url-endpoint">play-url endpoint</a> on your site that calls <code>POST /brand/shoppers/token</code>, plus a <a href="#webhooks">webhook receiver</a> or a daily <a href="#events">events poll</a></td></tr>
+<tr><td><span class="tag lvl">Level 2</span><br><b>Shopper sign-in and events</b></td><td>Shoppers already signed in to your store play with no email code: one tap the first time, then none</td><td>A small <a href="#play-url-endpoint">play-url endpoint</a> on your site that calls <code>POST /brand/shoppers/token</code>, plus a <a href="#webhooks">webhook receiver</a> or a daily <a href="#events">events poll</a></td></tr>
 <tr><td><span class="tag lvl">Level 3</span><br><b>Reporting</b></td><td>Nothing new for shoppers</td><td>Contests, leaderboards, events and stats in your own dashboards and invoices</td></tr></table>
 
 <h3 id="level-matrix">Which endpoints each level adds</h3>
@@ -215,7 +215,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td>404</td><td>Not a coupon of your brand</td></tr></table>
 
 <h2 id="sso">Sign in your shoppers (SSO) <span class="tag req">Level 2</span></h2>
-<p>Without this, Play opens your League and the shopper signs in with an email code. With it, a shopper who is signed in to your store taps <b>Play</b>, then <b>Sign me in</b> once, and plays as themselves, with your own ids for them attached. Two parts:</p>
+<p>Without this, Play opens your League and the shopper signs in with an email code. With it, a shopper who is signed in to your store taps <b>Play</b> and plays as themselves, with your own ids for them attached: the first time they also tap <b>Sign me in</b> once; after that, while they are still signed in to your League in that browser as the same shopper, Play needs no tap. Two parts:</p>
 <ol>
  <li><b>Your server</b> asks us for a one-time sign-in link: <a href="#signin"><code>POST /brand/shoppers/token</code></a>, with the shopper's email and, optionally, your ids for them.</li>
  <li><b>The widget</b> asks your server for that link when the shopper clicks Play, through a small <a href="#play-url-endpoint">play-url endpoint</a> on your own site (or a <a href="#provider">JavaScript function</a>).</li>
@@ -224,7 +224,8 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
   → the widget opens a League tab at once ("Getting you signed in…", so popup blockers allow it)
   → embed.js POSTs {"brand","contestId"} to YOUR endpoint, same origin, with the shopper's own cookies
   → your server checks ITS session, calls POST /api/v1/brand/shoppers/token, answers {"url": "…"}
-  → the tab shows "Sign me in"; one tap; the shopper lands on the contest they clicked
+  → already signed in to your League here as that shopper: straight to the contest they clicked, no tap
+  → otherwise the tab shows "Sign me in"; one tap; the shopper lands on the contest they clicked
 Any error, or no answer in 8 seconds → the tab opens your League's normal sign-in instead</code></pre>
 <h3>Why the link is made at click time</h3>
 <ul>
@@ -232,8 +233,13 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
  <li>A link in the page's HTML can end up in caches, server logs, analytics and browser extensions. A link made on click goes straight from your server to the League tab (in the address's <code>#fragment</code>, which never reaches a server log); it is never in the widget's address and never posted to any other origin.</li>
  <li><b>Never cache a page or response that holds a link</b>: answer with <code>Cache-Control: no-store</code>.</li>
 </ul>
-<h3>Why there is one "Sign me in" tap</h3>
-<p>The link opens a page on our domain with one button; the sign-in happens only when the shopper taps it. This stops two attacks: <b>login CSRF</b> (another site quietly signing a visitor in to someone else's League account, so their play and prizes go to the attacker) and <b>link prefetching</b> (mail scanners, chat previews and browsers that open links in advance would use up a one-time link, or sign in the wrong device). We keep the tap for every brand.</p>
+<h3>Why there is one "Sign me in" tap, and when there is none</h3>
+<p>The link opens a page on our domain with one button; a new sign-in happens only when the shopper taps it. This stops two attacks: <b>login CSRF</b> (another site quietly signing a visitor in to someone else's League account, so their play and prizes go to the attacker) and <b>link prefetching</b> (mail scanners, chat previews and browsers that open links in advance would use up a one-time link, or sign in the wrong device).</p>
+<ul>
+ <li><b>One tap the first time.</b> The tap starts a League session for your brand in that browser.</li>
+ <li><b>No tap when already signed in as the same shopper.</b> Before showing the button, the page checks whether this browser is already signed in to your League as the very account the link is for (by your store session, or the shopper's own League sign-in). Then nobody can be switched into another account, so the link is used at once with no tap: the shopper keeps their session, your ids on the link are saved, and they land on the contest they clicked. If the browser is signed in as anyone else, or not at all, the link is left unused and the button shows as usual.</li>
+ <li><b>One store session per browser.</b> While a browser holds a store session for one brand or vendor, a sign-in from another needs the tap, and that tap <b>replaces</b> the store session in this browser: open League tabs of the first brand switch to the new one. Coming back to the first brand then needs one tap again.</li>
+</ul>
 
 <h3 id="signin"><span class="ep POST">POST</span>/brand/shoppers/token</h3>
 <p>Server to server. Only ask for a link for a shopper your store has signed in and whose email you verified.</p>
@@ -250,7 +256,7 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
 <pre><code>{ "url": "https://credexon-league.onrender.com/auth/verify?token=…", "expiresAt": 1765300900000, "playerId": "plr_3f9a1c2b7d4e5f60" }</code></pre>
 <ul>
  <li><code>playerId</code> is the shopper's <code>plr_…</code> id when they already play at your brand, else <code>null</code> (it never says whether they play at other brands).</li>
- <li><b>When the ids are saved.</b> They ride on the link and are saved on the shopper's account at your brand when they tap <b>Sign me in</b>, not when you ask for the link (the shopper may be new).</li>
+ <li><b>When the ids are saved.</b> They ride on the link and are saved on the shopper's account at your brand when the link signs them in (their <b>Sign me in</b> tap, or at once when they are already signed in as that shopper), not when you ask for the link (the shopper may be new).</li>
  <li><b>Merged per field.</b> Each field you send replaces the stored one; fields you leave out keep their value, so a later link with only a <code>vendorId</code> never erases the <code>externalId</code> your purchases are matched by. <code>metadata</code> is replaced as a whole, and <code>"metadata": {}</code> clears it. An <code>externalId</code> can be changed but not removed.</li>
  <li><b>Change them later without a sign-in</b> with <a href="#context"><code>POST /brand/shoppers/context</code></a>, and read them back with <a href="#player-lookup"><code>GET /brand/players</code></a>.</li>
  <li><b>Where they come back.</b> On <code>player</code> (your current <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code>) in your events, webhooks, coupons and the player lookup, and <code>context</code> (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) on each <a href="#events">event</a> as it was when the event happened. Never on leaderboards, other players' screens, other brands or Credexon's own staff views.</li>
@@ -566,7 +572,7 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
 <div class="note">While the list is <b>empty, any https site can show your widget</b>. It is read-only, but fill the list in before you go live so nobody else can put your League on their pages.</div>
 
 <h3 id="embed-play">Where Play goes, and why not inside your page</h3>
-<p>Play opens <b>your own League</b>, <code>https://credexon-league.onrender.com/b/&lt;brand&gt;</code>, in your brand's colours, fonts and logo, in a new tab or (with <code>data-open="popup"</code>) a popup, straight on the contest the shopper clicked. With <a href="#sso">SSO</a> the shopper is signed in after one tap.</p>
+<p>Play opens <b>your own League</b>, <code>https://credexon-league.onrender.com/b/&lt;brand&gt;</code>, in your brand's colours, fonts and logo, in a new tab or (with <code>data-open="popup"</code>) a popup, straight on the contest the shopper clicked. With <a href="#sso">SSO</a> the shopper is signed in after one tap the first time, and with no tap while still signed in as the same shopper.</p>
 <p>The full game doesn't run inside your page yet, on purpose. Only the read-only widget may be framed: a League inside another site's frame could be overlaid with invisible buttons (clickjacking) to spend a shopper's coins or enter contests, and Safari and Firefox block the cookies a framed sign-in would need, so shoppers would be signed out at random. Quiz answers and timers also stay on our server to keep contests fair. In-page play is being evaluated; tell us if you need it.</p>
 
 <h2 id="marketplaces">Marketplaces, agencies and vendors</h2>

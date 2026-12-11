@@ -17,7 +17,8 @@
 </div>
 <script>
 // The token arrives in the link (?token=, or #token= from the store widget so it never reaches a server log). We only
-// use it when the person taps the button, so email link-scanners that open links automatically can't use up the link.
+// use it when the person taps the button, so email link-scanners that open links automatically can't use up the link,
+// or, with no tap, when this browser is already signed in as that same shopper (a scanner has no such session).
 const params = new URLSearchParams(location.search), hash = new URLSearchParams(location.hash.slice(1));
 const token = hash.get("token") || params.get("token");
 const next = params.get("next") || "/";
@@ -42,18 +43,37 @@ function home() {
 }
 const back = () => (next === "/admin" ? "/admin" : home()); // "Back" after a failed or broken link
 const msg = document.getElementById("msg"), btn = document.getElementById("go");
-if (!token) { msg.textContent = "This link is missing its sign-in code. Request a new link."; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back()); }
-else btn.onclick = async () => {
+// Sends the token. auto: asked before the button shows; the server uses the link only when this browser is already
+// signed in as that same shopper (nobody can be switched into another account), else answers {needsTap} and the link
+// stays unused for the tap. Admin links always wait for the tap.
+const post = (auto) => fetch("/api/auth/verify", { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ token, next, ...(contest ? { contest } : {}), ...(auto ? { auto: true } : {}) }) });
+const done = (data) => (location.href = data.next && data.next !== "/" ? data.next : home()); // back to the brand page the player came from
+function failed(e) {
+  msg.innerHTML = ""; const p = document.createElement("span"); p.className = "err"; p.textContent = e.message; msg.appendChild(p);
+  btn.disabled = false; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back());
+}
+async function tap() {
   btn.disabled = true; msg.textContent = "Signing you in…";
   try {
-    const res = await fetch("/api/auth/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, next, ...(contest ? { contest } : {}) }) });
+    const res = await post(false);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Sign-in failed");
-    location.href = data.next && data.next !== "/" ? data.next : home(); // back to the brand page the player came from
-  } catch (e) {
-    msg.innerHTML = ""; const p = document.createElement("span"); p.className = "err"; p.textContent = e.message; msg.appendChild(p);
-    btn.disabled = false; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back());
-  }
-};
+    done(data);
+  } catch (e) { failed(e); }
+}
+async function auto() {
+  const text = msg.textContent;
+  btn.disabled = true; msg.textContent = "Signing you in…";
+  try {
+    const res = await post(true);
+    const data = await res.json();
+    if (res.ok && data.ok) return done(data);
+    if (!res.ok && res.status === 400) return failed(new Error(data.error || "Sign-in failed")); // expired or used link
+  } catch (e) {} // network trouble: the button still works
+  msg.textContent = text; btn.disabled = false; // needsTap (or anything else): the usual button
+}
+if (!token) { msg.textContent = "This link is missing its sign-in code. Request a new link."; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back()); }
+else { btn.onclick = tap; if (next !== "/admin") auto(); }
 </script>
 </body></html>
