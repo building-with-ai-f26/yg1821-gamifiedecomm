@@ -979,6 +979,168 @@ test("docs embed test page loads embed.js only from a known League (?app= whitel
   }
 });
 
+test("embed.js is served as JavaScript with a short public cache; pages stay no-cache", async () => {
+  const js = await fetch(`${BASE}/embed.js`);
+  assert.equal(js.status, 200);
+  assert.equal(js.headers.get("content-type"), "text/javascript; charset=utf-8");
+  assert.equal(js.headers.get("cache-control"), "public, max-age=300");
+  assert.equal((await fetch(`${BASE}/b/nike`)).headers.get("cache-control"), "no-cache");
+  assert.equal((await fetch(`${BASE}/embed/nike`)).headers.get("cache-control"), "no-cache");
+});
+
+// embed.js in a tiny fake browser page (no real DOM): where the widget goes, mount/destroy, and message checks.
+const EMBED_SRC = fs.readFileSync(path.join(ROOT, "app", "embed.js"), "utf8");
+const LEAGUE = "https://league.test";
+function fakePage({ scriptIn = "body", box = true, readyState = "complete", noBody = false } = {}) {
+  class El {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.nodeType = 1; this.children = []; this.parentNode = null; this.attrs = {}; this.style = {}; this.ev = {}; this.id = ""; }
+    setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; } hasAttribute(k) { return k in this.attrs; }
+    appendChild(c) { return this.insertBefore(c, null); }
+    insertBefore(c, ref) {
+      c.parentNode = this; const i = ref ? this.children.indexOf(ref) : -1; i < 0 ? this.children.push(c) : this.children.splice(i, 0, c);
+      if (c.tagName === "IFRAME") c.contentWindow = { posted: [], postMessage(m, o) { this.posted.push([JSON.parse(JSON.stringify(m)), o]); } };
+      return c;
+    }
+    removeChild(c) { this.children.splice(this.children.indexOf(c), 1); c.parentNode = null; if (c.tagName === "IFRAME") c.contentWindow = null; return c; }
+    contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+    addEventListener(t, fn) { (this.ev[t] ||= []).push(fn); }
+  }
+  const html = new El("html"), head = html.appendChild(new El("head")), body = noBody ? null : html.appendChild(new El("body"));
+  const all = (n) => [n, ...n.children.flatMap(all)];
+  const winEv = {}, docEv = {}, warnings = [], domEvents = [];
+  const document = {
+    documentElement: html, head, body, readyState, currentScript: null,
+    createElement: (t) => new El(t),
+    getElementById: (id) => all(html).find((n) => n.id === id) || null,
+    addEventListener: (t, fn) => (docEv[t] ||= []).push(fn),
+  };
+  const win = {
+    document, URL, Promise, JSON, Object, String, Number, Boolean, Error, console: { warn: (m) => warnings.push(m), error: (e) => warnings.push(String(e)) },
+    location: { href: "https://shop.test/p/1", origin: "https://shop.test", hostname: "shop.test" },
+    dataLayer: [],
+    addEventListener: (t, fn) => (winEv[t] ||= []).push(fn),
+    removeEventListener: (t, fn) => { winEv[t] = (winEv[t] || []).filter((f) => f !== fn); },
+    dispatchEvent: (e) => domEvents.push(e),
+    CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o.detail; } },
+    setTimeout,
+  };
+  win.window = win;
+  if (box) { const b = new El("div"); b.id = "credexon-league"; (body || html).appendChild(b); }
+  const page = {
+    win, document, head, body, warnings, domEvents, winEv,
+    run(attrs = { "data-brand": "nike" }, where = scriptIn) {
+      const s = new El("script"); s.src = `${LEAGUE}/embed.js`;
+      for (const [k, v] of Object.entries(attrs)) s.setAttribute(k, v);
+      (where === "head" ? head : body).appendChild(s);
+      document.currentScript = s;
+      new Function("window", "document", "location", "console", "CustomEvent", "fetch", EMBED_SRC)(win, document, win.location, win.console, win.CustomEvent, undefined);
+      document.currentScript = null;
+      return s;
+    },
+    ready() { document.readyState = "interactive"; (docEv.DOMContentLoaded || []).forEach((f) => f()); },
+    frames: () => all(html).filter((n) => n.tagName === "IFRAME"),
+    message(frame, data, origin = LEAGUE) { (winEv.message || []).slice().forEach((f) => f({ origin, source: frame.contentWindow, data: { source: "credexon", ...data } })); },
+  };
+  return page;
+}
+
+test("embed.js: auto-mount puts the widget in its box, never in <head>", () => {
+  // As today: the box exists.
+  let p = fakePage();
+  p.run({ "data-brand": "nike", "data-play-url-endpoint": "/credexon/play-url" });
+  let [f] = p.frames();
+  assert.equal(p.frames().length, 1);
+  assert.equal(f.parentNode.id, "credexon-league");
+  assert.equal(f.src, `${LEAGUE}/embed/nike?ref=shop.test&origin=https%3A%2F%2Fshop.test`);
+  assert.equal(p.winEv.message.length, 1);
+  // No box, script in <body>: just before the script.
+  p = fakePage({ box: false });
+  const s = p.run();
+  assert.equal(p.body.children.indexOf(p.frames()[0].parentNode), p.body.children.indexOf(s) - 1, "box goes just before the script");
+  // No box, script in <head> while the page loads: waits, then uses the box if it appeared, else the end of <body>.
+  p = fakePage({ box: false, scriptIn: "head", readyState: "loading" });
+  p.run();
+  assert.equal(p.frames().length, 0, "nothing mounted into <head>");
+  const late = p.document.createElement("div"); late.id = "credexon-league"; p.body.appendChild(late);
+  p.ready();
+  assert.equal(p.frames()[0].parentNode, late);
+  p = fakePage({ box: false, scriptIn: "head", readyState: "loading" });
+  p.run({ "data-brand": "nike", "data-target": "league-here" });
+  p.ready();
+  assert.equal(p.frames()[0].parentNode.parentNode, p.body, "appended to <body>");
+  assert.equal(p.head.children.filter((n) => n.tagName === "DIV").length, 0);
+  // No box and no <body> at all: a console warning, nothing in <head>.
+  p = fakePage({ box: false, scriptIn: "head", noBody: true });
+  p.run();
+  assert.equal(p.frames().length, 0);
+  assert.match(p.warnings.join(" "), /no <body>/);
+});
+
+test("embed.js: loading twice reuses the API and doesn't add a second widget", () => {
+  const p = fakePage();
+  p.run();
+  const CL = p.win.CredexonLeague, mount = CL.mount;
+  p.run();
+  assert.equal(p.win.CredexonLeague, CL); assert.equal(CL.mount, mount);
+  assert.equal(p.frames().length, 1); assert.equal(p.winEv.message.length, 1);
+  // A script without data-brand only sets up the API.
+  const q = fakePage({ box: false }); q.run({});
+  assert.equal(typeof q.win.CredexonLeague.mount, "function"); assert.equal(q.frames().length, 0);
+});
+
+test("embed.js: mount() widgets only hear their own iframe; destroy() removes the iframe and listener", async () => {
+  const p = fakePage({ box: false });
+  p.run({});
+  const CL = p.win.CredexonLeague;
+  const a = p.document.createElement("div"), b = p.document.createElement("div"); p.body.appendChild(a); p.body.appendChild(b);
+  const wa = CL.mount(a, { brand: "nike", evil: "x", getPlayUrl: ({ contestId }) => `${LEAGUE}/auth/verify?token=${contestId}-${"t".repeat(24)}` });
+  const wb = CL.mount(b, { brand: "apple" });
+  const [fa, fb] = p.frames();
+  assert.equal(fa.parentNode, a); assert.match(fb.src, /\/embed\/apple\?/);
+  assert.equal(p.winEv.message.length, 2);
+  const gotA = [], gotB = [], all = [];
+  const offA = wa.on("play_click", (d) => gotA.push(d.contestId));
+  wa.on("*", (d) => all.push(d.type));
+  wb.on("play_click", (d) => gotB.push(d.contestId));
+  p.message(fa, { type: "play_click", contestId: "c1" });
+  p.message(fb, { type: "play_click", contestId: "c2" });
+  p.message(fa, { type: "play_click", contestId: "evil" }, "https://evil.test"); // wrong origin
+  p.message({ contentWindow: {} }, { type: "play_click", contestId: "other" }); // another window
+  assert.deepEqual(gotA, ["c1"]); assert.deepEqual(gotB, ["c2"]); assert.deepEqual(all, ["play_click"]);
+  // The page-wide DOM event and GTM push still happen.
+  assert.equal(p.domEvents.filter((e) => e.type === "credexon:event").length, 2);
+  assert.deepEqual(p.win.dataLayer.map((x) => x.event), ["credexon_play_click", "credexon_play_click"]);
+  p.message(fa, { type: "height", height: 512 }); assert.equal(fa.style.height, "512px"); assert.notEqual(fb.style.height, "512px");
+  // ready → config to the exact League origin; this widget's own getPlayUrl answers its play requests.
+  p.message(fa, { type: "ready" });
+  assert.deepEqual(fa.contentWindow.posted.at(-1), [{ type: "config", signIn: true, source: "credexon" }, LEAGUE]);
+  p.message(fb, { type: "ready" });
+  assert.equal(fb.contentWindow.posted.at(-1)[0].signIn, false, "the other widget has no link source");
+  p.message(fa, { type: "play_request", rid: "r1", contestId: "c9" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fa.contentWindow.posted.at(-1), [{ type: "play_url", rid: "r1", url: `${LEAGUE}/auth/verify?token=c9-${"t".repeat(24)}`, source: "credexon" }, LEAGUE]);
+  offA();
+  p.message(fa, { type: "play_click", contestId: "c3" });
+  assert.deepEqual(gotA, ["c1"], "off() stops the listener");
+  // update(): a new brand reloads the same iframe.
+  wa.update({ brand: "glowcart" });
+  assert.equal(p.frames()[0], fa); assert.match(fa.src, /\/embed\/glowcart\?/);
+  // destroy(): iframe and message listener gone; mounting again on the same box replaces the widget.
+  wb.destroy(); wb.destroy();
+  assert.equal(p.frames().length, 1); assert.equal(b.children.length, 0); assert.equal(p.winEv.message.length, 1);
+  assert.equal(CL._frames.length, 1); assert.equal(CL._mounted.length, 1);
+  const wa2 = CL.mount(a, { brand: "nike" });
+  assert.equal(p.frames().length, 1); assert.equal(p.winEv.message.length, 1);
+  wa2.destroy();
+  assert.equal(p.frames().length, 0); assert.equal(p.winEv.message.length, 0); assert.equal(CL._mounted.length, 0);
+  // Bad input never throws on the client's page.
+  assert.doesNotThrow(() => CL.mount(null, { brand: "nike" }).destroy());
+  const bad = CL.mount(a, { brand: "Nike!" });
+  assert.equal(p.frames().length, 0, "an invalid brand mounts nothing");
+  bad.update({ brand: "nike" }); assert.equal(p.frames().length, 1);
+  bad.destroy();
+});
+
 test("super admin: only Credexon super admins see all brands, with no player emails", async () => {
   for (const [who, cookie, want] of [["signed out", null, 401], ["player", alice, 403], ["brand admin, not super", brandAdmin, 403], ["on the super list but not an admin", notAdminSuper, 403]]) {
     assert.equal((await call("/api/super/overview", null, cookie)).status, want, who);

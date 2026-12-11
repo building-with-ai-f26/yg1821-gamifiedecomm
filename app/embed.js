@@ -2,7 +2,9 @@
  *   <div id="credexon-league"></div>
  *   <script src="https://credexon-league.onrender.com/embed.js" data-brand="nike" async></script>
  * Options:
- *   data-target              id of the box (default "credexon-league").
+ *   data-target              id of the box (default "credexon-league"). If there is no such box: a script inside <body>
+ *                            puts the widget just before itself; a script in <head> waits for the page, looks again,
+ *                            and otherwise adds the widget at the end of <body> (it never goes into <head>).
  *   data-play-url-endpoint   (recommended) a URL on YOUR site, same origin as this page (a path like "/credexon/play-url"
  *                            or a full URL; other origins are refused). When a shopper clicks Play, the widget opens a
  *                            League tab at once and this script POSTs JSON {brand, contestId} to the endpoint with the
@@ -14,72 +16,187 @@
  *                            load and never renewed; prefer data-play-url-endpoint.
  * JS: window.CredexonLeague.setPlayUrlProvider(fn) — fn({brand, contestId}) returns the link (or {url}) or a Promise of
  *   it; it is used instead of the endpoint. Pass null to remove it.
+ * Single-page apps (React, Vue, Next.js...): load this script WITHOUT data-brand (it then only sets up the API), and
+ *   var w = CredexonLeague.mount(el, options)   el: an element or its id. options mirror the data- attributes:
+ *       { brand: "nike", playUrlEndpoint: "/credexon/play-url", playUrl: "<older one-time link>",
+ *         getPlayUrl: function ({brand, contestId}) { return link or {url} or a Promise of it } }  (this widget only)
+ *   var off = w.on("play_click", function (d) {...})   event types: ready, view, play_click, or "*" for all; off() stops.
+ *   w.update({ brand: "apple" })                         changes options (a new brand reloads the widget).
+ *   w.destroy()                                          removes the widget and its listener; call it when the view goes.
+ *   React:   useEffect(() => { const w = CredexonLeague.mount(ref.current, { brand: "nike" }); return () => w.destroy(); }, []);
+ *   Vue 3:   onMounted(() => { w = CredexonLeague.mount(box.value, { brand: "nike" }) }); onBeforeUnmount(() => w.destroy());
+ *   Next.js: the React code in a "use client" component, with <Script src=".../embed.js" /> from next/script.
+ *   Full copy-paste examples, with a loader that waits for this script: docs/demo/embed-spa.html.
+ *   Mounting again into the same element replaces its widget; loading this script twice reuses the first copy.
  * The link is never put in the widget's address; it goes to the widget only by postMessage to its exact origin, and only
  * a link to this League's /auth/verify page is accepted. The shopper still taps "Sign me in" once.
  * The widget shows the brand's live contests and leaderboards; "Play" opens the League in a new tab.
- * Every widget event is sent to the page as a "credexon:event" DOM event and, if Google Tag Manager is present,
- * pushed to window.dataLayer as credexon_<type> (ready, view, play_click). */
+ * Every widget event goes to on() listeners, to the page as a "credexon:event" DOM event and, if Google Tag Manager is
+ * present, to window.dataLayer as credexon_<type> (ready, view, play_click). Each widget accepts messages only from
+ * its own iframe. */
 (function () {
   var s = document.currentScript;
-  if (!s) return;
-  var brand = s.getAttribute("data-brand") || "";
-  var origin = new URL(s.src).origin;
-  var box = document.getElementById(s.getAttribute("data-target") || "credexon-league");
-  if (!box) { box = document.createElement("div"); s.parentNode.insertBefore(box, s); }
-  var legacy = s.getAttribute("data-play-url") || "";
-  var endpoint = "", ep = s.getAttribute("data-play-url-endpoint");
-  if (ep) {
-    try { var u = new URL(ep, location.href); if (u.origin === location.origin) endpoint = u.href; } catch (x) {}
-    if (!endpoint && window.console) console.warn("Credexon League: data-play-url-endpoint must be on this site's own origin; ignored.");
-  }
   var CL = window.CredexonLeague = window.CredexonLeague || {};
-  CL._frames = CL._frames || [];
-  if (!CL.setPlayUrlProvider) CL.setPlayUrlProvider = function (fn) {
-    CL._provider = typeof fn === "function" ? fn : null;
-    for (var i = 0; i < CL._frames.length; i++) CL._frames[i]();
-  };
-  var f = document.createElement("iframe");
-  // ref: the site's name for UTM tags; origin: where the widget may send its messages (it checks this itself too).
-  f.src = origin + "/embed/" + encodeURIComponent(brand) + "?ref=" + encodeURIComponent(location.hostname) + "&origin=" + encodeURIComponent(location.origin);
-  f.title = "Credexon League";
-  f.loading = "lazy";
-  f.setAttribute("scrolling", "no");
-  f.style.cssText = "width:100%;border:0;display:block;min-height:280px;background:transparent";
-  box.appendChild(f);
-  function post(m) { m.source = "credexon"; if (f.contentWindow) f.contentWindow.postMessage(m, origin); }
-  function hasSource() { return Boolean(CL._provider || endpoint || legacy); }
-  function tell() { post({ type: "config", signIn: hasSource() }); } // tells the widget whether Play can ask for a link
-  CL._frames.push(tell);
-  f.addEventListener("load", tell);
-  function linkOf(v) { return typeof v === "string" ? v : v && typeof v.url === "string" ? v.url : ""; }
-  function isSignInLink(v) { return typeof v === "string" && v.length < 1000 && v.indexOf(origin + "/auth/verify?token=") === 0; }
-  function getLink(cid) {
-    var ctx = { brand: brand, contestId: cid };
-    if (typeof Promise === "undefined") return null;
-    if (CL._provider) return Promise.resolve().then(function () { return CL._provider(ctx); }).then(linkOf);
-    if (endpoint && window.fetch) {
-      return fetch(endpoint, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(ctx) })
-        .then(function (r) { if (!r.ok) throw new Error("endpoint " + r.status); return r.json(); }).then(linkOf);
+  if (!CL.mount) {
+    if (!s || !s.src) { if (window.console) console.warn("Credexon League: load embed.js with a plain <script src> tag."); return; }
+    setUp(CL, new URL(s.src).origin);
+  }
+  if (s && s.src && s.hasAttribute("data-brand") && CL._auto) CL._auto(s);
+
+  function setUp(CL, scriptOrigin) {
+    CL.version = 2;
+    CL._origin = scriptOrigin;
+    CL._frames = CL._frames || []; // one "tell" function per widget (setPlayUrlProvider re-tells them all)
+    CL._mounted = CL._mounted || [];
+    if (!CL.setPlayUrlProvider) CL.setPlayUrlProvider = function (fn) {
+      CL._provider = typeof fn === "function" ? fn : null;
+      for (var i = 0; i < CL._frames.length; i++) CL._frames[i]();
+    };
+    // Options and the data- attribute each one comes from. Later options (popup, layout, contest...) are added here,
+    // checked in clean() and, if the widget page needs them, put in frameUrl().
+    var ATTRS = { brand: "data-brand", playUrlEndpoint: "data-play-url-endpoint", playUrl: "data-play-url" };
+    var JS_ONLY = { getPlayUrl: 1 };
+    function warn(m) { if (window.console) console.warn("Credexon League: " + m); }
+    function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+    // Whitelist every option: anything unknown or of the wrong type is dropped.
+    function clean(r) {
+      var o = { brand: "", playUrlEndpoint: "", playUrl: "", getPlayUrl: null };
+      if (typeof r.brand === "string" && /^[a-z0-9-]{1,80}$/.test(r.brand)) o.brand = r.brand;
+      else warn("a brand id is needed (data-brand or options.brand), like \"nike\".");
+      if (typeof r.playUrl === "string") o.playUrl = r.playUrl;
+      if (typeof r.getPlayUrl === "function") o.getPlayUrl = r.getPlayUrl;
+      if (r.playUrlEndpoint) {
+        try { var u = new URL(String(r.playUrlEndpoint), location.href); if (u.origin === location.origin) o.playUrlEndpoint = u.href; } catch (x) {}
+        if (!o.playUrlEndpoint) warn("data-play-url-endpoint (playUrlEndpoint) must be on this site's own origin; ignored.");
+      }
+      return o;
     }
-    if (legacy) { var once = legacy; legacy = ""; tell(); return Promise.resolve(once); } // one-time link: use it once
-    return null;
+    function unmount(el) { for (var i = CL._mounted.length - 1; i >= 0; i--) if (CL._mounted[i].el === el) CL._mounted[i].handle.destroy(); }
+    function mountedOn(el) { for (var i = 0; i < CL._mounted.length; i++) if (CL._mounted[i].el === el) return true; return false; }
+
+    // made: true/false for a <script data-brand> widget (true = this script made the box), undefined for mount().
+    function mountAt(el, options, origin, made) {
+      var off = function () {};
+      var inert = { destroy: off, on: function () { return off; }, update: function () { return inert; } };
+      if (typeof el === "string") el = document.getElementById(el);
+      if (!el || el.nodeType !== 1) { warn("mount() needs an element or the id of one."); return inert; }
+      unmount(el); // one widget per box
+      var raw = {}, o, f = null, src = "", legacy = "", listeners = [], gone = false, handle;
+      function set(n) {
+        for (var k in n) if (has(n, k) && (has(ATTRS, k) || has(JS_ONLY, k))) raw[k] = n[k];
+        o = clean(raw);
+        if (has(n, "playUrl")) legacy = o.playUrl;
+      }
+      function post(m) { m.source = "credexon"; if (f && f.contentWindow) f.contentWindow.postMessage(m, origin); }
+      function hasSource() { return Boolean(o.getPlayUrl || CL._provider || o.playUrlEndpoint || legacy); }
+      function tell() { post({ type: "config", signIn: hasSource() }); } // tells the widget whether Play can ask for a link
+      // ref: the site's name for UTM tags; origin: where the widget may send its messages (it checks this itself too).
+      function frameUrl() { return origin + "/embed/" + encodeURIComponent(o.brand) + "?ref=" + encodeURIComponent(location.hostname) + "&origin=" + encodeURIComponent(location.origin); }
+      function render() {
+        if (!o.brand) { drop(); return; }
+        var want = frameUrl();
+        if (f && want === src) { tell(); return; }
+        if (!f) {
+          f = document.createElement("iframe");
+          f.title = "Credexon League";
+          f.loading = "lazy";
+          f.setAttribute("scrolling", "no");
+          f.style.cssText = "width:100%;border:0;display:block;min-height:280px;background:transparent";
+          f.addEventListener("load", tell);
+          f.src = src = want;
+          el.appendChild(f);
+        } else f.src = src = want;
+      }
+      function drop() { if (f && f.parentNode) f.parentNode.removeChild(f); f = null; src = ""; }
+      function linkOf(v) { return typeof v === "string" ? v : v && typeof v.url === "string" ? v.url : ""; }
+      function isSignInLink(v) { return typeof v === "string" && v.length < 1000 && v.indexOf(origin + "/auth/verify?token=") === 0; }
+      function getLink(cid) {
+        var ctx = { brand: o.brand, contestId: cid }, fn = o.getPlayUrl || CL._provider;
+        if (typeof Promise === "undefined") return null;
+        if (fn) return Promise.resolve().then(function () { return fn(ctx); }).then(linkOf);
+        if (o.playUrlEndpoint && window.fetch) {
+          return fetch(o.playUrlEndpoint, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(ctx) })
+            .then(function (r) { if (!r.ok) throw new Error("endpoint " + r.status); return r.json(); }).then(linkOf);
+        }
+        if (legacy) { var once = legacy; legacy = ""; tell(); return Promise.resolve(once); } // one-time link: use it once
+        return null;
+      }
+      function answer(d) {
+        var rid = String(d.rid || "").replace(/[^\w-]/g, "").slice(0, 40);
+        var cid = String(d.contestId || "").replace(/[^\w-]/g, "").slice(0, 64);
+        function fail() { post({ type: "play_url", rid: rid, url: "" }); }
+        var p = null;
+        try { p = getLink(cid); } catch (x) {}
+        if (!p) return fail();
+        p.then(function (v) { if (isSignInLink(v)) post({ type: "play_url", rid: rid, url: v }); else fail(); }, fail);
+      }
+      function emit(d) {
+        var type = String(d.type || "").replace(/[^\w-]/g, "").slice(0, 40), list = listeners.slice();
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].type !== type && list[i].type !== "*") continue;
+          try { list[i].fn(d); } catch (x) { if (window.console) console.error(x); }
+        }
+        try { window.dispatchEvent(new CustomEvent("credexon:event", { detail: d })); } catch (x) {}
+        if (window.dataLayer && window.dataLayer.push) window.dataLayer.push({ event: "credexon_" + type, credexon: d });
+      }
+      function onMessage(e) {
+        var d = e.data;
+        // Only this widget's own iframe, from the League's origin (other widgets on the page have their own listener).
+        if (!f || e.origin !== origin || e.source !== f.contentWindow || !d || d.source !== "credexon") return;
+        if (d.type === "height") { var h = Number(d.height); if (h > 0 && h < 20000) f.style.height = h + "px"; return; }
+        if (d.type === "play_request") { answer(d); return; }
+        if (d.type === "ready") tell();
+        emit(d);
+      }
+      handle = {
+        on: function (type, fn) {
+          if (gone || typeof type !== "string" || typeof fn !== "function") return off;
+          var l = { type: type, fn: fn };
+          listeners.push(l);
+          return function () { for (var i = listeners.length - 1; i >= 0; i--) if (listeners[i] === l) listeners.splice(i, 1); };
+        },
+        update: function (n) { if (!gone && n && typeof n === "object") { set(n); render(); } return handle; },
+        destroy: function () {
+          if (gone) return;
+          gone = true; listeners = [];
+          window.removeEventListener("message", onMessage);
+          drop();
+          for (var i = CL._frames.length - 1; i >= 0; i--) if (CL._frames[i] === tell) CL._frames.splice(i, 1);
+          for (var j = CL._mounted.length - 1; j >= 0; j--) if (CL._mounted[j].handle === handle) CL._mounted.splice(j, 1);
+          if (made && el.parentNode) el.parentNode.removeChild(el); // a box this script made itself
+        }
+      };
+      set(options && typeof options === "object" ? options : {});
+      CL._frames.push(tell);
+      CL._mounted.push({ el: el, handle: handle, auto: typeof made === "boolean" }); // auto: from a <script data-brand> tag
+      window.addEventListener("message", onMessage);
+      render();
+      return handle;
+    }
+
+    CL.mount = function (el, options) { return mountAt(el, options, CL._origin); };
+    // The <script data-brand> tag: mount into its box, as before.
+    CL._auto = function (s) {
+      var origin = new URL(s.src).origin, opts = {}, id = s.getAttribute("data-target") || "credexon-league";
+      for (var k in ATTRS) if (s.hasAttribute(ATTRS[k])) opts[k] = s.getAttribute(ATTRS[k]);
+      // A single-page app that swapped the page without destroy(): drop script-made widgets whose box has left the page.
+      for (var i = CL._mounted.length - 1; i >= 0; i--) {
+        var m = CL._mounted[i];
+        if (m.auto && !document.documentElement.contains(m.el)) m.handle.destroy();
+      }
+      function go(box, made) { if (!mountedOn(box)) mountAt(box, opts, origin, made); } // loaded twice: keep the first
+      var box = document.getElementById(id);
+      if (box) return go(box, false);
+      if (document.body && s.parentNode && document.body.contains(s)) {
+        box = document.createElement("div"); box.id = id; s.parentNode.insertBefore(box, s); return go(box, true);
+      }
+      function place() {
+        var b = document.getElementById(id);
+        if (b) return go(b, false);
+        if (!document.body) return warn("no element with id \"" + id + "\" and no <body> to put the widget in.");
+        b = document.createElement("div"); b.id = id; document.body.appendChild(b); go(b, true);
+      }
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", place); else place();
+    };
   }
-  function answer(d) {
-    var rid = String(d.rid || "").replace(/[^\w-]/g, "").slice(0, 40);
-    var cid = String(d.contestId || "").replace(/[^\w-]/g, "").slice(0, 64);
-    function fail() { post({ type: "play_url", rid: rid, url: "" }); }
-    var p = null;
-    try { p = getLink(cid); } catch (x) {}
-    if (!p) return fail();
-    p.then(function (v) { if (isSignInLink(v)) post({ type: "play_url", rid: rid, url: v }); else fail(); }, fail);
-  }
-  window.addEventListener("message", function (e) {
-    var d = e.data;
-    if (e.origin !== origin || e.source !== f.contentWindow || !d || d.source !== "credexon") return;
-    if (d.type === "height") { var h = Number(d.height); if (h > 0 && h < 20000) f.style.height = h + "px"; return; }
-    if (d.type === "play_request") { answer(d); return; }
-    if (d.type === "ready") tell();
-    try { window.dispatchEvent(new CustomEvent("credexon:event", { detail: d })); } catch (x) {}
-    if (window.dataLayer && window.dataLayer.push) window.dataLayer.push({ event: "credexon_" + d.type, credexon: d });
-  });
 })();

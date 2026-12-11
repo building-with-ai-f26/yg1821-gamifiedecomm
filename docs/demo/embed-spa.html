@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Embed in a single-page app · Credexon League</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#1d1d1f}
+code,pre{background:#f3f3f6;border-radius:6px}pre{padding:12px;overflow:auto;font-size:13px}
+button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.slot{border:1px dashed #bbb;border-radius:10px;padding:8px;margin:8px 0;min-height:40px}
+#log{font:12px Menlo,monospace;background:#111;color:#cfe;padding:10px;border-radius:8px;min-height:60px;white-space:pre-wrap}
+</style>
+</head><body>
+<h1>Embed in a single-page app</h1>
+<p>Tries <code>CredexonLeague.mount()</code>, <code>on()</code>, <code>update()</code> and <code>destroy()</code> the way a React, Vue or
+Next.js site would use them. Address options: <code>?app=http://localhost:3000</code> (which League: the live one (default), staging,
+or localhost / 127.0.0.1 with a port), <code>?brand=nike</code>, <code>?brand2=apple</code>.</p>
+
+<div class="row">
+  <button id="mountA">Mount A</button><button id="destroyA">Destroy A</button><button id="swapA">Update A to the other brand</button>
+  <button id="mountB">Mount B</button><button id="destroyB">Destroy B</button>
+  <button id="route">"Route change": destroy both, as a router's cleanup would</button>
+</div>
+<p id="count"></p>
+<h3>Widget A</h3><div class="slot" id="slotA"></div>
+<h3>Widget B</h3><div class="slot" id="slotB"></div>
+<h3>Events</h3>
+<div id="log"></div>
+
+<h2>Copy-paste snippets</h2>
+<p>Load the script once, <b>without</b> <code>data-brand</code> (with it, the script also mounts a widget by itself). This loader
+adds the script if it isn't on the page yet and waits for it:</p>
+<pre><code>// credexon.js
+const SRC = "https://credexon-league.onrender.com/embed.js";
+export function loadCredexon() {
+  if (window.CredexonLeague &amp;&amp; window.CredexonLeague.mount) return Promise.resolve(window.CredexonLeague);
+  return new Promise((resolve, reject) =&gt; {
+    let s = document.querySelector(`script[src="${SRC}"]`);
+    if (!s) { s = document.createElement("script"); s.src = SRC; s.async = true; document.head.appendChild(s); }
+    s.addEventListener("load", () =&gt; resolve(window.CredexonLeague));
+    s.addEventListener("error", reject);
+  });
+}</code></pre>
+
+<h3>React</h3>
+<pre><code>import { useEffect, useRef } from "react";
+import { loadCredexon } from "./credexon";
+
+export function CredexonLeagueWidget({ brand }) {
+  const box = useRef(null);
+  useEffect(() =&gt; {
+    let widget = null, gone = false;
+    loadCredexon().then((CL) =&gt; {
+      if (gone) return; // the component left before the script loaded
+      widget = CL.mount(box.current, { brand, playUrlEndpoint: "/credexon/play-url" });
+      widget.on("play_click", (e) =&gt; console.log("Play", e.contestId));
+    });
+    return () =&gt; { gone = true; if (widget) widget.destroy(); }; // removes the iframe and its listener
+  }, [brand]);
+  return &lt;div ref={box} /&gt;;
+}</code></pre>
+
+<h3>Vue 3</h3>
+<pre><code>&lt;script setup&gt;
+import { ref, onMounted, onBeforeUnmount } from "vue";
+import { loadCredexon } from "./credexon";
+const props = defineProps({ brand: String });
+const box = ref(null);
+let widget = null, gone = false;
+onMounted(async () =&gt; {
+  const CL = await loadCredexon();
+  if (!gone) widget = CL.mount(box.value, { brand: props.brand, playUrlEndpoint: "/credexon/play-url" });
+});
+onBeforeUnmount(() =&gt; { gone = true; if (widget) widget.destroy(); });
+&lt;/script&gt;
+&lt;template&gt;&lt;div ref="box" /&gt;&lt;/template&gt;</code></pre>
+
+<h3>Next.js (App Router)</h3>
+<pre><code>"use client"; // app/components/CredexonLeague.jsx: the React component above works as it is.
+// The script only runs in the browser (useEffect), so server rendering just outputs the empty box.
+// Or load the script with next/script in your layout and mount in useEffect:
+//   import Script from "next/script";
+//   &lt;Script src="https://credexon-league.onrender.com/embed.js" strategy="afterInteractive" /&gt;
+// loadCredexon() above then finds that script and waits for it.</code></pre>
+
+<p>Your own sign-in link maker for one widget: <code>getPlayUrl: ({ brand, contestId }) =&gt; fetch(...).then(r =&gt; r.json())</code>
+(it must answer a League <code>/auth/verify?token=</code> link, or <code>{ url }</code>). Events: <code>ready</code>, <code>view</code>,
+<code>play_click</code>, or <code>"*"</code> for all; <code>on()</code> returns a function that stops listening.</p>
+
+<script>
+const q = new URLSearchParams(location.search);
+// Only a known League may be loaded: this page runs ${app}/embed.js, so any other ?app= would run someone else's script here.
+function pickApp(v) {
+  const LIVE = "https://credexon-league.onrender.com";
+  const APPS = [LIVE, "https://credexon-league-staging.onrender.com"];
+  if (APPS.indexOf(v) >= 0) return v;
+  if (/^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}$/.test(v || "")) return v;
+  return LIVE;
+}
+const app = pickApp(q.get("app"));
+const okBrand = (v, d) => (/^[a-z0-9-]{1,80}$/.test(v || "") ? v : d);
+const brands = [okBrand(q.get("brand"), "nike"), okBrand(q.get("brand2"), "apple")];
+const $ = (id) => document.getElementById(id);
+const log = (t) => { $("log").textContent += t + "\n"; };
+let A = null, B = null, aBrand = brands[0];
+function count() {
+  const CL = window.CredexonLeague;
+  $("count").textContent = `iframes on this page: ${document.querySelectorAll("iframe").length} · widgets mounted: ${CL && CL._mounted ? CL._mounted.length : 0}`;
+}
+function mount(name, el, brand) {
+  const w = window.CredexonLeague.mount(el, { brand, playUrlEndpoint: "/credexon/play-url" });
+  w.on("*", (e) => log(`${name} (${e.brand}): ${e.type} ${e.contestId || ""}`));
+  log(`${name}: mounted ${brand}`); count();
+  return w;
+}
+function loadCredexon() {
+  if (window.CredexonLeague && window.CredexonLeague.mount) return Promise.resolve(window.CredexonLeague);
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script"); s.src = `${app}/embed.js`; s.async = true;
+    s.onload = () => resolve(window.CredexonLeague); s.onerror = reject; document.head.appendChild(s);
+  });
+}
+loadCredexon().then(() => {
+  log(`embed.js loaded from ${app}`);
+  $("mountA").onclick = () => { A = mount("A", $("slotA"), aBrand); };
+  $("mountB").onclick = () => { B = mount("B", $("slotB"), brands[1]); };
+  $("destroyA").onclick = () => { if (A) A.destroy(); A = null; log("A: destroyed"); count(); };
+  $("destroyB").onclick = () => { if (B) B.destroy(); B = null; log("B: destroyed"); count(); };
+  $("swapA").onclick = () => { aBrand = aBrand === brands[0] ? brands[1] : brands[0]; if (A) { A.update({ brand: aBrand }); log(`A: updated to ${aBrand}`); } };
+  // What a router does on a page change: the component's cleanup calls destroy(), then its box leaves the page.
+  $("route").onclick = () => {
+    if (A) A.destroy(); if (B) B.destroy(); A = B = null;
+    for (const id of ["slotA", "slotB"]) $(id)?.replaceChildren();
+    log("route change: both destroyed"); count();
+  };
+  count();
+}, () => log(`couldn't load ${app}/embed.js`));
+</script>
+</body></html>

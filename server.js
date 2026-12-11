@@ -2370,7 +2370,7 @@ async function startQuiz(u, c, ctx) {
 }
 
 // ---------- HTTP server ----------
-const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
+const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
 
 // What a paused brand refuses (423). Reading, signing in, finishing a quiz already started and the store's coupons still work.
 const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/quiz/start", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem", "POST /api/games/play"]);
@@ -2558,7 +2558,9 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
   }
   fs.readFile(full, (err, data) => {
     if (err) { res.writeHead(404); return res.end("Not found"); }
-    send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": "no-cache" });
+    // embed.js runs on clients' sites on every page view: browsers may keep it 5 minutes (a fix still reaches everyone fast).
+    const cache = url.pathname === "/embed.js" ? "public, max-age=300" : "no-cache";
+    send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": cache });
   });
 });
 
