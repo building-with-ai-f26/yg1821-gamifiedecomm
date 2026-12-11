@@ -515,11 +515,12 @@ const cleanTheme = (t = {}) => ({
 // One Credexon coins wallet per brand: each brand runs League on its own site, so coins, coupons, the VIP pass,
 // the login streak and the daily ad count belong to that brand. A player's first visit to a brand opens its wallet
 // with the welcome coins.
-function walletOf(u, B) {
+// ext: the client's own ids for this shopper (store sign-in, Batch 3), put on a new wallet before its first event.
+function walletOf(u, B, ext) {
   u.wallets ??= {};
   if (!u.wallets[B.id]) {
     markUser(u);
-    u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [], openedAt: Date.now() };
+    u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [], openedAt: Date.now(), ...(ext ? { ext } : {}) };
     indexUser(u);
     moveCoins(u, B, WELCOME_COINS, "welcome", "Welcome bonus");
     log("wallet_opened", { user: u.key, brandId: B.id, coins: WELCOME_COINS });
@@ -571,20 +572,25 @@ setInterval(() => { const r = checkLedger(); if (r.mismatches.length) { console.
 // Look-ups re-check the player itself, so an extra entry can never show the wrong player.
 let idx = null;
 function index() {
-  if (!idx) { idx = { email: new Map(), brand: new Map(), contest: new Map() }; for (const u of Object.values(db.users)) indexUser(u); }
+  if (!idx) { idx = { email: new Map(), brand: new Map(), contest: new Map(), ext: new Map() }; for (const u of Object.values(db.users)) indexUser(u); }
   return idx;
 }
 function indexUser(u) {
   if (!idx) return;
   const add = (m, id) => { let s = m.get(id); if (!s) m.set(id, (s = new Set())); s.add(u.key); };
   if (u.email) idx.email.set(u.email, u.key);
-  for (const b of Object.keys(u.wallets || {})) add(idx.brand, b);
+  for (const [b, W] of Object.entries(u.wallets || {})) {
+    add(idx.brand, b);
+    if (W.ext?.externalId) { let m = idx.ext.get(b); if (!m) idx.ext.set(b, (m = new Map())); m.set(W.ext.externalId, u.key); } // brandId -> externalId -> user key
+  }
   for (const c of Object.keys(u.joined || {})) add(idx.contest, c);
 }
 const usersIn = (m, id) => { const out = []; for (const k of index()[m].get(id) || []) if (db.users[k]) out.push(db.users[k]); return out; };
 const brandPlayers = (B) => usersIn("brand", B.id).filter((u) => u.wallets?.[B.id]);
 const contestPlayers = (c) => usersIn("contest", c.id).filter((u) => u.joined[c.id]);
 function userByEmail(email) { const u = db.users[index().email.get(email)]; return u && u.email === email ? u : null; }
+// The player a brand knows by its own user id (externalId), looked up only among that brand's players.
+function userByExternalId(B, id) { const u = db.users[index().ext.get(B.id)?.get(id)]; return u?.wallets?.[B.id]?.ext?.externalId === id ? u : null; }
 // Names never come from the email (Dec 9 QA, L-02): a new player is "Player 12345" until they pick a name. Players who
 // signed up before that still have the part of their email before the @ stored as their name; publicName() shows them
 // as "Player 12345" too (nothing stored changes), until they pick a name in My Profile.
@@ -907,12 +913,17 @@ function track(type, d) {
   if (!brandId || !db.brands[brandId] || !Array.isArray(db.track)) return;
   db.trackSeq = Math.max(db.trackSeq || 0, db.track.at(-1)?.seq || 0) + 1;
   const { user, brandId: _b, ...data } = d;
-  const ev = { seq: db.trackSeq, t: Date.now(), type: name, brandId, user: user || null, data };
+  // The shopper's client context at this brand, as it is now: later sign-ins don't change what an old event says.
+  const ext = user && db.users[user]?.wallets?.[brandId]?.ext;
+  const ev = { seq: db.trackSeq, t: Date.now(), type: name, brandId, user: user || null, data, ...(ext ? { ext: extView(ext) } : {}) };
   keepLog("track", ev);
   const B = db.brands[brandId];
   if (B.api?.webhookUrl && (B.api.webhookEvents || DEFAULT_HOOK_EVENTS).includes(name)) deliver(B, publicEvent(B, ev));
 }
-function publicPlayer(B, key) { const u = key && db.users[key]; return u ? { id: playerId(B, u.key), email: u.email, name: u.name } : null; }
+function publicPlayer(B, key) {
+  const u = key && db.users[key], externalId = u?.wallets?.[B.id]?.ext?.externalId;
+  return u ? { id: playerId(B, u.key), email: u.email, name: u.name, ...(externalId ? { externalId } : {}) } : null;
+}
 function publicEvent(B, ev) {
   const { note, code, ...rest } = ev.data;
   let data = { ...rest, ...(note !== undefined ? { reward: note } : {}), ...(code ? { code } : {}) };
@@ -921,7 +932,50 @@ function publicEvent(B, ev) {
     data = { contestId: c?.id, name: c?.name, endedAt: c?.endedAt, how: ev.data.how,
       winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: w.name, coins: w.coins, reward: w.note || "", code: w.code || null, player: publicPlayer(B, w.user) })) };
   }
-  return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, player: publicPlayer(B, ev.user), data };
+  return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, player: publicPlayer(B, ev.user), context: ev.ext || null, data };
+}
+// ---- Client context (Batch 3): the brand's own ids for a shopper, sent with a store sign-in link ----
+// externalId (the client's user id), vendorId, adminId and up to 10 metadata fields. Kept on the one-time login token
+// (the player may not exist yet) and put on that brand's wallet only at sign-in (W.ext). Only that brand ever sees it:
+// in its API answers, events and webhooks. Never on leaderboards, other players' pages, /super or other brands.
+const EXT_ID = /^[A-Za-z0-9_.:@-]{1,80}$/, EXT_KEY = /^[A-Za-z0-9_.-]{1,40}$/;
+function extId(v, name) {
+  if (v === undefined || v === null || v === "") return undefined;
+  if (Number.isSafeInteger(v) && v >= 0) v = String(v); // numeric user ids are common
+  if (typeof v !== "string" || !EXT_ID.test(v)) fail(400, `${name} must be 1-80 characters: letters, numbers and _ . : @ - only`);
+  return v;
+}
+// Returns { externalId?, vendorId?, adminId?, metadata? }, or null when the call sent none of them. Bad input is 400.
+function cleanExt(b) {
+  const out = {};
+  for (const k of ["externalId", "vendorId", "adminId"]) { const v = extId(b[k], k); if (v !== undefined) out[k] = v; }
+  if (b.metadata !== undefined && b.metadata !== null) {
+    const m = b.metadata;
+    if (typeof m !== "object" || Array.isArray(m)) fail(400, "metadata must be an object of up to 10 fields");
+    const entries = Object.entries(m);
+    if (entries.length > 10) fail(400, "metadata can have at most 10 fields");
+    for (const [k, v] of entries) {
+      if (!EXT_KEY.test(k) || k === "__proto__") fail(400, `metadata field names must be 1-40 characters: letters, numbers and _ . - only (${k.slice(0, 40)})`);
+      if (typeof v === "string") { if (v.length > 200) fail(400, `metadata.${k}: text can be at most 200 characters`); }
+      else if (!(typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)))) fail(400, `metadata.${k} must be text, a number or true/false`);
+    }
+    if (entries.length) out.metadata = Object.fromEntries(entries);
+  }
+  return Object.keys(out).length ? out : null;
+}
+const extView = ({ externalId, vendorId, adminId, metadata }) => ({ externalId: externalId ?? null, vendorId: vendorId ?? null, adminId: adminId ?? null, metadata: metadata ?? {} });
+// Sign-in from a store link that carried client context: it replaces what that brand's wallet held (opened now if new).
+// An externalId that another of this brand's players got in the meantime stays with them (the rest is still applied).
+function applyExt(u, B, ext) {
+  ext = { ...ext };
+  if (ext.externalId) { const other = userByExternalId(B, ext.externalId); if (other && other.key !== u.key) { delete ext.externalId; log("ext_conflict", { brandId: B.id }); } }
+  if (!Object.keys(ext).length) return walletOf(u, B);
+  const W = u.wallets?.[B.id];
+  if (!W) return walletOf(u, B, { ...ext, updatedAt: Date.now() });
+  markUser(u);
+  W.ext = { ...ext, updatedAt: Date.now() };
+  indexUser(u);
+  return W;
 }
 
 // ---- Webhooks: signed POST to the brand's URL, retried after 1, 5 and 30 minutes ----
@@ -1009,8 +1063,9 @@ const v1Routes = {
     const amount = money(b.amount);
     let u = null;
     if (b.playerId) u = brandPlayers(B).find((x) => playerId(B, x.key) === String(b.playerId)) || null;
+    else if (b.externalId !== undefined && b.externalId !== null && b.externalId !== "") u = userByExternalId(B, extId(b.externalId, "externalId")); // the client's own user id, this brand's players only
     else { // only this brand's players: an email that plays only at other brands is "no player" (never reveal other brands' shoppers)
-      const email = auth.normalizeEmail(b.email) || fail(400, "email or playerId is required");
+      const email = auth.normalizeEmail(b.email) || fail(400, "email, playerId or externalId is required");
       u = userByEmail(email); if (!u?.wallets?.[B.id]) u = null;
     }
     if (b.couponCode && !findCoupon(B, b.couponCode)) fail(404, "couponCode isn't a coupon of this brand");
@@ -1065,16 +1120,22 @@ const v1Routes = {
   },
 
   // Sign a shopper in from the brand's store: returns a one-time link (15 min) that opens the brand's League signed in.
+  // Optional client context (externalId, vendorId, adminId, metadata) rides on the link and is put on this brand's
+  // wallet when the shopper signs in. playerId comes back when the shopper already plays at this brand (else null).
   "POST /api/v1/brand/shoppers/token": (q, b, ctx) => {
     const B = ctx.brand;
     const email = auth.normalizeEmail(b.email) || fail(400, "email is required");
     if (ADMIN_EMAILS.has(email) || brandAdminOf(email)) fail(403, "Admin accounts can't be signed in through the API");
-    if (ctx.apiTest) return { url: `${APP_URL}/b/${B.id}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS, test: true };
+    const ext = cleanExt(b);
+    const u = userByEmail(email), here = u?.wallets?.[B.id] ? u : null; // other brands' shoppers stay unknown
+    if (ext?.externalId) { const other = userByExternalId(B, ext.externalId); if (other && other !== here) fail(409, "externalId already belongs to another of your players"); }
+    const pid = here ? playerId(B, here.key) : null;
+    if (ctx.apiTest) return { url: `${APP_URL}/b/${B.id}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS, playerId: pid, test: true };
     const token = auth.newToken();
-    db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS, brand: B.id };
+    db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS, brand: B.id, ...(ext ? { ext } : {}) };
     log("api_signin_link", { brandId: B.id });
     save();
-    return { url: `${APP_URL}/auth/verify?token=${token}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS };
+    return { url: `${APP_URL}/auth/verify?token=${token}`, expiresAt: Date.now() + auth.LOGIN_TOKEN_TTL_MS, playerId: pid };
   },
 
   "GET /api/v1/brand/contests": (q, b, ctx) => ({ contests: brandContests(ctx.brand).map(apiContest) }),
@@ -1202,6 +1263,7 @@ const routes = {
     if (!t || t.exp < Date.now()) { save(); fail(400, "This sign-in link has expired or was already used. Request a new one."); }
     const u = userByEmail(t.email) || newUser(t.email);
     if (t.brand) { // made by a brand's store through the client API: a player session for that brand only
+      if (t.ext && db.brands[t.brand]) applyExt(u, db.brands[t.brand], t.ext); // the client's ids, on this brand's wallet only
       const session = auth.newToken();
       setSession(auth.hashToken(session), { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS, brand: t.brand });
       log("signed_in", { user: u.key, how: "brand store", brandId: t.brand });

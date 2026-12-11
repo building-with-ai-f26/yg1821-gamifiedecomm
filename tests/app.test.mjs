@@ -1276,6 +1276,85 @@ test("the one-time cleanup removes only the 7 named test accounts, with their se
   assert.deepEqual([after.appleGames, after.glowGames], [["spin", "scratch"], undefined], "v16: only Apple gets the instant games");
   assert.ok(!after.winners.includes(tKey) && after.winners.includes(kKey));
 });
+test("client context on store sign-in: ids land on that brand's wallet only, stamp events, find purchases (Batch 3)", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "nike")).data.key;
+  const testKey = (await call("/api/admin/api/key/new", { test: true }, admin, "nike")).data.key;
+  const amazonKey = (await call("/api/admin/api/key/new", {}, admin, "amazon")).data.key;
+  const tok = (k, body) => v1("POST", "/api/v1/brand/shoppers/token", k, body);
+  const signIn = async (t) => (await call("/api/auth/verify", { token: new URL(t.data.url).searchParams.get("token") })).cookie;
+  // Bad input: 400 with a clear message, nothing made.
+  const email = "ctx-shopper@test.local";
+  for (const bad of [{ externalId: "has space" }, { externalId: "x".repeat(81) }, { vendorId: "v/1" }, { adminId: { a: 1 } }, { metadata: [1] }, { metadata: "x" },
+    { metadata: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`k${i}`, i])) }, { metadata: { "bad key": 1 } }, { metadata: { ["k".repeat(41)]: 1 } },
+    { metadata: { a: "x".repeat(201) } }, { metadata: { a: { b: 1 } } }, { metadata: { a: null } }]) {
+    const r = await tok(key, { email, ...bad });
+    assert.equal(r.status, 400, JSON.stringify(bad)); assert.ok(r.data.error.length > 10, r.data.error);
+  }
+  const ctx = { externalId: "cust-1", vendorId: "v-9", adminId: "seller@shop.example", metadata: { tier: "gold", visits: 3, vip: true } };
+  // A test key checks and answers, but changes nothing: its link signs no one in and stores no context.
+  const dry = await tok(testKey, { email, ...ctx });
+  assert.equal(dry.status, 200); assert.equal(dry.data.test, true); assert.equal(dry.data.playerId, null);
+  assert.ok(!new URL(dry.data.url).searchParams.get("token"), "no sign-in token from a test key");
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-0", externalId: "cust-1", productId: (await state(null, "nike")).products[0].id })).data.player, false);
+  // Live key: a new shopper, so no playerId yet. Sign-in opens the nike wallet with the context.
+  const t1 = await tok(key, { email, ...ctx });
+  assert.equal(t1.status, 200, JSON.stringify(t1.data)); assert.equal(t1.data.playerId, null, "no player at this brand yet");
+  const shopper = await signIn(t1);
+  const mine = await state(shopper, "nike");
+  assert.ok(!JSON.stringify(mine).includes("cust-1") && !JSON.stringify(mine).includes("seller@shop.example"), "not even the shopper's own page shows the client's ids");
+  assert.equal((await tok(key, { email })).data.playerId, mine.me.pid, "playerId once the shopper plays here");
+  // Events at nike carry the context (and the player's current externalId); every other brand sees none of it.
+  const feed = (await v1("GET", "/api/v1/brand/events?limit=500&types=player.registered", key)).data.events;
+  const reg = feed.find((e) => e.player?.id === mine.me.pid);
+  assert.ok(reg, "player.registered for the shopper");
+  assert.deepEqual(reg.context, { ...ctx, metadata: ctx.metadata });
+  assert.equal(reg.player.externalId, "cust-1");
+  const others = feed.filter((e) => e.player?.id !== mine.me.pid);
+  assert.ok(others.every((e) => e.context === null || e.context.externalId !== "cust-1"), "other players' events don't carry it");
+  // A second nike player with their own id; a purchase by externalId credits only the right one.
+  const other = await signIn(await tok(key, { email: "ctx-other@test.local", externalId: "cust-2" }));
+  const id = (await call("/api/admin/contest", { name: "Ctx Purchases", days: 3, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 10 }], scoring: { purchase: 7 }, quiz: { enabled: false } }, admin, "nike"));
+  assert.equal(id.status, 200, JSON.stringify(id.data));
+  const cid = (await state(admin, "nike")).contests.find((c) => c.name === "Ctx Purchases").id;
+  for (const ck of [shopper, other]) assert.equal((await call("/api/join", { contestId: cid }, ck, "nike")).status, 200);
+  const productId = (await state(null, "nike")).products[0].id;
+  const p = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-1", externalId: "cust-1", productId, amount: 5 });
+  assert.equal(p.status, 200, JSON.stringify(p.data)); assert.equal(p.data.player, true);
+  assert.deepEqual(p.data.credited, [{ contestId: cid, points: 7 }]);
+  assert.equal((await state(shopper, "nike")).me.joined[cid].points, 7, "the right player got the points");
+  assert.equal((await state(other, "nike")).me.joined[cid].points, 0, "the other player didn't");
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-2", externalId: "bad id", productId })).status, 400);
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-3", externalId: "nobody", productId })).data.player, false);
+  const purchased = (await v1("GET", `/api/v1/brand/events?limit=500&types=purchase.recorded`, key)).data.events.find((e) => e.data.orderId === "CTX-1");
+  assert.equal(purchased.context.vendorId, "v-9", "the purchase event is stamped with the vendor");
+  // Another brand: the id finds no one, and its feed, stats and the shopper's page there show none of the context.
+  const amazonProduct = (await state(null, "amazon")).products[0].id;
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", amazonKey, { orderId: "CTX-A", externalId: "cust-1", productId: amazonProduct })).data.player, false);
+  const amazonFeed = JSON.stringify((await v1("GET", "/api/v1/brand/events?limit=500", amazonKey)).data);
+  for (const s of ["cust-1", "v-9", "seller@shop.example", "gold"]) assert.ok(!amazonFeed.includes(s), `amazon's events never show ${s}`);
+  const amazonToken = await tok(amazonKey, { email });
+  assert.equal(amazonToken.data.playerId, null, "amazon can't tell the shopper plays at nike");
+  // The same id at another brand is that brand's own business (no clash across brands).
+  assert.equal((await tok(amazonKey, { email: "ctx-amazon@test.local", externalId: "cust-1" })).status, 200);
+  // Nowhere else: other players' pages, leaderboards, the brand admin and /super.
+  const seen = JSON.stringify([await state(alice, "nike"), (await call("/api/admin/overview", null, admin, "nike")).data,
+    (await call("/api/super/overview", null, admin)).data, (await call("/api/super/brand?id=nike", null, admin)).data]);
+  for (const s of ["cust-1", "v-9", "seller@shop.example"]) assert.ok(!seen.includes(s), `${s} isn't shown outside the brand's API`);
+  // One id per player at a brand: another email can't take it.
+  assert.equal((await tok(key, { email: "ctx-thief@test.local", externalId: "cust-1" })).status, 409);
+  assert.equal((await tok(key, { email, externalId: "cust-1" })).status, 200, "the owner can sign in with it again");
+  // A later sign-in replaces the context; old events keep the vendor they had.
+  await signIn(await tok(key, { email, externalId: "cust-1", vendorId: "v-10" }));
+  await call("/api/checkin", {}, shopper, "nike");
+  const all = (await v1("GET", "/api/v1/brand/events?limit=500", key)).data.events.filter((e) => e.player?.id === mine.me.pid);
+  assert.equal(all.find((e) => e.type === "player.registered").context.vendorId, "v-9", "old events keep their vendor");
+  assert.equal(all.at(-1).context.vendorId, "v-10", JSON.stringify(all.at(-1)));
+  assert.deepEqual(all.at(-1).context.metadata, {}, "the new sign-in sent no metadata");
+  // A test key never changes the stored context.
+  assert.equal((await tok(testKey, { email, externalId: "cust-test" })).data.playerId, mine.me.pid);
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-4", externalId: "cust-test", productId })).data.player, false);
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-5", externalId: "cust-1", productId })).data.player, true);
+});
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));
