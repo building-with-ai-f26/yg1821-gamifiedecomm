@@ -1700,10 +1700,13 @@ function newBrandDraft(b) {
     theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
     productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
 }
+const IMPORT_MAX = 200;
+// Header cells are matched with case, spaces, _ and - ignored ("Time Zone", "time_zone", "External ID" all work); the
+// client's "vendor id" is our externalId. Any other header is 400, so a misspelt column can't quietly fall back to a default.
+const IMPORT_COLS = { name: "name", industry: "industry", market: "market", currency: "currency", timezone: "timeZone", externalid: "externalId", vendorid: "externalId" };
+const importCol = (h) => String(h).trim().toLowerCase().replace(/[\s_-]+/g, "");
 // CSV for the vendor import: commas, double quotes ("" inside quotes is one "), line breaks inside quotes, CRLF, a
 // leading BOM. Returns rows of cells (not trimmed). An unclosed quote is 400.
-const IMPORT_MAX = 200;
-const IMPORT_COLS = { name: "name", industry: "industry", market: "market", currency: "currency", timezone: "timeZone", time_zone: "timeZone", externalid: "externalId", external_id: "externalId" };
 function parseCsv(text) {
   const src = String(text ?? "").replace(/^\uFEFF/, "");
   const rows = []; let row = [], cell = "", quoted = false;
@@ -1748,7 +1751,9 @@ const superRoutes = {
   "POST /api/super/brands/import": (_, b, ctx) => {
     const rows = parseCsv(b.csv);
     if (!rows.length) fail(400, "Paste a CSV with a header line: name,industry,market,currency,timeZone,externalId");
-    const header = rows[0].map((h) => IMPORT_COLS[h.trim().toLowerCase()] || null);
+    const header = rows[0].map((h) => importCol(h) ? (IMPORT_COLS[importCol(h)] || fail(400, `Unknown column "${h.trim().slice(0, 40)}" in the header: use name, industry, market, currency, timeZone, externalId`)) : null);
+    const twice = header.find((k, j) => k && header.indexOf(k) !== j);
+    if (twice) fail(400, `The header has the ${twice} column twice`);
     if (!header.includes("name") || !header.includes("industry")) fail(400, "The header line needs at least name and industry");
     const data = rows.slice(1).map((cells, i) => ({ line: i + 2, cells })).filter((r) => r.cells.some((c) => c.trim()));
     if (!data.length) fail(400, "No vendor rows under the header");
@@ -1757,10 +1762,10 @@ const superRoutes = {
       const rec = {};
       header.forEach((k, j) => { if (k) rec[k] = String(cells[j] ?? "").trim(); });
       try {
-        if (cells.length > header.length && cells.slice(header.length).some((c) => c.trim())) fail(400, "More values than header columns (check commas and quotes)");
+        if (cells.some((c, j) => !header[j] && c.trim())) fail(400, "More values than header columns (check commas and quotes)");
         if (!rec.industry) fail(400, "industry is required");
         const B = newBrandDraft(rec);
-        return { line, name: B.name, id: B.id, externalId: B.externalId || null, B };
+        return { line, name: B.name, id: B.id, externalId: B.externalId || null, market: B.market, currency: B.currency, timeZone: B.timeZone, B };
       } catch (e) {
         if (!(e instanceof HttpError)) throw e;
         return { line, name: rec.name || "", error: e.message };

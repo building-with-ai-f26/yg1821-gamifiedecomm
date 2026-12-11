@@ -2360,6 +2360,23 @@ test("bulk vendor import in /super: dry run, per-row checks, clashes reported, s
   assert.equal((await imp({ csv: 'name,industry\n"Open,Retail' })).status, 400, "unclosed quote");
   assert.equal((await imp({ csv: "name,industry\n" })).status, 400, "no rows");
   assert.equal((await imp({})).status, 400);
+  // The dry run shows the market, currency and time zone each brand would get, defaults included.
+  assert.deepEqual(dry.filter((r) => r.status === "would_create").map((r) => [r.market, r.currency, r.timeZone]),
+    [["the United Kingdom", "GBP", "Europe/London"], ["the United States", "USD", "America/New_York"], ["the United States", "USD", "America/New_York"]]);
+  // Spreadsheet-style headers work; an unknown or misspelt column is refused (it would otherwise fall back to a default).
+  const styled = await imp({ csv: "Name,Industry,Market,Currency,Time Zone,Vendor ID\nHeader Style,Retail,,inr,Asia/Kolkata,HS-1", dryRun: true });
+  assert.equal(styled.status, 200, JSON.stringify(styled.data));
+  assert.deepEqual((({ id, externalId, currency, timeZone }) => [id, externalId, currency, timeZone])(styled.data.results[0]), ["header-style", "HS-1", "INR", "Asia/Kolkata"]);
+  assert.equal((await imp({ csv: "name,industry,External_ID\nHeader Style,Retail,HS-1", dryRun: true })).data.results[0].externalId, "HS-1");
+  for (const head of ["name,industry,timezon", "name,industry,Vendor", "name,industry,timeZone,TZ"]) {
+    const bad = await imp({ csv: head + "\nHeader Bad,Retail,Europe/London", dryRun: true });
+    assert.equal(bad.status, 400, head); assert.match(bad.data.error, /Unknown column "(timezon|Vendor|TZ)"/, head);
+  }
+  const twice = await imp({ csv: "name,industry,timeZone,time_zone\nHeader Twice,Retail,Europe/London,Asia/Kolkata", dryRun: true });
+  assert.equal(twice.status, 400); assert.match(twice.data.error, /timeZone column twice/);
+  // A blank header cell is fine (a trailing comma), but a value under it is refused on that row, never dropped.
+  const blank = (await imp({ csv: "name,,industry,\nBlank Ok,,Retail,\nBlank Bad,Europe/London,Retail,", dryRun: true })).data.results;
+  assert.deepEqual(blank.map((r) => r.status), ["would_create", "refused"]); assert.match(blank[1].error, /More values/);
   // Only super admins: not signed in, not players, not staff who aren't super admins, not brand admins.
   assert.equal((await imp({ csv, dryRun: true }, "")).status, 401, "not signed in");
   for (const [who, cookie] of [["player", alice], ["staff, not super", brandAdmin], ["super list, not staff", notAdminSuper]])
@@ -2377,4 +2394,15 @@ test("storage and boards: no unmarked changes, no stale leaderboards", async () 
   await new Promise((r) => setTimeout(r, 300));
   assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
   assert.equal((await call("/api/health")).data.staleBoards, 0, "see [boards] stale lines above: a change to a board without touchBoard()");
+});
+test("/super Export CSV: text that starts like a formula is written as text (CSV injection)", () => {
+  const src = fs.readFileSync(path.join(ROOT, "app/super.html"), "utf8").match(/^function csvCell\(v\) \{.*\}$/m)?.[0];
+  assert.ok(src, "csvCell in app/super.html");
+  const csvCell = new Function(`${src}; return csvCell;`)();
+  for (const bad of ['=HYPERLINK("http://x","Acme")', "+1+1", "-2+3", "@SUM(A1)", "\tTab", "\rCR"])
+    assert.equal(csvCell(bad), `"'${bad.replace(/"/g, '""')}"`, bad);
+  assert.equal(csvCell("Acme Shoes"), '"Acme Shoes"');
+  assert.equal(csvCell('Say "hi"'), '"Say ""hi"""');
+  assert.equal(csvCell(-5), '"-5"', "numbers stay numbers");
+  assert.equal(csvCell(null), '""');
 });

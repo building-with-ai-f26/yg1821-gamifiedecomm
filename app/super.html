@@ -265,7 +265,8 @@ function importCard() {
   const r = importResult;
   const st = { would_create: '<span class="tag live">would add</span>', created: '<span class="tag live">added</span>', refused: '<span class="tag bad">refused</span>' };
   return `<div class="card noprint"><h2>Import vendors</h2>
-  <p class="mut" style="margin-top:-4px">Paste a CSV, up to 200 rows. Header: <code>name,industry,market,currency,timeZone,externalId</code> (only name and industry are required; currency USD, GBP or INR; time zone like Europe/London; externalId is the client's vendor id).
+  <p class="mut" style="margin-top:-4px">Paste a CSV, up to 200 rows. Header: <code>name,industry,market,currency,timeZone,externalId</code> (only name and industry are required; currency USD, GBP or INR; time zone like Europe/London; externalId is the client's vendor id; an unknown column is refused).
+    Empty market, currency and time zone become the United States, USD and America/New_York: check them in the table before you import.
     Brand ids come from the names: a name or vendor id that's already taken, or on two rows, is refused and shown below, never renamed. No admins are invited and no emails are sent.</p>
   <textarea id="imp-csv" rows="6" style="width:100%;background:#0d0f1e;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px;font-family:ui-monospace,monospace;font-size:12px" placeholder="name,industry,market,currency,timeZone,externalId&#10;Acme Shoes,Footwear,the United Kingdom,GBP,Europe/London,V-1001" oninput="importCsv=this.value">${esc(importCsv)}</textarea>
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
@@ -274,8 +275,8 @@ function importCard() {
     <label class="mut"><input type="checkbox" id="imp-keys"> Also make one test API key (crx_test_) per new brand, shown once</label></div>
   ${r ? `<p style="margin:12px 0 6px">${r.dryRun ? "Check only, nothing changed:" : "Imported:"} <b>${r.ok}</b> ${r.dryRun ? "would be added" : "added"}, <b>${r.refused}</b> refused, of ${r.rows} rows.
     ${r.results.some((x) => x.testKey) ? '<span class="tag bad">Copy the test keys now: they are not shown again.</span>' : ""}</p>
-  <table><thead><tr><th class="n">Line</th><th>Name</th><th>Brand id</th><th>Vendor id</th><th>Result</th><th>Why / test key</th></tr></thead><tbody>
-  ${r.results.map((x) => `<tr><td class="n">${x.line}</td><td>${esc(x.name)}</td><td>${esc(x.id || "")}</td><td>${esc(x.externalId || "")}</td><td>${st[x.status] || esc(x.status)}</td>
+  <table><thead><tr><th class="n">Line</th><th>Name</th><th>Brand id</th><th>Vendor id</th><th>Market</th><th>Currency</th><th>Time zone</th><th>Result</th><th>Why / test key</th></tr></thead><tbody>
+  ${r.results.map((x) => `<tr><td class="n">${x.line}</td><td>${esc(x.name)}</td><td>${esc(x.id || "")}</td><td>${esc(x.externalId || "")}</td><td>${esc(x.market || "")}</td><td>${esc(x.currency || "")}</td><td>${esc(x.timeZone || "")}</td><td>${st[x.status] || esc(x.status)}</td>
     <td style="white-space:normal">${x.error ? esc(x.error) : x.testKey ? `<code>${esc(x.testKey)}</code>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</div>`;
 }
 async function runImport(dryRun) {
@@ -310,8 +311,11 @@ const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Client's vendor id", 
   ["Plan", (b) => b.usage.plan], ["Month", (b) => b.usage.month], ["Active players this month", (b) => b.usage.activePlayers], ["Quiz plays this month", (b) => b.usage.quizPlays],
   ["AI cost USD this month", (b) => b.usage.aiCostUSD], ["Errors 7d", (b) => b.health.errors7d], ["Rate-limited 7d", (b) => b.health.rateLimited7d], ["Paused", (b) => b.paused ? "yes" : "no"],
   ["Last activity (UTC)", (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""]];
+// One CSV cell. Text that starts with = + - @, a tab or a carriage return gets a leading ' so Excel and Sheets show it
+// as text instead of running it as a formula (brand names come from client vendor lists). Numbers are left as they are.
+function csvCell(v) { const t = String(v ?? ""); return `"${(typeof v !== "number" && /^[=+\-@\t\r]/.test(t) ? "'" + t : t).replace(/"/g, '""')}"`; }
 function exportCsv() {
-  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const cell = csvCell;
   const val = (b, k) => typeof k === "function" ? k(b) : b[k];
   const csv = [CSV_COLS.map((c) => cell(c[0])).join(","), ...O.brands.map((b) => CSV_COLS.map((c) => cell(val(b, c[1]))).join(","))].join("\n");
   const a = document.createElement("a");
