@@ -230,7 +230,7 @@ tr.demo td{opacity:.6}
 <script>
 // ---------- State & helpers ----------
 let D = null;                 // latest /api/state payload
-let ME = null;                // signed-in player's id (the server knows who you are from your sign-in cookie)
+let ME = null;                // signed-in player's per-brand id (pid; the server knows who you are from your sign-in cookie)
 let identified = null;        // PostHog: identify by player id, never by email
 let activeId = null, detailTab = "prizes", shopTab = "earn", shopCat = "All";
 const PS = {};                // per-product UI state (open panel, stars picked)
@@ -286,7 +286,7 @@ async function refresh() {
   // Live contests first (soonest-ending first); ended ones after, most recently ended first.
   D.contests.sort((a, b) => (a.status === "live") !== (b.status === "live") ? (a.status === "live" ? -1 : 1)
     : a.status === "live" ? a.endsAt - b.endsAt : b.endsAt - a.endsAt);
-  ME = D.me ? D.me.key : null;
+  ME = D.me ? D.me.pid : null;
   if (ME && identified !== ME) { try { posthog.identify(ME, { name: D.me.name }); } catch (e) {} identified = ME; }
   render();
   if (ME && checkedIn !== ME) { checkedIn = ME; checkIn(); }

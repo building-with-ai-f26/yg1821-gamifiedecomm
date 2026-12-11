@@ -68,6 +68,12 @@ async function player(email) {
   return (await call("/api/auth/verify", { token })).cookie;
 }
 const me = async (cookie) => (await call("/api/state", null, cookie)).data.me;
+// The page never gets the internal user key (Batch 0c), so tests that need it read it from the saved database.
+async function userKey(email) {
+  await new Promise((r) => setTimeout(r, 200)); // saves are written in batches
+  const users = PG ? (await pgQuery("select data from app_row where kind = 'user'")).rows.map((r) => r.data) : Object.values(readFileDb(DB_FILE).users);
+  return users.find((u) => u.email === email)?.key || assert.fail(`no saved user ${email}`);
+}
 // A contest launched by the admin for one test (no demo players, so ranks are predictable).
 async function launch(admin, name, extra = {}) {
   const r = await call("/api/admin/contest", { name, days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 300 }, { upTo: 2, coins: 100 }], scoring: { review: 10, rating: 3 }, quiz: { enabled: false }, ...extra }, admin);
@@ -201,7 +207,8 @@ test("purchases and referrals count once per product, so they can't be repeated 
 });
 test("coin ledger: welcome, entry fee, prize and redemption each write one line, and the check finds no mismatch", async () => {
   const ledgy = await player("ledgy@test.local");
-  const key = (await me(ledgy)).key; // opens the wallet: welcome coins
+  await me(ledgy); // opens the wallet: welcome coins
+  const key = await userKey("ledgy@test.local");
   const id = await launch(admin, "Ledger Test", { entry: { type: "coins", fee: 20 }, scoring: { purchase: 10 }, prizes: [{ upTo: 1, coins: 50 }] });
   assert.equal((await call("/api/join", { contestId: id }, ledgy)).status, 200);
   await call("/api/action", { type: "purchase", productId: (await call("/api/state")).data.products[3].id }, ledgy);
@@ -723,6 +730,78 @@ test("client API: store sign-in link opens only that brand's League; admins refu
   assert.equal(st.brand.id, "reformation", "a store session stays in its brand");
   assert.equal((await call("/api/auth/verify", { token })).status, 400, "one-time link");
 });
+// A store session for a shopper email (one-time link from the brand's key, swapped for a session cookie).
+async function storeSession(key, email) {
+  const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  return (await call("/api/auth/verify", { token: new URL(t.data.url).searchParams.get("token") })).cookie;
+}
+test("store sessions act only on their brand: no other brand's contests, quizzes or admin panel; normal sessions unaffected (Batch 0a)", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "nike")).data.key;
+  const email = "scoped@test.local";
+  const normal = await player(email); // the same shopper's own sign-in (not from a store)
+  const store = await storeSession(key, email);
+  const nike = await state(null, "nike"), amazon = await state(null, "amazon");
+  const nikeId = nike.contests.find((c) => c.status === "live" && c.entry.type === "free").id;
+  const amazonId = amazon.contests.find((c) => c.status === "live" && c.entry.type === "free").id;
+  const only = new RegExp(`This sign-in is for ${nike.brand.name} only`);
+  // X-Brand / ?brand can't move the store session to another brand.
+  const st = await state(store, "amazon");
+  assert.equal(st.brand.id, "nike", "the store's brand wins over X-Brand");
+  assert.equal((await call("/api/state?brand=amazon", null, store)).data.brand.id, "nike", "and over ?brand");
+  assert.equal(st.me.key, undefined, "the internal user key is never sent to the page (0c)");
+  assert.match(st.me.pid, /^plr_/);
+  // Another brand's contest is refused, whatever brand the page names.
+  for (const brand of [undefined, "amazon", "nike"]) {
+    const r = await call("/api/join", { contestId: amazonId }, store, brand);
+    assert.equal(r.status, 403, `join with X-Brand ${brand}`); assert.match(r.data.error, only);
+  }
+  assert.equal((await call("/api/quiz/start", { contestId: quizId }, store, "glowcart")).status, 403, "no quiz at another brand");
+  assert.equal((await call("/api/join", { contestId: nikeId }, store, "amazon")).status, 200, "its own brand works");
+  // Check-in sent with another brand's X-Brand still lands on the store's brand wallet.
+  assert.equal((await call("/api/checkin", {}, store, "amazon")).status, 200);
+  assert.ok((await state(normal, "nike")).me.streak.last, "nike's streak moved");
+  assert.equal((await state(normal, "amazon")).me.streak.last, null, "amazon's didn't");
+  // A quiz the shopper opened at another brand in their own session can't be played from the store session.
+  assert.equal((await call("/api/join", { contestId: quizId }, normal)).status, 200);
+  const qz = (await call("/api/quiz/start", { contestId: quizId }, normal)).data;
+  assert.ok(qz.quizId, JSON.stringify(qz));
+  assert.equal((await call("/api/quiz/next", { quizId: qz.quizId, index: 0 }, store)).status, 403);
+  assert.equal((await call("/api/quiz/answer", { quizId: qz.quizId, index: 0, choice: 0 }, store)).status, 403);
+  assert.equal((await call("/api/quiz/finish", { quizId: qz.quizId }, store)).status, 403);
+  assert.equal((await call("/api/quiz/finish", { quizId: qz.quizId }, normal)).status, 200, "the shopper's own session still can");
+  // Normal sessions are unaffected: the same shopper joins another brand's contest from their own sign-in.
+  assert.equal((await call("/api/join", { contestId: amazonId }, normal, "amazon")).status, 200);
+  // A store session never opens the admin panel or /super, and doesn't steer an admin signed in in the same browser.
+  assert.equal((await call("/api/admin/overview", null, store, "nike")).status, 401);
+  assert.equal((await call("/api/super/overview", null, store)).status, 401);
+  const ov = await call("/api/admin/overview", null, `${admin}; ${store}`, "amazon");
+  assert.equal(ov.status, 200, JSON.stringify(ov.data));
+  assert.deepEqual(ov.data.contests.map((c) => c.id).sort(), amazon.contests.map((c) => c.id).sort(), "the admin works on the brand they asked for");
+});
+test("client API: a purchase by email finds only this brand's players, even on a test key (Batch 0b)", async () => {
+  const nikeKey = (await call("/api/admin/api/key/new", {}, admin, "nike")).data.key;
+  const amazonKey = (await call("/api/admin/api/key/new", {}, admin, "amazon")).data.key;
+  const amazonTest = (await call("/api/admin/api/key/new", { test: true }, admin, "amazon")).data.key;
+  const email = "onlynike@test.local";
+  const store = await storeSession(nikeKey, email);
+  const before = (await state(store)).me; // opens their nike wallet; they have no amazon wallet
+  const productId = (await state(null, "amazon")).products[0].id;
+  const statsBefore = (await v1("GET", "/api/v1/brand/stats", amazonKey)).data;
+  for (const k of [amazonTest, amazonKey]) {
+    const p = await v1("POST", "/api/v1/brand/purchases", k, { orderId: `X-${k.slice(-6)}`, email, productId, amount: 10 });
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    assert.equal(p.data.player, false, "another brand's key can't tell this email has an account");
+    assert.deepEqual(p.data.credited, []);
+  }
+  const after = (await state(store)).me;
+  assert.equal(after.stats.purchases, before.stats.purchases, "the shopper's stats are untouched");
+  assert.equal((await v1("GET", "/api/v1/brand/stats", amazonKey)).data.players, statsBefore.players, "no wallet opened at amazon");
+  // The brand they do play at still finds them.
+  const nikeProduct = (await state(null, "nike")).products[0].id;
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", nikeKey, { orderId: "N-1", email, productId: nikeProduct })).data.player, true);
+  assert.equal((await state(store)).me.stats.purchases, before.stats.purchases + 1);
+});
 test("client API: webhook URL must be public https; signatures verify", async () => {
   assert.equal((await call("/api/admin/api/webhook", { url: "http://example.com/hook" }, admin, "amazon")).status, 400);
   assert.equal((await call("/api/admin/api/webhook", { url: "https://10.0.0.5/hook" }, admin, "amazon")).status, 400);
@@ -1027,9 +1106,8 @@ test("new players get a 'Player 12345' name, never their email; old email-based 
   for (const c of [fresh, old]) assert.equal((await call("/api/join", { contestId: id }, c)).status, 200);
   const { products } = (await call("/api/state", null, old)).data;
   await call("/api/action", { type: "rating", productId: products[0].id, stars: 5 }, old);
-  const key = (await me(old)).key;
   await stop();
-  await editDb((db) => { db.users[key].name = "legacy.person"; });
+  await editDb((db) => { Object.values(db.users).find((u) => u.email === "legacy.person@test.local").name = "legacy.person"; });
   await start();
   const board = async () => JSON.stringify((await call("/api/state", null, fresh)).data.contests.find((c) => c.id === id).leaderboard);
   assert.ok(!(await board()).includes("legacy"), "the old email-based name isn't on the board");
@@ -1148,7 +1226,8 @@ test("game library: super admins add games to a brand; a brand admin sets up onl
 test("the one-time cleanup removes only the 7 named test accounts, with their sessions and winner rows (S-01)", async () => {
   const target = await player("player.a.1795402708427@test.example");
   const keep = await player("player.a.1795402708428@test.example"); // one digit off: stays
-  const tKey = (await me(target)).key, kKey = (await me(keep)).key;
+  const kPid = (await me(target), await me(keep)).pid;
+  const tKey = await userKey("player.a.1795402708427@test.example"), kKey = await userKey("player.a.1795402708428@test.example");
   await stop();
   await editDb((db) => {
     db.version = 14; // as on the live database before this release
@@ -1156,8 +1235,8 @@ test("the one-time cleanup removes only the 7 named test accounts, with their se
     const c = db.contests[0]; c.winners = [...(c.winners || []), { user: tKey, name: "x", rank: 9 }, { user: kKey, name: "y", rank: 10 }];
   });
   await start();
-  assert.ok(!(await me(target))?.key, "the removed account's session no longer signs in");
-  assert.equal((await me(keep)).key, kKey, "a similar email that isn't on the list stays");
+  assert.equal(await me(target), null, "the removed account's session no longer signs in");
+  assert.equal((await me(keep)).pid, kPid, "a similar email that isn't on the list stays");
   await stop();
   let after;
   await editDb((db) => { after = { target: !!db.users[tKey], keep: !!db.users[kKey], sessions: Object.values(db.sessions).filter((x) => x.user === tKey).length,

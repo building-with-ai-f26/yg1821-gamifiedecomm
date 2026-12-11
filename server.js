@@ -469,6 +469,13 @@ const brandContest = (id, B) => { const c = contestById(id); if (c.brandId !== B
 function requireUser(ctx) {
   return ctx.user || fail(401, "Please sign in first");
 }
+// A session made by a brand's store sign-in link (ctx.brandScope) plays only that brand. Player routes refuse
+// anything of another brand with 403; normal sessions are unaffected.
+function checkScope(ctx, brandId) {
+  if (ctx.brandScope && brandId !== ctx.brandScope) fail(403, `This sign-in is for ${db.brands[ctx.brandScope]?.name || "one store"} only`);
+}
+// Player routes look contests up through this (never bare contestById), so a store session can't reach another brand's contest.
+const playerContest = (ctx, id) => { const c = contestById(id); checkScope(ctx, c.brandId); return c; };
 // Two kinds of admin (Dec 10): Credexon staff (ADMIN_EMAILS, every brand) and brand admins, invited per brand by a
 // super admin and stored in db.brandAdmins (email -> { brands, passwordHash?, invitedAt, invitedBy }).
 const isStaff = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
@@ -678,7 +685,8 @@ function publicUser(u, B) {
     return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u), ...(u.quizzes?.[id] ? { openQuiz: true } : {}) }]] : [];
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
-  return { key: u.key, pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
+  // The internal user key is never sent: the page uses the per-brand player id (pid), the same id the client API shows.
+  return { pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -972,7 +980,10 @@ const v1Routes = {
     const amount = money(b.amount);
     let u = null;
     if (b.playerId) u = brandPlayers(B).find((x) => playerId(B, x.key) === String(b.playerId)) || null;
-    else { const email = auth.normalizeEmail(b.email) || fail(400, "email or playerId is required"); u = userByEmail(email); }
+    else { // only this brand's players: an email that plays only at other brands is "no player" (never reveal other brands' shoppers)
+      const email = auth.normalizeEmail(b.email) || fail(400, "email or playerId is required");
+      u = userByEmail(email); if (!u?.wallets?.[B.id]) u = null;
+    }
     if (b.couponCode && !findCoupon(B, b.couponCode)) fail(404, "couponCode isn't a coupon of this brand");
     const line = `${orderId}:${p.id}`;
     B.api.orders ??= [];
@@ -1204,7 +1215,7 @@ const routes = {
   },
 
   "POST /api/join": (_, b, ctx) => {
-    const u = requireUser(ctx), c = contestById(b.contestId), B = brandOf(c), W = walletOf(u, B);
+    const u = requireUser(ctx), c = playerContest(ctx, b.contestId), B = brandOf(c), W = walletOf(u, B);
     if (c.status !== "live") fail(400, "This contest has ended");
     if (u.joined[c.id]) return publicUser(u, B);
     if (activeJoins(u, B).length >= MAX_ACTIVE_CONTESTS) fail(400, `You can be in at most ${MAX_ACTIVE_CONTESTS} live contests at a time`);
@@ -1270,7 +1281,7 @@ const routes = {
   },
 
   "POST /api/quiz/start": async (_, b, ctx) => {
-    const u = requireUser(ctx), c = contestById(b.contestId);
+    const u = requireUser(ctx), c = playerContest(ctx, b.contestId);
     closeOldQuizzes(u);
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
@@ -1285,6 +1296,7 @@ const routes = {
   "POST /api/quiz/answer": (_, b, ctx) => {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
+    playerContest(ctx, qz.contestId);
     const i = Number(b.index), choice = Number(b.choice);
     const q = qz.questions[i] || fail(400, "Bad question");
     if (!Number.isInteger(choice) || choice < -1 || choice >= q.options.length) fail(400, "Bad answer"); // -1 = time's up
@@ -1304,6 +1316,7 @@ const routes = {
   "POST /api/quiz/next": (_, b, ctx) => {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
+    playerContest(ctx, qz.contestId);
     if (Number(b.index) !== qz.answers.length || !qz.questions[qz.answers.length]) fail(400, "Answer the questions in order");
     if (showNextQuestion(qz)) save();
     return { secondsLeft: quizSecondsLeft(qz) };
@@ -1312,7 +1325,7 @@ const routes = {
   "POST /api/quiz/finish": (_, b, ctx) => {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
-    const c = contestById(qz.contestId);
+    const c = playerContest(ctx, qz.contestId);
     const out = scoreQuiz(u, qz);
     save();
     return { ...out, me: publicUser(u, brandOf(c)) };
@@ -1361,6 +1374,7 @@ const routes = {
     const u = requireUser(ctx);
     const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired. Start another one.");
     if (v.user !== u.key) fail(403, "This isn't your ad view");
+    checkScope(ctx, v.brandId);
     if (!v.playedAt) { v.playedAt = Date.now(); const ad = brandById(v.brandId).ads.find((a) => a.id === v.adId); if (ad) { ad.stats.plays++; save(); } }
     return { ok: true };
   },
@@ -1368,6 +1382,7 @@ const routes = {
     const u = requireUser(ctx);
     const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired");
     if (v.user !== u.key) fail(403, "This isn't your ad view");
+    checkScope(ctx, v.brandId);
     const ad = brandById(v.brandId).ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
     if (!v.clicked) { v.clicked = true; ad.stats.clicks++; log("ad_clicked", { user: u.key, adId: ad.id }); save(); }
     return { url: ad.creative.url };
@@ -1376,6 +1391,7 @@ const routes = {
     const u = requireUser(ctx);
     const v = adViews.get(String(b.viewId)) || fail(404, "Ad expired. Start another one.");
     if (v.user !== u.key) fail(403, "This isn't your ad view");
+    checkScope(ctx, v.brandId);
     if (v.done) fail(400, "Points for this ad were already added");
     const B = brandById(v.brandId), W = walletOf(u, B);
     const ad = B.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
@@ -2310,8 +2326,14 @@ const server = http.createServer(async (req, res) => {
     const cookies = [];
     const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c),
       brand: brandById(String(req.headers["x-brand"] || url.searchParams.get("brand") || "")) }; // which brand's League this page is
-    // A shopper signed in from a brand's own store (client API) plays only that brand's League.
-    if (ctx.brandScope && db.brands[ctx.brandScope]) ctx.brand = db.brands[ctx.brandScope];
+    // A shopper signed in from a brand's own store (client API) plays only that brand's League: on player routes the
+    // store's brand always wins over X-Brand / ?brand, and contests of other brands are refused (playerContest).
+    // Admin, super and client API routes choose their brand themselves (and a store session never counts as an admin).
+    const playerRoute = !/^\/api\/(admin|super|v1)\//.test(url.pathname);
+    if (ctx.brandScope && playerRoute) {
+      if (!db.brands[ctx.brandScope]) ctx.user = null; // the store's brand is gone: treat as signed out
+      else ctx.brand = db.brands[ctx.brandScope];
+    }
     try {
       limit(`api:ip:${ctx.ip}`, API_PER_IP_PER_MIN, 60_000); // general cap per connection (a class shares one)
       // A brand named in the page's link that doesn't exist: "League not found", never another brand's League (L-12).
@@ -2326,6 +2348,7 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname.startsWith("/api/admin/")) {
         // The admin cookie wins; a player session of an admin email also works (sign-in link opened as a player).
         if (ctx.admin.user && isAdmin(ctx.admin.user)) ctx.user = ctx.admin.user;
+        else if (ctx.brandScope) ctx.user = null; // a brand's store sign-in session never opens the admin panel
         if (!ctx.user) fail(401, "Sign in to use the admin panel");
         if (!isAdmin(ctx.user)) fail(403, "This account isn't a brand admin");
         // A brand admin works only on their own brands. Asking for another brand is refused; with no brand asked,
