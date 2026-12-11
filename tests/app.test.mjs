@@ -1921,6 +1921,21 @@ test("quiz: a quiz left open for 30 minutes is scored with the answers given", a
   assert.equal(st.me.joined[quizId].plays, 1);
 });
 
+test("start-up: a live contest that passed its end date while the server was down ends instead of crashing start-up", async () => {
+  await stop();
+  await editDb((db) => {
+    const base = db.contests.find((c) => c.status === "live");
+    db.contests.push({ ...structuredClone(base), id: "expired-while-down", name: "Expired while down", status: "live", endsAt: Date.now() - 60_000, tally: {}, seedPlayers: [] });
+  });
+  await start(); // before the fix, start-up threw "Cannot access 'TRACKED' before initialization"
+  assert.equal((await call("/api/health")).data.ok, true);
+  await stop();
+  let c = null;
+  await editDb((db) => { c = db.contests.find((x) => x.id === "expired-while-down"); });
+  await start();
+  assert.equal(c.status, "ended", "ended and paid at start-up");
+});
+
 // ----- Storage (rows) -----
 test("storage: a save writes only the rows that changed", async () => {
   const lines = () => fs.readFileSync(DB_FILE, "utf8").split("\n").filter(Boolean);

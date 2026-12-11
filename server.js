@@ -892,7 +892,9 @@ function endContest(c, how = "manual") {
 function autoEndContests() {
   for (const c of db.contests) if (c.status === "live" && c.endsAt && c.endsAt <= Date.now()) endContest(c, "auto");
 }
-autoEndContests();
+// The start-up check runs just before listening (see server.listen below): ending a contest logs events through
+// track(), whose TRACKED table is defined further down, so calling it here crashed start-up whenever a live contest
+// had passed its end date while the server was down.
 setInterval(autoEndContests, 60_000).unref();
 
 // ---------- Client API v1 (lib/brandapi.js; reference at /developers) ----------
@@ -2760,6 +2762,7 @@ server.on("error", (err) => {
   throw err;
 });
 
+autoEndContests();
 server.listen(PORT, HOST, () => {
   console.log(`Credexon League running (${IS_PROD ? "production" : "development"}, storage: ${store.kind}):\n  Player app:  ${APP_URL}\n  Brand admin: ${APP_URL}/admin`);
   console.log(`  Super admins: ${SUPER_ADMIN_EMAILS.size ? [...SUPER_ADMIN_EMAILS].filter((e) => ADMIN_EMAILS.has(e)).join(", ") || "none (each must also be in ADMIN_EMAILS)" : "none set (SUPER_ADMIN_EMAILS)"}`);
