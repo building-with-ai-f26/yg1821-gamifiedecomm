@@ -2150,6 +2150,40 @@ test("starter kit: /sdk files are served as downloads", async () => {
   }
   assert.equal((await fetch(`${BASE}/sdk/nope.py`)).status, 404);
 });
+// ---------- Developer guide (Batch 1): integration levels, SSO, embed reference, marketplaces ----------
+test("developer guide: /developers serves every section, its links resolve, and every endpoint says its level", async () => {
+  const res = await fetch(BASE + "/developers");
+  assert.equal(res.status, 200); assert.match(res.headers.get("content-type"), /text\/html/);
+  const html = await res.text();
+  const ids = new Set([...html.matchAll(/<[a-z0-9]+[^>]* id="([^"]+)"/g)].map((m) => m[1]));
+  for (const id of ["levels", "level-matrix", "level1-why", "quickstart", "sso", "signin", "play-url-endpoint", "provider", "embed", "embed-options", "embed-js", "embed-spa", "embed-events", "embed-sites", "embed-play", "marketplaces", "isolation", "starter-kit", "checklist", "limits"])
+    assert.ok(ids.has(id), `section #${id}`);
+  for (const [, href] of html.matchAll(/href="#([^"]+)"/g)) assert.ok(ids.has(href), `link #${href} has a target`);
+  // Every client API endpoint is in the level table, marked Required or Optional.
+  const spec = await (await fetch(BASE + "/openapi.json")).json();
+  const matrix = html.slice(html.indexOf('id="level-matrix"'), html.indexOf('id="level1-why"'));
+  for (const [p, ops] of Object.entries(spec.paths)) {
+    assert.ok(matrix.includes(`>${p}</a>`), `level table lists ${p}`);
+    for (const [m, op] of Object.entries(ops)) assert.match(op.description || "", /Level [0-3]|Optional at every level/, `${m.toUpperCase()} ${p} description names its level`);
+  }
+  assert.match(matrix, /Required/); assert.match(matrix, /Optional/);
+  // The new fields are documented in the spec.
+  const tokenOk = spec.paths["/brand/shoppers/token"].post.responses[200].content["application/json"].schema.properties;
+  assert.ok(tokenOk.playerId, "shoppers/token answers playerId");
+  assert.ok(spec.paths["/brand/purchases"].post.requestBody.content["application/json"].schema.properties.externalId, "purchases take externalId");
+  assert.ok(spec.components.schemas.Event.properties.context && spec.components.schemas.Event.properties.brandExternalId, "events carry context and brandExternalId");
+  assert.ok(spec.components.schemas.Brand.properties.externalId, "GET /brand has externalId");
+  // Every embed option and widget event embed.js knows is documented.
+  const js = fs.readFileSync(path.join(ROOT, "app/embed.js"), "utf8");
+  for (const [, opt, attr] of js.match(/var ATTRS = \{([^}]+)\}/)[1].matchAll(/(\w+): "(data-[\w-]+)"/g)) {
+    assert.ok(html.includes(`<code>${attr}</code>`), `attribute ${attr}`);
+    assert.ok(html.includes(`<code>${opt}</code>`), `mount() option ${opt}`);
+  }
+  for (const ev of ["ready", "view", "play_click", "play_open", "play_close"]) assert.ok(html.includes(`<td><code>${ev}</code></td>`), `widget event ${ev}`);
+  assert.ok(!/<td><code>(height|play_request)<\/code><\/td>/.test(html), "internal messages aren't listed as events");
+  // No sign-in link may be put in a page that is cached: the guide must not tell anyone to render one per request.
+  assert.doesNotMatch(html, /Render it into the page per request/);
+});
 test("starter kit: the Node client's verifyWebhook agrees with the server's signatures", async () => {
   const sdk = await import("../app/sdk/credexon.mjs");
   const secret = "whsec_test_secret_for_the_sdk", body = JSON.stringify({ id: "evt_1", type: "prize.won", data: { note: "Café ☕" } });

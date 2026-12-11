@@ -9,7 +9,7 @@ Credexon League lets a brand run points contests for its shoppers. A shopper joi
 | What | Where |
 | --- | --- |
 | Live app (Render) | https://credexon-league.onrender.com (player app at `/play`, brand admin at `/admin`, super admin at `/super`) |
-| Client API guide | https://credexon-league.onrender.com/developers and the OpenAPI spec at `/openapi.json` |
+| Client integration guide | https://credexon-league.onrender.com/developers (start at "Integration levels"), the OpenAPI spec at `/openapi.json`, the Postman collection at `/postman.json` and the starter clients at `/sdk/credexon.mjs` and `/sdk/credexon.py` |
 | Product Page and living PRD | https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/ |
 | Code (public GitHub repo) | https://github.com/building-with-ai-f26/yg1821-gamifiedecomm |
 | Client demo stores (embed in a mock store) | https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/demo/ |
@@ -21,7 +21,7 @@ Credexon League lets a brand run points contests for its shoppers. A shopper joi
 | 1 | **This handover** | Setup, rules, how we work in parallel |
 | 2 | `AGENTS.md` (**coding conventions and rules**) | Commands, project structure, the key rules of the app that every change must keep true, what needs Yash's OK first, lessons from real mistakes |
 | 3 | `TECHNICAL.md` | Architecture, storage, every third-party service and where each credential lives (names only), full API reference, game rules in code, capacity numbers |
-| 4 | Client API guide (`/developers`) | What brands integrate: keys, catalog, purchases, coupons, sign-in links, events, webhooks, embed, go-live checklist |
+| 4 | Client integration guide (`/developers`) | What brands and marketplaces integrate, by level (0 widget only, 1 purchases and coupons, 2 shopper sign-in and events, 3 reporting) with each endpoint marked required or optional; shopper sign-in (SSO), the embed reference, marketplaces and vendors, starter kit, go-live checklist, caveats. Generated files: `node scripts/make-openapi.mjs` |
 | 5 | `SECURITY.md` | Security audit: what was checked, fixed and left |
 | 6 | Launch plan and the League vs Credexon 2.0 comparison (Drive, Internal technical docs) | Why we build on League, what is planned for the first 3–5 brands |
 | 7 | Third-party services to buy (Drive, Internal technical docs) | Which services we pay for once clients sign, with prices |

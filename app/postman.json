@@ -31,7 +31,7 @@
       "name": "Your brand, look and catalog",
       "request": {
         "method": "GET",
-        "description": "GET /api/v1/brand. Guide: https://credexon-league.onrender.com/developers",
+        "description": "GET /api/v1/brand. Optional at every level: a quick check that a key works, and your brand's look, currency, catalog and externalId (vendor id). Guide: https://credexon-league.onrender.com/developers",
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/api/v1/brand",
@@ -50,7 +50,7 @@
       "name": "Replace the catalog (1–100 products)",
       "request": {
         "method": "PUT",
-        "description": "PUT /api/v1/brand/catalog. Guide: https://credexon-league.onrender.com/developers",
+        "description": "PUT /api/v1/brand/catalog. Level 1, required for purchase points: send your products with YOUR product ids once, and again when they change. Products added in the admin get random ids, so purchases reported with your ids would 404 without this sync. At most 100 products, because every product goes into the AI quiz prompt. Guide: https://credexon-league.onrender.com/developers",
         "header": [
           {
             "key": "Content-Type",
@@ -84,7 +84,7 @@
       "name": "Report an order line (once per orderId + productId)",
       "request": {
         "method": "POST",
-        "description": "POST /api/v1/brand/purchases. Guide: https://credexon-league.onrender.com/developers",
+        "description": "POST /api/v1/brand/purchases. Level 1, required for purchase points. One call per paid order line. The shopper is found by playerId, externalId (your own user id, from a sign-in with /brand/shoppers/token) or email, only among your brand's players. Check and redeem coupons first: a coupon already used elsewhere still answers 200 here, with coupon.error. Your first live key switches off tap-to-claim purchases in the League app. Guide: https://credexon-league.onrender.com/developers",
         "header": [
           {
             "key": "Content-Type",
@@ -118,7 +118,7 @@
       "name": "Check a League coupon code at checkout",
       "request": {
         "method": "GET",
-        "description": "GET /api/v1/brand/coupons. Guide: https://credexon-league.onrender.com/developers",
+        "description": "GET /api/v1/brand/coupons. Level 1, required if you accept League coupons at checkout: check the code before applying the discount. Guide: https://credexon-league.onrender.com/developers",
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/api/v1/brand/coupons?code=CRX-4A1F9C",
@@ -144,7 +144,7 @@
       "name": "Mark a coupon used (same orderId again is a safe retry)",
       "request": {
         "method": "POST",
-        "description": "POST /api/v1/brand/coupons/redeem. Guide: https://credexon-league.onrender.com/developers",
+        "description": "POST /api/v1/brand/coupons/redeem. Level 1, required if you accept League coupons: claim the coupon with your orderId as the last step before confirming the order. 409 = used on another order, so don't apply the discount. Reporting the same couponCode and orderId to /brand/purchases afterwards is a safe duplicate. Guide: https://credexon-league.onrender.com/developers",
         "header": [
           {
             "key": "Content-Type",
@@ -179,7 +179,7 @@
       "name": "One-time sign-in link for a shopper your store already signed in",
       "request": {
         "method": "POST",
-        "description": "POST /api/v1/brand/shoppers/token. Guide: https://credexon-league.onrender.com/developers",
+        "description": "POST /api/v1/brand/shoppers/token. Level 2, required for shopper sign-in (SSO). Call it from your server when the shopper clicks Play (the embed's data-play-url-endpoint), never at page load: the link works once and lasts 15 minutes, and the shopper taps \"Sign me in\" once. Optional client context externalId, vendorId, adminId (up to 80 of A-Z a-z 0-9 _ . : @ -; whole numbers are taken as text) and metadata is put on the shopper's wallet at your brand when they sign in: each field sent replaces the stored one, fields not sent are kept, metadata is replaced as a whole and {} clears it. It comes back as player.externalId and context on your events and webhooks, and nowhere else. playerId is returned when the shopper already plays at your brand. Guide: https://credexon-league.onrender.com/developers",
         "header": [
           {
             "key": "Content-Type",
@@ -214,7 +214,7 @@
       "name": "Your contests",
       "request": {
         "method": "GET",
-        "description": "GET /api/v1/brand/contests. Guide: https://credexon-league.onrender.com/developers",
+        "description": "GET /api/v1/brand/contests. Level 3, optional reporting. Guide: https://credexon-league.onrender.com/developers",
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/api/v1/brand/contests",
@@ -234,7 +234,7 @@
       "name": "Standings of real players",
       "request": {
         "method": "GET",
-        "description": "GET /api/v1/brand/leaderboard. Guide: https://credexon-league.onrender.com/developers",
+        "description": "GET /api/v1/brand/leaderboard. Level 3, optional reporting: real players only, names and points, no emails. Guide: https://credexon-league.onrender.com/developers",
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/api/v1/brand/leaderboard?contestId=amazon-league",
@@ -265,7 +265,7 @@
       "name": "Events feed, oldest first, after a cursor",
       "request": {
         "method": "GET",
-        "description": "GET /api/v1/brand/events. Guide: https://credexon-league.onrender.com/developers",
+        "description": "GET /api/v1/brand/events. Level 2 (one of webhooks or this feed) and Level 3. Every event of your brand, oldest first, with brandExternalId (your vendor id), player (with externalId when known) and context (the shopper's externalId, vendorId, adminId and metadata as they were when the event happened). The feed keeps the newest 50,000 events across all brands: poll at least daily. Guide: https://credexon-league.onrender.com/developers",
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/api/v1/brand/events",
@@ -303,7 +303,7 @@
       "name": "Totals for dashboards and invoices",
       "request": {
         "method": "GET",
-        "description": "GET /api/v1/brand/stats. Guide: https://credexon-league.onrender.com/developers",
+        "description": "GET /api/v1/brand/stats. Level 3, optional reporting: the totals shown in the admin's Developers tab. Guide: https://credexon-league.onrender.com/developers",
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/api/v1/brand/stats",

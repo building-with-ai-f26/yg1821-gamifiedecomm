@@ -3,9 +3,9 @@
 What Build 2 deliberately left out, so the next builds stay small and reviewable. Move items to "Done" with the commit that shipped them.
 
 ## Build 3 (due Nov 23): brand admin panel, properly
-- [x] **Admin login**: signed-in emails in `ADMIN_EMAILS` (Build 3). Still to do: roles (brand admin vs Credexon super admin).
+- [x] **Admin login**: signed-in emails in `ADMIN_EMAILS` (Build 3). Roles done since: Credexon staff (`ADMIN_EMAILS`), brand admins invited from `/super` (one admin can manage several brands), and super admins (`SUPER_ADMIN_EMAILS`).
 - [ ] **Full admin panel design**, following the Credexon platform dashboard: vendor management, industry config, game library, scoring system, fantasy contests, ad campaigns, revenue & billing, reports, user analytics, rewards ledger.
-- [ ] **Multi-brand (vendor) support**: each brand gets its own catalog, contests and shop; today there is one brand (GlowCart).
+- [x] **Multi-brand (vendor) support**: each brand has its own catalog, contests, shop, coin wallets, admins, API keys, webhook and embed allow-list (demo brands GlowCart, Apple, Amazon, Nike and others). Marketplaces run one brand per vendor, with the client's vendor id as the brand's `externalId` and bulk vendor import in `/super` (Dec 11).
 - [x] **Contest auto-end** with automatic prize payout at the end date (Build 3). Still to do: scheduled start dates.
 - [x] **Brand product catalog editor**: add, edit or remove products and details used by the brand quiz (Build 3).
 - [x] **Brand profile editor**: brand admins edit the facts the quiz uses (Build 3). Still to do: warn when a fact is out of date (e.g. a launch date has passed).
@@ -24,7 +24,21 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 - [ ] Auto-deploy from GitHub once the class organization approves Render's access (today: Manual Deploy).
 
 ## Developer experience
-- [ ] **API documentation page**: an OpenAPI spec and an `/api-docs` page listing every endpoint, its inputs, and which ones need sign-in or admin.
+- [x] **API documentation page**: the client guide at `/developers` (integration levels with each endpoint marked required or optional, shopper sign-in, embed reference, marketplaces, starter kit, caveats), `/openapi.json` and `/postman.json` from `scripts/make-openapi.mjs` (Dec 11). The player and admin JSON routes are listed in `TECHNICAL.md`.
+
+## Client integrations: need the owner's OK before any work
+From the client's 7 integration problems (Dec 11). Each one changes a product or security rule, adds a public account, or sends real email, so it waits for Yash.
+- [ ] **Organization account and key** (6–8 days): one key acting on several vendor brands, chosen per call. Changes the rule "the API key decides the brand". Open: may an org webhook receive every vendor's shopper emails? May an org key sign shoppers in?
+- [ ] **Signed shopper token with the client's own user id** (3–4 days, +2–3 for players without an email): identity from a brand-signed token instead of only our cookie, passed by POST, never in a URL.
+- [ ] **Full game inside the client's page** (8–12 days): relaxes "only /embed/<brand> may be framed" and cookie-only identity. Only for brands with a filled allow-list, Origin check made mandatory, popup fallback where third-party cookies are blocked.
+- [ ] **Headless player API** (10+ days): clients build their own game screens; reverses the cookie-only identity rule.
+- [ ] **Batch order call and products outside the catalog** (3–5 days): should orders for products outside the catalog earn points or only count in sales? Needs indexes first (player-id lookup, coupon search, order history).
+- [ ] **What is a vendor?** A reporting tag inside one brand (one shared League and wallet), or its own brand as today. Decides vendor tags on purchases and reports.
+- [ ] **Store-made sessions and names**: should a session made by a brand's store be blocked from renaming the shopper, or should names be per brand? Today one vendor's store sign-in can rename a shared shopper on every brand's boards.
+- [ ] **Official npm and PyPI packages** for the starter kit (a new public account to own and maintain), instead of downloads only.
+- [ ] **Removable "Powered by Credexon League" footer** in the widget (for example a paid white-label option); the Rules link stays.
+- [ ] **Bulk vendor invites and keys**: should bulk import also invite vendor admins (real emails) or issue live keys? Today it creates brands and optional test keys only.
+- [ ] **Sandbox brand** for clients to test sign-in links and webhooks end to end (test keys can't).
 
 ## Players and accounts
 - [x] **Real sign-up and login**: email magic link via Brevo (Build 3).
