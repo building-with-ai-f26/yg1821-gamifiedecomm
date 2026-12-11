@@ -959,13 +959,16 @@ function cleanExt(b) {
       if (typeof v === "string") { if (v.length > 200) fail(400, `metadata.${k}: text can be at most 200 characters`); }
       else if (!(typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)))) fail(400, `metadata.${k} must be text, a number or true/false`);
     }
-    if (entries.length) out.metadata = Object.fromEntries(entries);
+    out.metadata = Object.fromEntries(entries); // {} is kept: it clears the stored metadata at the next sign-in
   }
   return Object.keys(out).length ? out : null;
 }
 const extView = ({ externalId, vendorId, adminId, metadata }) => ({ externalId: externalId ?? null, vendorId: vendorId ?? null, adminId: adminId ?? null, metadata: metadata ?? {} });
-// Sign-in from a store link that carried client context: it replaces what that brand's wallet held (opened now if new).
-// An externalId that another of this brand's players got in the meantime stays with them (the rest is still applied).
+// Sign-in from a store link that carried client context: each field it sent (externalId, vendorId, adminId, metadata)
+// replaces that field on the brand's wallet (opened now if new); fields it didn't send keep their stored value, so a
+// later sign-in with only a vendorId never erases the externalId that purchases are matched by. metadata is replaced
+// as a whole ({} clears it). An externalId that another of this brand's players got in the meantime stays with them;
+// this player keeps the id they had (the rest is still applied).
 function applyExt(u, B, ext) {
   ext = { ...ext };
   if (ext.externalId) { const other = userByExternalId(B, ext.externalId); if (other && other.key !== u.key) { delete ext.externalId; log("ext_conflict", { brandId: B.id }); } }
@@ -973,7 +976,7 @@ function applyExt(u, B, ext) {
   const W = u.wallets?.[B.id];
   if (!W) return walletOf(u, B, { ...ext, updatedAt: Date.now() });
   markUser(u);
-  W.ext = { ...ext, updatedAt: Date.now() };
+  W.ext = { ...W.ext, ...ext, updatedAt: Date.now() };
   indexUser(u);
   return W;
 }

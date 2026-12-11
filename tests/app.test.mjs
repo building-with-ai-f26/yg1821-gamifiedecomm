@@ -1343,13 +1343,35 @@ test("client context on store sign-in: ids land on that brand's wallet only, sta
   // One id per player at a brand: another email can't take it.
   assert.equal((await tok(key, { email: "ctx-thief@test.local", externalId: "cust-1" })).status, 409);
   assert.equal((await tok(key, { email, externalId: "cust-1" })).status, 200, "the owner can sign in with it again");
-  // A later sign-in replaces the context; old events keep the vendor they had.
+  // A later sign-in replaces the fields it sends and keeps the rest; old events keep the vendor they had.
   await signIn(await tok(key, { email, externalId: "cust-1", vendorId: "v-10" }));
   await call("/api/checkin", {}, shopper, "nike");
   const all = (await v1("GET", "/api/v1/brand/events?limit=500", key)).data.events.filter((e) => e.player?.id === mine.me.pid);
   assert.equal(all.find((e) => e.type === "player.registered").context.vendorId, "v-9", "old events keep their vendor");
   assert.equal(all.at(-1).context.vendorId, "v-10", JSON.stringify(all.at(-1)));
-  assert.deepEqual(all.at(-1).context.metadata, {}, "the new sign-in sent no metadata");
+  assert.deepEqual(all.at(-1).context.metadata, ctx.metadata, "the new sign-in sent no metadata, so the stored metadata stays");
+  assert.equal(all.at(-1).context.adminId, "seller@shop.example", "and so does the adminId");
+  // Review fix: a sign-in without an externalId never erases it, so purchases by the client's id still find the player.
+  await signIn(await tok(key, { email, vendorId: "v-2" }));
+  const byId = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-K1", externalId: "cust-1", productId });
+  assert.equal(byId.data.player, true, "externalId kept after a vendorId-only sign-in");
+  assert.deepEqual(byId.data.credited, [{ contestId: cid, points: 7 }]);
+  const latest = (await v1("GET", "/api/v1/brand/events?limit=500&types=purchase.recorded", key)).data.events.find((e) => e.data.orderId === "CTX-K1");
+  assert.equal(latest.context.vendorId, "v-2"); assert.equal(latest.context.externalId, "cust-1");
+  // metadata: {} clears the stored metadata (and keeps the ids).
+  await signIn(await tok(key, { email, metadata: {} }));
+  await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-K2", externalId: "cust-1", productId });
+  const cleared = (await v1("GET", "/api/v1/brand/events?limit=500&types=purchase.recorded", key)).data.events.find((e) => e.data.orderId === "CTX-K2");
+  assert.deepEqual(cleared.context, { externalId: "cust-1", vendorId: "v-2", adminId: "seller@shop.example", metadata: {} });
+  // Review fix: an externalId another player took between token and sign-in is dropped, and this player keeps their old one.
+  const race = await tok(key, { email, externalId: "cust-race", vendorId: "v-3" });
+  assert.equal(race.status, 200);
+  await signIn(await tok(key, { email: "ctx-racer@test.local", externalId: "cust-race" }));
+  await signIn(race);
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-K3", externalId: "cust-1", productId })).data.player, true, "old externalId kept after a conflict");
+  const raced = (await v1("GET", "/api/v1/brand/events?limit=500&types=purchase.recorded", key)).data.events.find((e) => e.data.orderId === "CTX-K3");
+  assert.equal(raced.context.vendorId, "v-3", "the rest of the context is still applied");
+  assert.equal(raced.player.id, mine.me.pid);
   // A test key never changes the stored context.
   assert.equal((await tok(testKey, { email, externalId: "cust-test" })).data.playerId, mine.me.pid);
   assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-4", externalId: "cust-test", productId })).data.player, false);
