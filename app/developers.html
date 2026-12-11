@@ -171,14 +171,14 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td><code>orderId</code></td><td>string</td><td>Required. Your order id. Counts once per <code>orderId</code> + <code>productId</code></td></tr>
 <tr><td><code>productId</code></td><td>string</td><td>Required. A product id from your <a href="#catalog">synced catalog</a> (404 otherwise)</td></tr>
 <tr><td><code>email</code></td><td>string</td><td>The shopper's email, verified by your store. The way to say who bought if you don't run <a href="#sso">Level 2 sign-in</a></td></tr>
-<tr><td><code>externalId</code></td><td>string</td><td>Your own user id for the shopper. It matches only shoppers who signed in through a <a href="#signin"><code>/brand/shoppers/token</code></a> link that carried it (Level 2); the best way to say who bought once you run Level 2</td></tr>
+<tr><td><code>externalId</code></td><td>string</td><td>Your own user id for the shopper. It matches only your players whose <code>externalId</code> you set, with a <a href="#signin">sign-in link</a> or <a href="#context"><code>POST /brand/shoppers/context</code></a>; the best way to say who bought once you run Level 2</td></tr>
 <tr><td><code>playerId</code></td><td>string</td><td>A <code>plr_…</code> id from an event, a coupon or the <code>crx_pid</code> on a League link (<a href="#limits">editable by the shopper</a>, so prefer <code>externalId</code> or <code>email</code>)</td></tr>
 <tr><td><code>amount</code></td><td>number</td><td>Optional. The line's value after discounts, in your currency</td></tr>
 <tr><td><code>couponCode</code></td><td>string</td><td>Optional. A League coupon of your brand (<code>CRX-</code> or <code>WIN-</code> code) used on this order, to link it to the order. Claim it at checkout first (<a href="#checkout">why</a>). <b>Only League codes:</b> any other code, such as your own discount codes or codes from a code pool you uploaded for games, makes the whole call answer <b>404</b> and the order line is not recorded and earns no points. Leave <code>couponCode</code> out for those</td></tr></table>
 <p><b>Who bought: send one identifier.</b> Only the first one present is used, in this order: <code>playerId</code>, else <code>externalId</code>, else <code>email</code>. There is no fallback: if you send <code>externalId</code> and <code>email</code> and the <code>externalId</code> matches no one, the email is never tried and the answer is <code>player: false</code> (no points). Each is matched only among <b>your brand's</b> players.</p>
 <ul>
- <li><b>Level 1 only (no Level 2 sign-in):</b> send <code>email</code>. Your <code>externalId</code> is unknown to us until a shopper signs in through a <code>/brand/shoppers/token</code> link that carried it, so it would match no one.</li>
- <li><b>With Level 2:</b> send <code>externalId</code> for shoppers who signed in that way; send <code>email</code> for everyone else.</li>
+ <li><b>Level 1 only (no Level 2 sign-in):</b> send <code>email</code>. Your <code>externalId</code> is unknown to us until you set it, with a sign-in link or <a href="#context"><code>POST /brand/shoppers/context</code></a>, so on its own it would match no one.</li>
+ <li><b>With Level 2:</b> send <code>externalId</code> for shoppers whose <code>externalId</code> you set (sign-in link or context update); send <code>email</code> for everyone else.</li>
 </ul>
 <pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/purchases \
   -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
@@ -603,16 +603,20 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
  <li>Read <code>brandId</code> (or <code>brandExternalId</code>) from the raw body. It isn't verified yet: use it <b>only</b> to choose that brand's secret, nothing else.</li>
  <li>If you don't know that brand, or have no secret for it, answer 400 and stop.</li>
  <li>Verify the signature with that brand's secret on the raw body (<code>verifyWebhook</code>). If it fails, answer 400. Only now trust the body.</li>
+ <li>Route the event <b>only by the brand whose secret verified it</b>: the same field you used to pick the secret. Take that brand's vendor id from your own mapping, not from the body's other field: each brand's admins can read their own brand's secret, so they could sign a body with their own <code>brandId</code> and another vendor's <code>brandExternalId</code>. If the body's <code>brandExternalId</code> doesn't match your mapping for that <code>brandId</code>, reject the event.</li>
 </ol>
 <pre><code>// Node.js: secrets by our brand id, from your own config or secrets manager
 const SECRETS = { "vendor-a-shop": process.env.WHSEC_VENDOR_A, "vendor-b-shop": process.env.WHSEC_VENDOR_B };
+const VENDOR_IDS = { "vendor-a-shop": "vendor-a", "vendor-b-shop": "vendor-b" };   // your vendor id for each of our brand ids
 app.post("/credexon/webhook", express.raw({ type: "application/json" }), (req, res) =&gt; {
   let brandId = null;
   try { brandId = JSON.parse(req.body).brandId; } catch {}                  // not trusted yet: only picks the secret
   const secret = Object.hasOwn(SECRETS, brandId) ? SECRETS[brandId] : null;
   if (!secret || !verifyWebhook(secret, req.body, req.get("X-Credexon-Signature"))) return res.sendStatus(400);
+  const event = JSON.parse(req.body);
+  if (event.brandExternalId !== VENDOR_IDS[brandId]) return res.sendStatus(400);   // must match your own mapping
   res.sendStatus(200);
-  const event = JSON.parse(req.body);                                       // verified: route by event.brandId / brandExternalId
+  // verified for SECRETS[brandId]: route by that brandId only (vendor id = VENDOR_IDS[brandId])
 });</code></pre>
 
 <h3 id="isolation">Data isolation</h3>
@@ -632,7 +636,7 @@ app.post("/credexon/webhook", express.raw({ type: "application/json" }), (req, r
 <tr><td><a href="/postman.json" download>postman.json</a></td><td>Postman v2.1 collection: one request per endpoint with example bodies (including the sign-in context fields) and each endpoint's level. Set the collection variables <code>apiKey</code> (start with a test key) and <code>baseUrl</code></td></tr>
 <tr><td><a href="/sdk/credexon.mjs" download>credexon.mjs</a></td><td>Node.js 18+ client, no dependencies: <code>CredexonClient</code> with one method per endpoint, retries on 429/502/503/504 using <code>Retry-After</code> (at most 3; a coupon redeem without <code>orderId</code> retries only a 429), timeouts, <code>CredexonError</code>, and <code>verifyWebhook</code>. The comments include a <code>data-play-url-endpoint</code> handler and a webhook receiver</td></tr>
 <tr><td><a href="/sdk/credexon.py" download>credexon.py</a></td><td>The same for Python 3.9+, standard library only (<code>verify_webhook</code>, snake_case methods)</td></tr>
-<tr><td><a href="/sdk/credexon.d.ts" download>credexon.d.ts</a></td><td>TypeScript types for <code>credexon.mjs</code>: <code>CredexonClient</code> and its options, every method's request and response, <code>CredexonError</code>, <code>signWebhook</code>, <code>verifyWebhook</code>, and the event and player objects. Put it next to <code>credexon.mjs</code></td></tr>
+<tr><td><a href="/sdk/credexon.d.ts" download="credexon.d.mts">credexon.d.mts</a></td><td>TypeScript types for <code>credexon.mjs</code>: <code>CredexonClient</code> and its options, every method's request and response, <code>CredexonError</code>, <code>signWebhook</code>, <code>verifyWebhook</code>, and the event and player objects. Save it as <code>credexon.d.mts</code> next to <code>credexon.mjs</code> (the download has that name): for <code>import … from "./credexon.mjs"</code> TypeScript looks only for <code>credexon.d.mts</code>, never <code>credexon.d.ts</code></td></tr>
 <tr><td><a href="/sdk/embed.d.ts" download>embed.d.ts</a></td><td>TypeScript types for the embed's <code>window.CredexonLeague</code>: <code>mount()</code> and its options, the handle (<code>on</code>, <code>update</code>, <code>destroy</code>), widget events and <code>setPlayUrlProvider</code>. Add it to your front-end project (for example in <code>types/</code>)</td></tr>
 <tr><td><a href="/openapi.json">openapi.json</a></td><td>OpenAPI 3.1 spec, for code generators in other languages</td></tr></table>
 <pre><code>import { CredexonClient, verifyWebhook } from "./credexon.mjs";
@@ -659,7 +663,7 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
 <ol>
  <li>Catalog synced with your own product ids (and <code>url</code> for products you sell online), plus a job to re-sync when products change.</li>
  <li>Checkout checks League coupons and claims them with the <code>orderId</code> before the order is confirmed; a 409 removes the discount.</li>
- <li>Order system reports paid order lines with <code>amount</code> and one identifier: <code>email</code> (Level 1 only), or <code>externalId</code> for shoppers who signed in through Level 2 (only the first identifier sent is used, with no fallback); refunds and cancellations are handled on your side.</li>
+ <li>Order system reports paid order lines with <code>amount</code> and one identifier: <code>email</code> (Level 1 only), or <code>externalId</code> for your players whose <code>externalId</code> you set, with a sign-in link or <code>POST /brand/shoppers/context</code> (only the first identifier sent is used, with no fallback); refunds and cancellations are handled on your side.</li>
  <li><code>couponCode</code> is sent only for League <code>CRX-</code>/<code>WIN-</code> codes; your own discount codes and game code-pool codes are left out (they make the call 404 and the line isn't recorded).</li>
  <li>Calls retry on 429 and 5xx with backoff.</li>
  <li>Tested end to end with a test key; live key stored as a secret; test key revoked if no longer needed. Your first live key switches off tap-to-claim purchases in the League.</li>
@@ -685,7 +689,7 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
 <tr><td>Events feed</td><td>Newest 50,000 events <b>across all brands</b>, not per brand: poll at least daily, and use webhooks for anything urgent</td></tr>
 <tr><td>Webhook retries</td><td>Kept in memory: a server restart drops pending retries (the events feed still has the event while it is among the newest 50,000)</td></tr>
 <tr><td>First live key</td><td>Switches off tap-to-claim purchases and referrals in the League app for your brand, since only your store can prove them, even when the key is used only for sign-in. Purchases then earn points only through <code>POST /brand/purchases</code>, and referrals can't be claimed at all (no API for them yet). Create it when purchase reporting is ready</td></tr>
-<tr><td>Purchase identifier</td><td>Only the first of <code>playerId</code>, <code>externalId</code>, <code>email</code> is used, with no fallback; <code>externalId</code> matches only shoppers who signed in through a link that carried it</td></tr>
+<tr><td>Purchase identifier</td><td>Only the first of <code>playerId</code>, <code>externalId</code>, <code>email</code> is used, with no fallback; <code>externalId</code> matches only your players whose <code>externalId</code> you set, with a sign-in link or <code>POST /brand/shoppers/context</code></td></tr>
 <tr><td>Admin emails and sign-in</td><td><code>/brand/shoppers/token</code> answers 403 for Credexon staff and for brand admins of any brand, so a vendor's own admins can't be signed in as shoppers</td></tr>
 <tr><td><code>crx_pid</code></td><td>Comes from a URL, so a shopper can edit it and claim someone else's points. Prefer <code>email</code> or <code>externalId</code> from your own sign-in</td></tr>
 <tr><td>Coupons</td><td>No un-redeem: claim as the last step before confirming the order</td></tr>

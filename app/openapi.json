@@ -181,7 +181,7 @@
     "/brand/purchases": {
       "post": {
         "summary": "Report an order line (once per orderId + productId)",
-        "description": "Level 1, required for purchase points. One call per paid order line. The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only shoppers who signed in through a /brand/shoppers/token link that carried it, so a store without Level 2 sign-in should send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, game code-pool codes) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
+        "description": "Level 1, required for purchase points. One call per paid order line. The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context, so for anyone else send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, game code-pool codes) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
         "requestBody": {
           "required": true,
           "content": {
@@ -208,7 +208,7 @@
                     "type": "string",
                     "maxLength": 80,
                     "pattern": "^[A-Za-z0-9_.:@-]{1,80}$",
-                    "description": "Your own user id for the shopper. Matches only shoppers who signed in through a /brand/shoppers/token link that carried it (and only among your brand's players); used instead of email when both are sent, with no fallback"
+                    "description": "Your own user id for the shopper. Matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context (and only among your brand's players); used instead of email when both are sent, with no fallback"
                   },
                   "amount": {
                     "type": "number"

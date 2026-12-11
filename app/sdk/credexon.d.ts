@@ -1,6 +1,7 @@
 // TypeScript types for credexon.mjs, the Credexon League client API v1 starter client (Node 18+, server-side only).
 // Download: https://credexon-league.onrender.com/sdk/credexon.d.ts · Guide: https://credexon-league.onrender.com/developers
-// Put this file next to credexon.mjs (same name, .d.ts), then:
+// Save it as credexon.d.mts next to credexon.mjs (the download already has that name). TypeScript looks only for
+// credexon.d.mts when you import "./credexon.mjs", never credexon.d.ts. Then:
 //   import { CredexonClient, verifyWebhook, type CredexonEvent } from "./credexon.mjs";
 // The shapes follow https://credexon-league.onrender.com/openapi.json. New fields may be added within v1 (never removed
 // or renamed), so read only what you need and ignore the rest.
@@ -206,7 +207,7 @@ export interface PurchaseLine {
   /** An id from your synced catalog (404 otherwise). */
   productId: string;
   email?: string;
-  /** Matches only shoppers who signed in through a shopperLink that carried it. */
+  /** Matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context. */
   externalId?: ExternalId;
   /** plr_… (from a URL it is editable by the shopper: prefer email or externalId). */
   playerId?: string;

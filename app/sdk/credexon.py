@@ -173,7 +173,8 @@ class CredexonClient:
         """POST /brand/purchases: one order line, with ONE of player_id, external_id or email to find the shopper.
 
         Only the first one given is used (player_id, else external_id, else email), with no fallback. external_id matches
-        only shoppers who signed in through a shopper_link that carried it, so without that sign-in send email.
+        only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context (shopper_link or
+        update_shopper_context); otherwise send email.
         coupon_code takes only League CRX-/WIN- codes: any other code makes the whole call 404 and the line isn't recorded.
         """
         return self.request("POST", "/brand/purchases", body=_clean({"orderId": order_id, "productId": product_id, "email": email, "playerId": player_id,

@@ -2744,8 +2744,10 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
     // embed.js runs on clients' sites on every page view: browsers may keep it 5 minutes (a fix still reaches everyone fast).
     const cache = url.pathname === "/embed.js" ? "public, max-age=300" : "no-cache";
     // Starter kit (/sdk/credexon.mjs, credexon.py and the TypeScript types credexon.d.ts, embed.d.ts): downloaded as files,
-    // never run as a script on our pages.
-    const download = url.pathname.startsWith("/sdk/") ? { "Content-Disposition": `attachment; filename="${path.basename(full)}"` } : {};
+    // never run as a script on our pages. credexon.d.ts downloads as credexon.d.mts: for `import … from "./credexon.mjs"`
+    // TypeScript looks only for credexon.d.mts (or .mts) next to it, never credexon.d.ts.
+    const DOWNLOAD_AS = { "credexon.d.ts": "credexon.d.mts" };
+    const download = url.pathname.startsWith("/sdk/") ? { "Content-Disposition": `attachment; filename="${DOWNLOAD_AS[path.basename(full)] || path.basename(full)}"` } : {};
     send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": cache, ...download });
   });
 });

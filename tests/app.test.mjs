@@ -2434,10 +2434,25 @@ test("starter kit: /sdk files are served as downloads", async () => {
     const res = await fetch(`${BASE}/sdk/${file}`);
     assert.equal(res.status, 200, file);
     assert.match(res.headers.get("content-type"), type);
-    assert.equal(res.headers.get("content-disposition"), `attachment; filename="${file}"`);
+    // credexon.d.ts downloads as credexon.d.mts: TypeScript looks only for that name next to credexon.mjs.
+    assert.equal(res.headers.get("content-disposition"), `attachment; filename="${file === "credexon.d.ts" ? "credexon.d.mts" : file}"`);
     assert.ok((await res.text()).includes(text), file);
   }
   assert.equal((await fetch(`${BASE}/sdk/nope.py`)).status, 404);
+});
+test("purchases: an externalId set by POST /brand/shoppers/context matches, with no sign-in link ever carrying it", async () => {
+  const B = (await call("/api/super/brand/new", { name: "Context Purchase" }, admin)).data.id;
+  const key = (await call("/api/admin/api/key/new", {}, admin, B)).data.key;
+  assert.equal((await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "cp-1", name: "Mug", price: 12 }] })).status, 200);
+  const email = "context-purchase@test.local";
+  const ck = await player(email);
+  assert.ok((await state(ck, B)).me, "own sign-in opens a wallet at this brand (no externalId)");
+  const buy = (orderId, who) => v1("POST", "/api/v1/brand/purchases", key, { orderId, productId: "cp-1", ...who });
+  assert.equal((await buy("CP-0", { externalId: "cp-ext-1" })).data.player, false, "unknown externalId before it is set");
+  const set = await v1("POST", "/api/v1/brand/shoppers/context", key, { email, externalId: "cp-ext-1" });
+  assert.equal(set.status, 200, JSON.stringify(set.data));
+  const p = await buy("CP-1", { externalId: "cp-ext-1" });
+  assert.equal(p.status, 200, JSON.stringify(p.data)); assert.equal(p.data.player, true, "matched by the context-set externalId");
 });
 // ---------- Developer guide (Batch 1): integration levels, SSO, embed reference, marketplaces ----------
 test("developer guide: /developers serves every section, its links resolve, and every endpoint says its level", async () => {
@@ -2691,8 +2706,31 @@ test("developer guide: rate limits, test events, Play games and marketplace note
   for (const id of ["one-receiver", "own-widget"]) assert.match(html, new RegExp(`id="${id}"`));
   assert.match(html, /use it <b>only<\/b> to choose that brand's secret/);
   assert.match(html, /One store session per browser/);
-  // The starter kit links the type downloads.
-  for (const f of ["credexon.d.ts", "embed.d.ts"]) assert.ok(html.includes(`<a href="/sdk/${f}" download>${f}</a>`), f);
+  // After verifying, the receiver routes only by the brand whose secret verified the body, never by the body's other field.
+  assert.match(html, /<li>Route the event <b>only by the brand whose secret verified it<\/b>: the same field you used to pick the secret\. Take that brand's vendor id from your own mapping, not from the body's other field/);
+  assert.match(html, /If the body's <code>brandExternalId<\/code> doesn't match your mapping for that <code>brandId<\/code>, reject the event/);
+  assert.ok(html.includes("// verified for SECRETS[brandId]: route by that brandId only"));
+  assert.ok(html.includes("if (event.brandExternalId !== VENDOR_IDS[brandId]) return res.sendStatus(400);"));
+  assert.doesNotMatch(html, /route by event\.brandId \/ brandExternalId/);
+  // The starter kit links the type downloads; the Node types are saved as credexon.d.mts (TypeScript never looks for
+  // credexon.d.ts when importing ./credexon.mjs).
+  assert.ok(html.includes(`<a href="/sdk/embed.d.ts" download>embed.d.ts</a>`));
+  assert.ok(html.includes(`<a href="/sdk/credexon.d.ts" download="credexon.d.mts">credexon.d.mts</a>`));
+  assert.match(html, /Save it as <code>credexon\.d\.mts<\/code> next to <code>credexon\.mjs<\/code>/);
+  assert.doesNotMatch(html, /Put it next to <code>credexon\.mjs<\/code>/);
+  const dtsHead = fs.readFileSync(path.join(ROOT, "app/sdk/credexon.d.ts"), "utf8").split("\n").slice(0, 6).join("\n");
+  assert.match(dtsHead, /Save it as credexon\.d\.mts next to credexon\.mjs/); assert.doesNotMatch(dtsHead, /same name, \.d\.ts/);
+  // externalId is set by a sign-in link or POST /brand/shoppers/context (applyExt indexes it either way), so purchases by
+  // externalId match both: no doc may say only a sign-in link sets it.
+  assert.match(server, /function applyExt[\s\S]{0,600}indexUser\(u\);/);
+  assert.match(server, /"POST \/api\/v1\/brand\/shoppers\/context"[\s\S]{0,900}applyExt\(u, B, ext\);/);
+  for (const f of ["app/developers.html", "app/sdk/credexon.d.ts", "app/sdk/credexon.mjs", "app/sdk/credexon.py", "scripts/make-openapi.mjs", "app/openapi.json", "app/postman.json"]) {
+    const t = fs.readFileSync(path.join(ROOT, f), "utf8");
+    assert.doesNotMatch(t, /signed in through a[^.]{0,80}that carried it/, `${f}: old externalId wording`);
+  }
+  assert.equal(html.match(/matches only your players whose <code>externalId<\/code> you set, with a (<a href="#signin">)?sign-in link(<\/a>)? or/g)?.length, 2, "purchase field + limits row");
+  const spec = JSON.parse(fs.readFileSync(path.join(ROOT, "app/openapi.json"), "utf8"));
+  assert.match(spec.paths["/brand/purchases"].post.description, /externalId matches only your players whose externalId you set, with a sign-in link or POST \/brand\/shoppers\/context/);
 });
 test("starter kit: the play-url examples answer within the widget's 8 s", () => {
   // The widget (app/embed.html) gives up after 8 s; the examples' client must make one short try, no retries.
