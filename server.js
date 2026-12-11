@@ -1683,20 +1683,113 @@ function brandExternalId(v, B) {
   if (id !== undefined) { const other = Object.values(db.brands).find((x) => x !== B && x.externalId === id); if (other) fail(409, `externalId already belongs to the brand ${other.name}`); }
   return id;
 }
+// A new brand's checked fields, not added yet: shared by POST /api/super/brand/new and the CSV import so both follow
+// the same rules. The id comes from the name; a clash is 409, never renamed. market, currency and timeZone are optional
+// (default: the United States, USD, America/New_York); a currency or time zone we don't know is 400.
+function newBrandDraft(b) {
+  const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
+  if (db.brands[id]) fail(409, `A brand with this name already exists (id ${id})`);
+  const externalId = brandExternalId(b.externalId, null);
+  const currency = String(b.currency || "").trim().toUpperCase() || "USD";
+  if (!CURRENCIES[currency]) fail(400, `currency must be one of ${Object.keys(CURRENCIES).join(", ")}`);
+  const timeZone = String(b.timeZone || "").trim() || "America/New_York";
+  if (!validTz(timeZone)) fail(400, "timeZone must be a time zone name like Europe/London");
+  return { id, slug: id, real: false, tagline: "", name, ...(externalId ? { externalId } : {}), industry: String(b.industry || "").trim().slice(0, 100) || "Retail",
+    market: String(b.market || "").trim().slice(0, 40) || "the United States", currency, timeZone,
+    theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
+    productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
+}
+// CSV for the vendor import: commas, double quotes ("" inside quotes is one "), line breaks inside quotes, CRLF, a
+// leading BOM. Returns rows of cells (not trimmed). An unclosed quote is 400.
+const IMPORT_MAX = 200;
+const IMPORT_COLS = { name: "name", industry: "industry", market: "market", currency: "currency", timezone: "timeZone", time_zone: "timeZone", externalid: "externalId", external_id: "externalId" };
+function parseCsv(text) {
+  const src = String(text ?? "").replace(/^\uFEFF/, "");
+  const rows = []; let row = [], cell = "", quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"' && !cell.trim()) { quoted = true; cell = ""; }
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && src[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  if (quoted) fail(400, "A quoted value is never closed (check the double quotes)");
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+// Make an API key for brand B: stored only as a hash; the key itself is returned once, to show to the caller.
+function addApiKey(B, { test = false, label = "" } = {}) {
+  B.api ??= { keys: [] };
+  const key = brandApi.newApiKey(test);
+  const k = { id: "key_" + crypto.randomBytes(4).toString("hex"), hash: brandApi.hashKey(key), last4: key.slice(-4), label: String(label || "").trim().slice(0, 40), test, createdAt: Date.now(), lastUsedAt: null };
+  B.api.keys.push(k);
+  return { key, k };
+}
 const superRoutes = {
   // Add a brand (Credexon staff only, from /super). It starts with a placeholder product and no contests; the admin then edits its profile,
   // colors and catalog. Admin pages switch brand with the brand picker (X-Brand header).
   "POST /api/super/brand/new": (_, b) => {
-    const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
-    if (db.brands[id]) fail(409, "A brand with this name already exists");
-    const externalId = brandExternalId(b.externalId, null);
-    db.brands[id] = { id, slug: id, real: false, tagline: "", name, ...(externalId ? { externalId } : {}), industry: String(b.industry || "Retail").slice(0, 100), market: "the United States", currency: "USD", timeZone: "America/New_York",
-      theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
-      productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
-    log("brand_added", { brandId: id });
+    const B = newBrandDraft(b);
+    db.brands[B.id] = B;
+    log("brand_added", { brandId: B.id });
     save();
-    return { ok: true, id, externalId: externalId || null };
+    return { ok: true, id: B.id, externalId: B.externalId || null };
+  },
+  // Bulk vendor import (Batch 7): paste a CSV (name,industry,market,currency,timeZone,externalId; name and industry
+  // required), up to 200 rows. Each row is checked with the same rules as /api/super/brand/new (newBrandDraft); a brand
+  // id (from the name) or externalId that clashes with an existing brand or another row is reported, never renamed.
+  // dryRun: true changes nothing. A real run adds only the good rows and reports the rest. testKeys: true also makes one
+  // test API key (crx_test_, changes nothing) per new brand, returned once. No admins are invited (invites send emails).
+  "POST /api/super/brands/import": (_, b, ctx) => {
+    const rows = parseCsv(b.csv);
+    if (!rows.length) fail(400, "Paste a CSV with a header line: name,industry,market,currency,timeZone,externalId");
+    const header = rows[0].map((h) => IMPORT_COLS[h.trim().toLowerCase()] || null);
+    if (!header.includes("name") || !header.includes("industry")) fail(400, "The header line needs at least name and industry");
+    const data = rows.slice(1).map((cells, i) => ({ line: i + 2, cells })).filter((r) => r.cells.some((c) => c.trim()));
+    if (!data.length) fail(400, "No vendor rows under the header");
+    if (data.length > IMPORT_MAX) fail(400, `Up to ${IMPORT_MAX} vendors per import (this one has ${data.length})`);
+    const results = data.map(({ line, cells }) => {
+      const rec = {};
+      header.forEach((k, j) => { if (k) rec[k] = String(cells[j] ?? "").trim(); });
+      try {
+        if (cells.length > header.length && cells.slice(header.length).some((c) => c.trim())) fail(400, "More values than header columns (check commas and quotes)");
+        if (!rec.industry) fail(400, "industry is required");
+        const B = newBrandDraft(rec);
+        return { line, name: B.name, id: B.id, externalId: B.externalId || null, B };
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        return { line, name: rec.name || "", error: e.message };
+      }
+    });
+    // The same brand id or externalId on two rows: both are refused, so neither vendor gets the other's id by accident.
+    for (const [k, what] of [["id", "brand id (from the name)"], ["externalId", "externalId"]]) {
+      const lines = new Map();
+      for (const r of results) if (r[k]) lines.set(r[k], [...(lines.get(r[k]) || []), r.line]);
+      for (const r of results) {
+        const other = r[k] && lines.get(r[k]).filter((l) => l !== r.line);
+        if (other?.length && !r.error) r.error = `Same ${what} as line ${other.join(", ")}`;
+      }
+    }
+    const dryRun = b.dryRun !== false; // anything but an explicit false is a dry run
+    const out = results.map(({ B, ...r }) => {
+      if (r.error) return { ...r, status: "refused" };
+      if (dryRun) return { ...r, status: "would_create" };
+      db.brands[B.id] = B;
+      const key = b.testKeys === true ? addApiKey(B, { test: true, label: "Import test key" }).key : undefined;
+      return { ...r, status: "created", ...(key ? { testKey: key } : {}) };
+    });
+    const count = (st) => out.filter((r) => r.status === st).length;
+    const summary = { rows: out.length, ok: count(dryRun ? "would_create" : "created"), refused: count("refused") };
+    if (!dryRun) {
+      log("brands_imported", { by: ctx.user.key, ...summary, testKeys: b.testKeys === true });
+      save();
+    }
+    return { dryRun, ...summary, results: out };
   },
   // Set or change a brand's externalId (the client's vendor id); "" or null clears it. The field is required, so a call
   // that leaves it out (or misspells it) can't wipe the id that the client matches events and webhooks by.
@@ -2125,9 +2218,7 @@ Object.assign(routes, {
   "POST /api/admin/api/key/new": (_, b, ctx) => {
     const B = ctx.brand; B.api ??= { keys: [] };
     if (B.api.keys.length >= 5) fail(400, "Up to 5 keys per brand. Revoke one first.");
-    const key = brandApi.newApiKey(Boolean(b.test));
-    const k = { id: "key_" + crypto.randomBytes(4).toString("hex"), hash: brandApi.hashKey(key), last4: key.slice(-4), label: String(b.label || "").trim().slice(0, 40), test: Boolean(b.test), createdAt: Date.now(), lastUsedAt: null };
-    B.api.keys.push(k);
+    const { key, k } = addApiKey(B, { test: Boolean(b.test), label: b.label });
     log("api_key_created", { brandId: B.id, keyId: k.id });
     save();
     return { key, ...apiView(B) };

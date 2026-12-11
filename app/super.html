@@ -122,7 +122,7 @@ function render() {
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
-    Read-only, except adding a brand, setting its vendor id, inviting or removing brand admins, adding or removing games, and pausing a brand.</p>
+    Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, and pausing a brand.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -138,6 +138,7 @@ function render() {
   <div class="card"><h2>Clients</h2><p class="mut" style="margin-top:-4px">Click a brand for its contests, question pools, top players and API health. Players count signed-in shoppers with a wallet at that brand (one person can play several brands).</p>
   <table><thead><tr>${COLS.map((c) => `<th class="${c[3] || ""}">${c[0]}</th>`).join("")}</tr></thead>
   <tbody>${bs.map((b) => `<tr class="row ${selected === b.id ? "on" : ""}" onclick="openBrand('${b.id}')">${COLS.map((c) => `<td class="${c[3] || ""}">${c[1](b)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+  ${importCard()}
   ${gameLibrary()}
   </div><div id="detail"></div>`;
   if (selected) openBrand(selected);
@@ -255,6 +256,38 @@ async function newBrand() {
   const name = prompt("Name of the new client brand (its facts, colors and catalog are edited in its admin):");
   if (!name) return;
   try { const r = await api("/api/super/brand/new", { name }); await load(); openBrand(r.id); } catch (err) { alert(err.message); }
+}
+
+// Bulk vendor import: paste a CSV, check it (dry run, changes nothing), then import. Each row follows the same rules as
+// "+ New brand"; clashes are reported per row, never renamed. No brand admins are invited (staff invite them separately).
+let importCsv = "", importResult = null;
+function importCard() {
+  const r = importResult;
+  const st = { would_create: '<span class="tag live">would add</span>', created: '<span class="tag live">added</span>', refused: '<span class="tag bad">refused</span>' };
+  return `<div class="card noprint"><h2>Import vendors</h2>
+  <p class="mut" style="margin-top:-4px">Paste a CSV, up to 200 rows. Header: <code>name,industry,market,currency,timeZone,externalId</code> (only name and industry are required; currency USD, GBP or INR; time zone like Europe/London; externalId is the client's vendor id).
+    Brand ids come from the names: a name or vendor id that's already taken, or on two rows, is refused and shown below, never renamed. No admins are invited and no emails are sent.</p>
+  <textarea id="imp-csv" rows="6" style="width:100%;background:#0d0f1e;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px;font-family:ui-monospace,monospace;font-size:12px" placeholder="name,industry,market,currency,timeZone,externalId&#10;Acme Shoes,Footwear,the United Kingdom,GBP,Europe/London,V-1001" oninput="importCsv=this.value">${esc(importCsv)}</textarea>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
+    <button class="btn ghost" onclick="runImport(true)">Check (changes nothing)</button>
+    <button class="btn" onclick="runImport(false)">Import</button>
+    <label class="mut"><input type="checkbox" id="imp-keys"> Also make one test API key (crx_test_) per new brand, shown once</label></div>
+  ${r ? `<p style="margin:12px 0 6px">${r.dryRun ? "Check only, nothing changed:" : "Imported:"} <b>${r.ok}</b> ${r.dryRun ? "would be added" : "added"}, <b>${r.refused}</b> refused, of ${r.rows} rows.
+    ${r.results.some((x) => x.testKey) ? '<span class="tag bad">Copy the test keys now: they are not shown again.</span>' : ""}</p>
+  <table><thead><tr><th class="n">Line</th><th>Name</th><th>Brand id</th><th>Vendor id</th><th>Result</th><th>Why / test key</th></tr></thead><tbody>
+  ${r.results.map((x) => `<tr><td class="n">${x.line}</td><td>${esc(x.name)}</td><td>${esc(x.id || "")}</td><td>${esc(x.externalId || "")}</td><td>${st[x.status] || esc(x.status)}</td>
+    <td style="white-space:normal">${x.error ? esc(x.error) : x.testKey ? `<code>${esc(x.testKey)}</code>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}</div>`;
+}
+async function runImport(dryRun) {
+  importCsv = $("imp-csv").value;
+  const testKeys = $("imp-keys").checked;
+  if (!importCsv.trim()) return alert("Paste the CSV first.");
+  if (!dryRun && !confirm("Add every valid row as a new brand? Refused rows are skipped and listed.")) return;
+  try {
+    importResult = await api("/api/super/brands/import", { csv: importCsv, dryRun, testKeys: !dryRun && testKeys });
+    if (dryRun) render(); else { await load(); }
+    $("imp-keys").checked = testKeys;
+  } catch (err) { alert(err.message); }
 }
 
 // Pause stops players joining, playing, earning and redeeming at this brand; resume turns it back on.

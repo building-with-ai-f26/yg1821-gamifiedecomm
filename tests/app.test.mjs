@@ -2291,6 +2291,87 @@ test("starter kit: the play-url examples answer within the widget's 8 s", () => 
   assert.match(pyText, /play_client = CredexonClient\(api_key=os\.environ\["CREDEXON_API_KEY"\], timeout=5, max_retries=0\)/);
   assert.match(pyText, /link = play_client\.shopper_link\(/);
 });
+test("bulk vendor import in /super: dry run, per-row checks, clashes reported, super admins only (Batch 7)", async () => {
+  const imp = (body, cookie = admin) => call("/api/super/brands/import", body, cookie);
+  assert.equal((await call("/api/super/brand/new", { name: "Import Existing", externalId: "IMP-EXIST" }, admin)).status, 200);
+  const csv = [
+    "﻿name, Industry ,market,currency,timeZone,externalId",
+    'Import Alpha,Fashion,the United Kingdom,gbp,Europe/London,IMP-1',
+    '"Import Beta, Ltd","Home ""and"" Garden",,,,IMP-2',
+    "Import Gamma,Toys",
+    "",
+    "Apple,Electronics,,,,IMP-3", // brand id clash with an existing brand
+    "Import Delta,Books,,,,IMP-EXIST", // externalId clash with an existing brand
+    "Import Eps,Books,,,,IMP-DUP", // the same externalId on two rows: both refused
+    "Import Zeta,Books,,,,IMP-DUP",
+    "Import Eta!,Food", "import eta,Food", // the same id from two names: both refused
+    "Import Theta,,,,,IMP-9", // industry required
+    "Import Iota,Food,,EUR", // unknown currency
+    "Import Kappa,Food,,,Mars/Base", // unknown time zone
+    "Import Lambda,Food,,,,bad id!", // externalId characters
+    ",Food", // no name
+    "Import Mu,Food,,,,IMP-10,extra", // more values than columns
+  ].join("\r\n");
+  const before = (await call("/api/super/overview", null, admin)).data.brands.length;
+  // Dry run (also the default when dryRun is left out): shows what would happen and changes nothing.
+  for (const body of [{ csv, dryRun: true }, { csv }]) {
+    const dry = await imp(body);
+    assert.equal(dry.status, 200, JSON.stringify(dry.data));
+    assert.equal(dry.data.dryRun, true);
+    assert.deepEqual([dry.data.rows, dry.data.ok, dry.data.refused], [15, 3, 12]);
+  }
+  assert.equal((await call("/api/super/overview", null, admin)).data.brands.length, before, "a dry run adds no brand");
+  const dry = (await imp({ csv, dryRun: true })).data.results;
+  const byLine = Object.fromEntries(dry.map((r) => [r.line, r]));
+  assert.deepEqual(dry.filter((r) => r.status === "would_create").map((r) => [r.line, r.id, r.externalId]),
+    [[2, "import-alpha", "IMP-1"], [3, "import-beta-ltd", "IMP-2"], [4, "import-gamma", null]], "line numbers count the header and blank lines");
+  assert.match(byLine[6].error, /already exists/); assert.match(byLine[7].error, /externalId already belongs/);
+  assert.match(byLine[8].error, /Same externalId as line 9/); assert.match(byLine[9].error, /Same externalId as line 8/);
+  assert.match(byLine[10].error, /Same brand id .* line 11/); assert.match(byLine[11].error, /line 10/);
+  assert.match(byLine[12].error, /industry is required/); assert.match(byLine[13].error, /currency/); assert.match(byLine[14].error, /timeZone/);
+  assert.match(byLine[15].error, /externalId must be/); assert.match(byLine[16].error, /needs a name/); assert.match(byLine[17].error, /More values/);
+  // A real run adds only the good rows (with a test key each when asked) and reports the rest.
+  const real = await imp({ csv, dryRun: false, testKeys: true });
+  assert.equal(real.status, 200, JSON.stringify(real.data));
+  assert.deepEqual([real.data.dryRun, real.data.ok, real.data.refused], [false, 3, 12]);
+  const made = real.data.results.filter((r) => r.status === "created");
+  assert.deepEqual(made.map((r) => r.id), ["import-alpha", "import-beta-ltd", "import-gamma"]);
+  assert.equal(real.data.results.filter((r) => r.testKey).length, 3, "test keys only for created brands");
+  const brands = (await call("/api/super/overview", null, admin)).data.brands;
+  assert.equal(brands.length, before + 3);
+  const alpha = await v1("GET", "/api/v1/brand", made[0].testKey);
+  assert.equal(alpha.status, 200); assert.match(made[0].testKey, /^crx_test_/);
+  assert.deepEqual([alpha.data.id, alpha.data.externalId, alpha.data.currency, alpha.data.timeZone, alpha.data.market, alpha.data.industry],
+    ["import-alpha", "IMP-1", "GBP", "Europe/London", "the United Kingdom", "Fashion"]);
+  const beta = (await v1("GET", "/api/v1/brand", made[1].testKey)).data;
+  assert.deepEqual([beta.name, beta.industry, beta.currency, beta.timeZone], ["Import Beta, Ltd", 'Home "and" Garden', "USD", "America/New_York"], "quotes and commas, defaults");
+  // Imported again: every row now clashes, nothing more is added.
+  const again = await imp({ csv, dryRun: false });
+  assert.equal(again.data.ok, 0);
+  assert.match(again.data.results.find((r) => r.line === 2).error, /already exists/);
+  assert.equal((await call("/api/super/overview", null, admin)).data.brands.length, before + 3);
+  // Whole-file checks: 200 rows at most, a header with name and industry, quotes closed.
+  const rows = (n) => ["name,industry", ...Array.from({ length: n }, (_, i) => `Bulk Row ${i},Retail`)].join("\n");
+  const big = await imp({ csv: rows(201), dryRun: true });
+  assert.equal(big.status, 400); assert.match(big.data.error, /200/);
+  const max = await imp({ csv: rows(200), dryRun: true });
+  assert.equal(max.status, 200); assert.equal(max.data.ok, 200);
+  assert.equal((await imp({ csv: "name,market\nX,Y" })).status, 400, "industry column required");
+  assert.equal((await imp({ csv: 'name,industry\n"Open,Retail' })).status, 400, "unclosed quote");
+  assert.equal((await imp({ csv: "name,industry\n" })).status, 400, "no rows");
+  assert.equal((await imp({})).status, 400);
+  // Only super admins: not signed in, not players, not staff who aren't super admins, not brand admins.
+  assert.equal((await imp({ csv, dryRun: true }, "")).status, 401, "not signed in");
+  for (const [who, cookie] of [["player", alice], ["staff, not super", brandAdmin], ["super list, not staff", notAdminSuper]])
+    assert.equal((await imp({ csv: "name,industry\nSneaky Import,Retail", dryRun: false }, cookie)).status, 403, who);
+  assert.equal((await call("/api/super/overview", null, admin)).data.brands.length, before + 3);
+  // One events line per real import; none for dry runs. No admin is invited.
+  await new Promise((r) => setTimeout(r, 400));
+  const all = PG ? (await pgQuery("select kind, data from app_log order by id")).rows : fs.readFileSync(DB_FILE + ".log.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const lines = all.filter((x) => x.kind === "events" && x.data.type === "brands_imported").map((x) => x.data);
+  assert.deepEqual(lines.map((l) => [l.rows, l.ok, l.refused, l.testKeys]), [[15, 3, 12, true], [15, 0, 15, false]]);
+  assert.ok(!(await call("/api/super/admins", null, admin)).data.admins.some((a) => a.brands.some((id) => id.startsWith("import-"))), "the import invites no one");
+});
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));
