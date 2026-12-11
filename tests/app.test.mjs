@@ -1033,8 +1033,28 @@ test("brand externalId (client's vendor id): only super admins set it, unique, i
     assert.equal(r.status, 200, who);
     assert.doesNotMatch(JSON.stringify(r.data), /V-1001/, `${who} doesn't show the vendor id`);
   }
-  // Empty clears it.
+  // Left out (or misspelled) is an error and never erases the id; empty clears it.
+  for (const body of [{ brandId: "vendor-one" }, { brandId: "vendor-one", external_id: "" }]) {
+    const r = await call("/api/super/brand/external", body, admin);
+    assert.equal(r.status, 400, JSON.stringify(body)); assert.match(r.data.error, /externalId is required/);
+  }
+  assert.equal((await v1("GET", "/api/v1/brand", key)).data.externalId, "V-1001", "a call without externalId doesn't erase it");
+  // The admin's Test webhook has the same shape as real events, brandExternalId included.
+  const http = await import("node:http");
+  let got = null;
+  const srv = http.createServer((req, res) => { let d = ""; req.on("data", (c) => (d += c)).on("end", () => { got = d; res.end("ok"); }); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  assert.equal((await call("/api/admin/api/webhook", { url: `http://127.0.0.1:${srv.address().port}/hook` }, admin, "vendor-one")).status, 200);
+  const sent = await call("/api/admin/api/webhook/test", {}, admin, "vendor-one");
+  srv.close();
+  assert.equal(sent.status, 200, JSON.stringify(sent.data)); assert.ok(got, "test webhook arrived");
+  const tev = JSON.parse(got);
+  assert.equal(tev.type, "webhook.test"); assert.equal(tev.brandExternalId, "V-1001"); assert.equal(tev.context, null);
+  assert.deepEqual(Object.keys(tev).sort(), Object.keys(evs[0]).sort(), "same fields as a real event");
+  await call("/api/admin/api/webhook", { url: "" }, admin, "vendor-one");
   assert.equal((await call("/api/super/brand/external", { brandId: "vendor-one", externalId: "" }, admin)).data.externalId, null);
+  assert.equal((await call("/api/super/brand/external", { brandId: "vendor-one", externalId: "V-1001" }, admin)).data.externalId, "V-1001");
+  assert.equal((await call("/api/super/brand/external", { brandId: "vendor-one", externalId: null }, admin)).data.externalId, null, "null clears it too");
   assert.equal((await v1("GET", "/api/v1/brand", key)).data.externalId, null);
   assert.equal((await call("/api/super/brand/new", { name: "Vendor Three", externalId: "V-1001" }, admin)).status, 200, "a cleared id can be used again");
 });

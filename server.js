@@ -1001,7 +1001,8 @@ async function deliver(B, event, attempt = 1) {
   if (!ok && attempt <= RETRY_MS.length && event.type !== "webhook.test") setTimeout(() => deliver(B, event, attempt + 1), RETRY_MS[attempt - 1]).unref();
   return { sent: ok, status, error };
 }
-async function sendWebhook(B, type, data) { return deliver(B, { id: "evt_test_" + crypto.randomBytes(4).toString("hex"), seq: null, type, created: Date.now(), brandId: B.id, player: null, data }); }
+// Same shape as publicEvent, so a client can check their parser with the admin's Test button.
+async function sendWebhook(B, type, data) { return deliver(B, { id: "evt_test_" + crypto.randomBytes(4).toString("hex"), seq: null, type, created: Date.now(), brandId: B.id, brandExternalId: B.externalId || null, player: null, context: null, data }); }
 
 // ---- Coupons: Rewards Shop (CRX-) and prize (WIN-) codes, checked and redeemed by the brand's checkout ----
 function findCoupon(B, code) {
@@ -1693,9 +1694,11 @@ const superRoutes = {
     save();
     return { ok: true, id, externalId: externalId || null };
   },
-  // Set or change a brand's externalId (the client's vendor id); empty clears it.
+  // Set or change a brand's externalId (the client's vendor id); "" or null clears it. The field is required, so a call
+  // that leaves it out (or misspells it) can't wipe the id that the client matches events and webhooks by.
   "POST /api/super/brand/external": (_, b, ctx) => {
     const B = Object.hasOwn(db.brands, String(b.brandId)) ? db.brands[b.brandId] : fail(404, "No such brand");
+    if (!Object.hasOwn(b, "externalId")) fail(400, 'externalId is required (send "" to clear it)');
     const externalId = brandExternalId(b.externalId, B);
     if (externalId) B.externalId = externalId; else delete B.externalId;
     log("brand_external_id_set", { brandId: B.id, by: ctx.user.key, cleared: !externalId });
