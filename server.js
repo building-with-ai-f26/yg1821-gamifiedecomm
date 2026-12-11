@@ -2553,7 +2553,7 @@ async function startQuiz(u, c, ctx) {
 }
 
 // ---------- HTTP server ----------
-const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".mjs": "text/javascript; charset=utf-8", ".py": "text/x-python; charset=utf-8" };
+const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".mjs": "text/javascript; charset=utf-8", ".py": "text/x-python; charset=utf-8", ".ts": "application/typescript; charset=utf-8" };
 
 // What a paused brand refuses (423). Reading, signing in, finishing a quiz already started and the store's coupons still work.
 const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/quiz/start", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem", "POST /api/games/play"]);
@@ -2743,7 +2743,8 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
     if (err) { res.writeHead(404); return res.end("Not found"); }
     // embed.js runs on clients' sites on every page view: browsers may keep it 5 minutes (a fix still reaches everyone fast).
     const cache = url.pathname === "/embed.js" ? "public, max-age=300" : "no-cache";
-    // Starter kit (/sdk/credexon.mjs, /sdk/credexon.py): downloaded as files, never run as a script on our pages.
+    // Starter kit (/sdk/credexon.mjs, credexon.py and the TypeScript types credexon.d.ts, embed.d.ts): downloaded as files,
+    // never run as a script on our pages.
     const download = url.pathname.startsWith("/sdk/") ? { "Content-Disposition": `attachment; filename="${path.basename(full)}"` } : {};
     send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": cache, ...download });
   });

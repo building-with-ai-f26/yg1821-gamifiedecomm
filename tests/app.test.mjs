@@ -2429,7 +2429,8 @@ test("starter kit: /postman.json has one request per /api/v1 endpoint in /openap
   assert.equal(check.status, 0, check.stdout + check.stderr);
 });
 test("starter kit: /sdk files are served as downloads", async () => {
-  for (const [file, type, text] of [["credexon.mjs", /^text\/javascript/, "export class CredexonClient"], ["credexon.py", /^text\/x-python/, "class CredexonClient"]]) {
+  for (const [file, type, text] of [["credexon.mjs", /^text\/javascript/, "export class CredexonClient"], ["credexon.py", /^text\/x-python/, "class CredexonClient"],
+    ["credexon.d.ts", /^application\/typescript/, "export declare class CredexonClient"], ["embed.d.ts", /^application\/typescript/, "interface CredexonLeagueApi"]]) {
     const res = await fetch(`${BASE}/sdk/${file}`);
     assert.equal(res.status, 200, file);
     assert.match(res.headers.get("content-type"), type);
@@ -2630,6 +2631,68 @@ except CredexonError as e:
     pr.stdout.on("data", (d) => (o += d)); pr.stderr.on("data", (d) => (o += d)); pr.on("close", () => resolve(o.trim()));
   });
   assert.equal(out, "v-b\npy-1\n{'ok': True, 'sessionsEnded': 0, 'linksCancelled': 0, 'test': True}\nerror 404");
+});
+test("starter kit: TypeScript types cover every client method, embed option and event; Python has each method", async () => {
+  const mjs = fs.readFileSync(path.join(ROOT, "app/sdk/credexon.mjs"), "utf8");
+  const dts = fs.readFileSync(path.join(ROOT, "app/sdk/credexon.d.ts"), "utf8");
+  const py = fs.readFileSync(path.join(ROOT, "app/sdk/credexon.py"), "utf8");
+  // Methods of CredexonClient in credexon.mjs: lines "  name(args) {" inside the class (the constructor aside).
+  const cls = mjs.slice(mjs.indexOf("export class CredexonClient"), mjs.indexOf("\n}\n", mjs.indexOf("export class CredexonClient")));
+  const methods = [...cls.matchAll(/^  (?:async )?([a-zA-Z]\w*)\(/gm)].map((m) => m[1]).filter((m) => m !== "constructor");
+  assert.ok(methods.length >= 14, `found ${methods.length} methods`);
+  const { CredexonClient } = await import("../app/sdk/credexon.mjs");
+  assert.deepEqual([...methods].sort(), Object.getOwnPropertyNames(CredexonClient.prototype).filter((m) => m !== "constructor").sort(), "the scan finds every method");
+  const dtsClass = dts.slice(dts.indexOf("export declare class CredexonClient"));
+  for (const m of methods) {
+    assert.match(dtsClass, new RegExp(`^  ${m}(<[^>]*>)?\\(`, "m"), `credexon.d.ts declares ${m}()`);
+    const snake = m.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
+    assert.match(py, new RegExp(`^    def ${snake}\\(self`, "m"), `credexon.py has ${snake}()`);
+  }
+  for (const name of ["CredexonError", "signWebhook", "verifyWebhook", "VERSION", "DEFAULT_BASE_URL"]) assert.match(dts, new RegExp(`export declare (class|function|const) ${name}\\b`), name);
+  // Every event type in the spec is in the EventType union and in the guide's table.
+  const spec = JSON.parse(fs.readFileSync(path.join(ROOT, "app/openapi.json"), "utf8"));
+  const guide = fs.readFileSync(path.join(ROOT, "app/developers.html"), "utf8");
+  for (const t of spec.components.schemas.Event.properties.type.enum) {
+    assert.ok(dts.includes(`| "${t}"`), `EventType has ${t}`);
+    assert.ok(guide.includes(`<tr><td><code>${t}</code></td>`), `guide lists event type ${t}`);
+  }
+  // embed.d.ts: every option embed.js accepts, every widget event, and the global API.
+  const ets = fs.readFileSync(path.join(ROOT, "app/sdk/embed.d.ts"), "utf8");
+  const js = fs.readFileSync(path.join(ROOT, "app/embed.js"), "utf8");
+  const opts = [...js.match(/var ATTRS = \{([^}]+)\}/)[1].matchAll(/(\w+): "data-/g)].map((m) => m[1]).concat(Object.keys(eval(`(${js.match(/var JS_ONLY = (\{[^}]+\})/)[1]})`)));
+  const mountOpts = ets.slice(ets.indexOf("export interface MountOptions"), ets.indexOf("\n}\n", ets.indexOf("export interface MountOptions")));
+  for (const o of opts) assert.match(mountOpts, new RegExp(`^  ${o}\\??:`, "m"), `MountOptions has ${o}`);
+  assert.match(ets, /interface ScriptTagOptions[^{]*\{\s*target\?: string;/, "data-target is typed for the script tag");
+  for (const ev of ["ready", "view", "play_click", "play_open", "play_close"]) assert.match(ets, new RegExp(`^  ${ev}: WidgetEventBase`, "m"), `event ${ev}`);
+  for (const k of ["mount(el: Element | string, options: MountOptions): WidgetHandle", "setPlayUrlProvider(provider: PlayUrlProvider | null): void", "on<K extends WidgetEventType>", "update(options: Partial<MountOptions>): WidgetHandle", "destroy(): void", "CredexonLeague?: CredexonLeagueApi"])
+    assert.ok(ets.includes(k), k);
+});
+test("developer guide: rate limits, test events, Play games and marketplace notes match the code", async () => {
+  const html = await (await fetch(BASE + "/developers")).text();
+  const server = fs.readFileSync(path.join(ROOT, "server.js"), "utf8");
+  // Both limits the code applies are documented (errors table and caveats).
+  assert.match(server, /const API_PER_IP_PER_MIN = 3000;/); assert.match(server, /limit\(`v1:\$\{B\.id\}`, 120, 60_000\)/);
+  assert.equal(html.match(/120 calls a minute for your brand[^<]*\(all its keys together\), or over 3,000 calls a minute from one IP address/g)?.length, 1, "errors table");
+  assert.match(html, /<td>Rate limit<\/td><td>120 calls a minute per brand[^<]*, and 3,000 calls a minute per IP address/);
+  // webhook.test: its id and seq as the server sends them, and receivers told not to dedupe it by seq.
+  assert.match(server, /id: "evt_test_" \+ crypto\.randomBytes\(4\)\.toString\("hex"\), seq: null, type,/);
+  assert.match(html, /<tr><td><code>webhook\.test<\/code><\/td>[^\n]*<code>evt_test_…<\/code>, <code>seq<\/code> is <code>null<\/code>[^\n]*Don't dedupe or sort it by <code>seq<\/code>/);
+  // The widget's "Play games" asks for a link with contestId "games"; the guide says endpoints must accept it.
+  const embedHtml = fs.readFileSync(path.join(ROOT, "app/embed.html"), "utf8");
+  assert.match(embedHtml, /data-c="games">Play games<\/a>/); assert.match(embedHtml, /const contestId = a\.dataset\.c;/);
+  assert.match(html, /For the <b>Play games<\/b> button \(instant games\) <code>contestId<\/code> is <code>"games"<\/code>: accept it/);
+  // The provider example waits for embed.js; no bare global call in the guide.
+  assert.doesNotMatch(html, /^CredexonLeague\.(setPlayUrlProvider|mount)\(/m);
+  assert.match(html, /loadCredexon\(\)\.then\(\(CL\) =&gt; CL\.setPlayUrlProvider\(/);
+  // Admin ids aren't promised through the API; adminId is free text; one receiver picks the secret before verifying.
+  assert.doesNotMatch(html, /Credexon can also record your own id for each admin<\/td>/);
+  assert.match(html, /it is not returned by the API, events or webhooks/);
+  assert.match(html, /<code>adminId<\/code>[^\n]*Free text for your own use/);
+  for (const id of ["one-receiver", "own-widget"]) assert.match(html, new RegExp(`id="${id}"`));
+  assert.match(html, /use it <b>only<\/b> to choose that brand's secret/);
+  assert.match(html, /One store session per browser/);
+  // The starter kit links the type downloads.
+  for (const f of ["credexon.d.ts", "embed.d.ts"]) assert.ok(html.includes(`<a href="/sdk/${f}" download>${f}</a>`), f);
 });
 test("starter kit: the play-url examples answer within the widget's 8 s", () => {
   // The widget (app/embed.html) gives up after 8 s; the examples' client must make one short try, no retries.

@@ -38,8 +38,8 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
  <b>Contests</b><a href="#contests">List contests</a><a href="#leaderboard">Read a leaderboard</a>
  <b>Tracking</b><a href="#tracking">Tracking guide</a><a href="#events">Events feed</a><a href="#event-types">Event types</a><a href="#stats">Stats</a>
  <b>Webhooks</b><a href="#webhooks">Receiving events</a><a href="#verify">Verify a signature</a>
- <b>Your website</b><a href="#embed">Embed reference</a><a href="#embed-options">Options</a><a href="#embed-js">JavaScript API</a><a href="#embed-spa">React, Vue, Next.js</a><a href="#embed-events">Widget events</a><a href="#embed-sites">Websites allowed</a><a href="#embed-play">Where Play goes</a>
- <b>Marketplaces</b><a href="#marketplaces">Agencies and vendors</a><a href="#isolation">Data isolation</a>
+ <b>Your website</b><a href="#embed">Embed reference</a><a href="#embed-options">Options</a><a href="#embed-js">JavaScript API</a><a href="#embed-spa">React, Vue, Next.js</a><a href="#embed-events">Widget events</a><a href="#embed-sites">Websites allowed</a><a href="#embed-play">Where Play goes</a><a href="#own-widget">Your own widget</a>
+ <b>Marketplaces</b><a href="#marketplaces">Agencies and vendors</a><a href="#one-receiver">One webhook receiver</a><a href="#isolation">Data isolation</a>
  <b>More</b><a href="#starter-kit">Starter kit</a><a href="#checklist">Go-live checklist</a><a href="#limits">Caveats and limits</a><a href="/openapi.json">OpenAPI spec</a>
 </nav>
 <main>
@@ -51,7 +51,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
  <a href="#embed"><b>Embed</b><span>One script tag on your site</span></a>
  <a href="#sso"><b>Shopper sign-in</b><span>Your shoppers play without a second sign-in</span></a>
  <a href="#marketplaces"><b>Marketplaces</b><span>One brand per vendor, your own ids</span></a>
- <a href="#starter-kit"><b>Starter kit</b><span>Postman collection, Node and Python clients</span></a>
+ <a href="#starter-kit"><b>Starter kit</b><span>Postman, Node and Python clients, TypeScript types</span></a>
  <a href="/openapi.json"><b>OpenAPI 3.1</b><span>For Postman and code generators</span></a>
 </div>
 
@@ -135,7 +135,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td>404</td><td>The product, coupon or contest isn't in your brand (including a <code>couponCode</code> in a purchase that isn't one of your League coupons)</td><td>No</td></tr>
 <tr><td>409</td><td>Conflict: a coupon already used on another order, or an <code>externalId</code> another of your players has</td><td>No</td></tr>
 <tr><td>415</td><td>Send <code>Content-Type: application/json</code> with a body</td><td>No</td></tr>
-<tr><td>429</td><td>Over 120 calls a minute for your brand</td><td>Yes, after <code>Retry-After</code> seconds</td></tr>
+<tr><td>429</td><td>Over 120 calls a minute for your brand (all its keys together), or over 3,000 calls a minute from one IP address (every brand and key calling from it; see <a href="#limits">limits</a>)</td><td>Yes, after <code>Retry-After</code> seconds</td></tr>
 <tr><td>5xx or timeout</td><td>Our side or the network</td><td>Yes, with backoff (1 s, 5 s, 30 s)</td></tr></table>
 <pre><code>{ "error": "productId isn't in your catalog" }</code></pre>
 <p><b>Safe retries.</b> Writes are idempotent where it matters: a purchase counts once per <code>orderId</code> + <code>productId</code>, and redeeming a coupon again with the same <code>orderId</code> returns <code>"duplicate": true</code> instead of an error. Catalog sync replaces the whole catalog, so repeating it is harmless. A redeem <i>without</i> an <code>orderId</code> can't be told apart from a second use, so always send one.</p>
@@ -247,7 +247,7 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
 <tr><td><code>email</code></td><td>string</td><td>Required. The shopper's verified email. Credexon staff accounts and brand admin accounts (of any brand, yours included) can't be signed in this way: 403. Test with a shopper email that isn't an admin anywhere</td></tr>
 <tr><td><code>externalId</code></td><td>string</td><td>Optional. Your own user id for the shopper. Then you can report <a href="#purchases">purchases</a> by <code>externalId</code>. Must be unique among your players (409 if another of your players has it)</td></tr>
 <tr><td><code>vendorId</code></td><td>string</td><td>Optional. Your id for the vendor or store the shopper came from</td></tr>
-<tr><td><code>adminId</code></td><td>string</td><td>Optional. Your id for the admin, seller or agent behind the shopper</td></tr>
+<tr><td><code>adminId</code></td><td>string</td><td>Optional. Your id for the admin, seller or agent behind the shopper. Free text for your own use: it isn't linked to League brand admin accounts</td></tr>
 <tr><td><code>metadata</code></td><td>object</td><td>Optional. Up to 10 fields; names up to 40 of <code>A-Z a-z 0-9 _ . -</code>; values text (up to 200 characters), a number or true/false</td></tr></table>
 <p><code>externalId</code>, <code>vendorId</code> and <code>adminId</code> are up to 80 of <code>A-Z a-z 0-9 _ . : @ -</code>; whole numbers are taken as text. Anything else is a 400 saying which field is wrong.</p>
 <pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/shoppers/token \
@@ -269,7 +269,7 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
 <pre><code>&lt;div id="credexon-league"&gt;&lt;/div&gt;
 &lt;script src="https://credexon-league.onrender.com/embed.js" data-brand="amazon"
         data-play-url-endpoint="/credexon/play-url" async&gt;&lt;/script&gt;</code></pre>
-<p>On Play, the widget POSTs <code>{"brand": "amazon", "contestId": "amazon-league"}</code> to it with <code>Content-Type: application/json</code> and the shopper's cookies. Find the shopper from <b>your own session</b> (never from the body), ask for a link, and answer <code>{"url": "…"}</code>. Keep it same-origin only: no open CORS, refuse other <code>Origin</code>s and non-JSON requests. Answer within 8 seconds (so call us with one 5-second try, no retries). Copy-paste versions with the <a href="#starter-kit">starter kit</a> clients:</p>
+<p>On Play, the widget POSTs <code>{"brand": "amazon", "contestId": "amazon-league"}</code> to it with <code>Content-Type: application/json</code> and the shopper's cookies. For the <b>Play games</b> button (instant games) <code>contestId</code> is <code>"games"</code>: accept it like any contest id (the link doesn't depend on it), or a shopper who taps Play games falls back to the email sign-in. Find the shopper from <b>your own session</b> (never from the body), ask for a link, and answer <code>{"url": "…"}</code>. Keep it same-origin only: no open CORS, refuse other <code>Origin</code>s and non-JSON requests. Answer within 8 seconds (so call us with one 5-second try, no retries). Copy-paste versions with the <a href="#starter-kit">starter kit</a> clients:</p>
 <pre><code>// Node.js (Express) with /sdk/credexon.mjs
 import { CredexonClient } from "./credexon.mjs";
 const credexon = new CredexonClient({ apiKey: process.env.CREDEXON_API_KEY, timeoutMs: 5000, maxRetries: 0 });
@@ -307,13 +307,14 @@ def play_url():
 
 <h3 id="provider">Or give the widget a function</h3>
 <p>If your front end already talks to your API another way (for example with a bearer token in a single-page app), give the widget a function instead of an endpoint. It gets <code>{brand, contestId}</code> and returns the link, <code>{url}</code>, or a Promise of either. It is used instead of the endpoint.</p>
-<pre><code>// Every widget on the page
-CredexonLeague.setPlayUrlProvider(({ brand, contestId }) =&gt;
+<pre><code>// Every widget on the page. Go through loadCredexon() (see <a href="#embed-spa">React, Vue, Next.js</a>): with an async
+// script tag your code can run before embed.js has loaded, and the bare CredexonLeague global isn't there yet.
+loadCredexon().then((CL) =&gt; CL.setPlayUrlProvider(({ brand, contestId }) =&gt;   // contestId is "games" for Play games
   fetch("/api/credexon/play-url", { method: "POST", headers: { Authorization: "Bearer " + myToken, "Content-Type": "application/json" },
-    body: JSON.stringify({ contestId }) }).then((r) =&gt; r.json()));   // → { url }
-CredexonLeague.setPlayUrlProvider(null);                              // remove it (for example on sign-out)
+    body: JSON.stringify({ contestId }) }).then((r) =&gt; r.json())));    // → { url }
+loadCredexon().then((CL) =&gt; CL.setPlayUrlProvider(null));             // remove it (for example on sign-out)
 // One widget only
-CredexonLeague.mount(el, { brand: "amazon", getPlayUrl: ({ contestId }) =&gt; getLinkFromMyServer(contestId) });</code></pre>
+loadCredexon().then((CL) =&gt; CL.mount(el, { brand: "amazon", getPlayUrl: ({ contestId }) =&gt; getLinkFromMyServer(contestId) }));</code></pre>
 <p>Only a link to this League's <code>/auth/verify?token=</code> page is accepted; anything else sends the shopper to the normal sign-in.</p>
 <p class="mut"><b>Older option:</b> <code>data-play-url="&lt;link&gt;"</code> renders one link into the page. It still works, but only <b>once per page load</b> (later clicks use the normal sign-in) and it goes stale after 15 minutes, so prefer the endpoint. Never cache a page that holds one.</p>
 
@@ -399,7 +400,7 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <tr><td><code>brandId</code>, <code>brandExternalId</code></td><td>Our id for your brand, and your own vendor id for it (or <code>null</code>). See <a href="#marketplaces">Marketplaces</a></td></tr>
 <tr><td><code>player</code></td><td>The player as they are now: id, email, the name other players see, and your current <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> (<code>null</code> / <code>{}</code> when never sent). The same object as <a href="#player-lookup"><code>GET /brand/players</code></a>. <code>null</code> for events without a player</td></tr>
 <tr><td><code>context</code></td><td>Your ids for the shopper (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) <b>as they were when the event happened</b>, so an old event keeps the vendor it had. <code>null</code> when no sign-in or context update had sent any</td></tr></table>
-<p class="mut">The feed keeps the newest 50,000 events <b>across all brands</b>, so poll at least daily (more often if you are busy). <code>seq</code> only ever goes up; use it (or <code>id</code>) to ignore an event you already have.</p>
+<p class="mut">The feed keeps the newest 50,000 events <b>across all brands</b>, so poll at least daily (more often if you are busy). <code>seq</code> only ever goes up; use it (or <code>id</code>) to ignore an event you already have. The one exception is <code>webhook.test</code> (<a href="#event-types">below</a>): it is never in the feed and has <code>seq: null</code>.</p>
 
 <h3 id="event-types">Event types</h3>
 <table><tr><th>Type</th><th>When</th><th><code>data</code></th></tr>
@@ -415,7 +416,8 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <tr><td><code>coupon.used</code></td><td>A coupon is redeemed (API or admin)</td><td><code>code</code>, <code>orderId</code>, <code>amount</code>, <code>by</code></td></tr>
 <tr><td><code>purchase.recorded</code></td><td>You reported an order line</td><td><code>orderId</code>, <code>productId</code>, <code>amount</code>, <code>couponCode</code>, <code>credited</code></td></tr>
 <tr><td><code>game.played</code></td><td>A player plays an instant game (Spin Wheel or Scratch Card). Games pay coins or a coupon, never contest points</td><td><code>game</code> (<code>spin</code> or <code>scratch</code>), <code>cost</code>, <code>prize</code>, <code>kind</code> (<code>coins</code>, <code>coupon</code> or <code>none</code>), <code>coins</code>; for a coupon also <code>code</code> and <code>reward</code></td></tr>
-<tr><td><code>contest.ended</code></td><td>A contest ends (end date or admin)</td><td><code>contestId</code>, <code>name</code>, <code>endedAt</code>, <code>how</code>, <code>winners[]</code> (rank, name, coins, reward, code, player)</td></tr></table>
+<tr><td><code>contest.ended</code></td><td>A contest ends (end date or admin)</td><td><code>contestId</code>, <code>name</code>, <code>endedAt</code>, <code>how</code>, <code>winners[]</code> (rank, name, coins, reward, code, player)</td></tr>
+<tr><td><code>webhook.test</code></td><td>Webhook only: a brand admin clicked <b>Send a test event</b>. Sent once (never retried), not in the events feed. Its <code>id</code> is <code>evt_test_…</code>, <code>seq</code> is <code>null</code>, and <code>player</code> and <code>context</code> are <code>null</code>. Don't dedupe or sort it by <code>seq</code> (several test events all have <code>null</code>); answer 2xx and otherwise ignore it</td><td><code>message</code></td></tr></table>
 <p class="mut">New event types and new fields may be added; ignore ones you don't know. Fields are never removed or renamed within v1.</p>
 
 <h2 id="stats"><span class="ep GET">GET</span>/brand/stats <span class="tag opt">Level 3: optional</span></h2>
@@ -441,7 +443,7 @@ X-Credexon-Signature: t=1765300100,v1=5f2b…
  <li>Answer with any 2xx within 5 seconds. Do slow work after answering.</li>
  <li>If you don't, we retry after 1, 5 and 30 minutes (4 tries in all). <code>X-Credexon-Delivery</code> shows the try number.</li>
  <li>The same event can arrive more than once: ignore an <code>id</code> you already handled.</li>
- <li>Order isn't guaranteed; sort by <code>seq</code> if it matters.</li>
+ <li>Order isn't guaranteed; sort by <code>seq</code> if it matters. A <code>webhook.test</code> event has <code>seq: null</code>: handle it before any <code>seq</code> logic.</li>
  <li>Every try is listed in the admin under <b>Recent deliveries</b>. For anything missed, read the <a href="#events">events feed</a>.</li>
  <li>Bodies contain players' emails: use https and keep the endpoint private.</li>
 </ul>
@@ -555,7 +557,7 @@ onBeforeUnmount(() =&gt; { gone = true; if (widget) widget.destroy(); });
 <table><tr><th>Event</th><th>When</th><th>Detail</th></tr>
 <tr><td><code>ready</code></td><td>Contests loaded</td><td><code>contests</code> (number live)</td></tr>
 <tr><td><code>view</code></td><td>The widget was shown</td><td><code>brand</code></td></tr>
-<tr><td><code>play_click</code></td><td>A shopper clicked Play (or Play games)</td><td><code>contestId</code></td></tr>
+<tr><td><code>play_click</code></td><td>A shopper clicked Play (or Play games)</td><td><code>contestId</code> (<code>"games"</code> for Play games)</td></tr>
 <tr><td><code>play_open</code></td><td>Play opened your League</td><td><code>mode</code> (<code>tab</code> or <code>popup</code>; <code>tab</code> when a blocked popup fell back to a tab), <code>contestId</code></td></tr>
 <tr><td><code>play_close</code></td><td>The popup was closed (a tab's closing isn't reported)</td><td><code>mode</code>: <code>popup</code></td></tr></table>
 <p>Every event also has <code>type</code>, <code>brand</code> and <code>source: "credexon"</code>, and carries no player data. Each one goes to three places:</p>
@@ -575,14 +577,43 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
 <p>Play opens <b>your own League</b>, <code>https://credexon-league.onrender.com/b/&lt;brand&gt;</code>, in your brand's colours, fonts and logo, in a new tab or (with <code>data-open="popup"</code>) a popup, straight on the contest the shopper clicked. With <a href="#sso">SSO</a> the shopper is signed in after one tap the first time, and with no tap while still signed in as the same shopper.</p>
 <p>The full game doesn't run inside your page yet, on purpose. Only the read-only widget may be framed: a League inside another site's frame could be overlaid with invisible buttons (clickjacking) to spend a shopper's coins or enter contests, and Safari and Firefox block the cookies a framed sign-in would need, so shoppers would be signed out at random. Quiz answers and timers also stay on our server to keep contests fair. In-page play is being evaluated; tell us if you need it.</p>
 
+<h3 id="own-widget">Build your own read-only widget</h3>
+<p>If the embed's options don't fit your design, draw your own contest cards and leaderboards from <b>your server</b> with <a href="#contests"><code>GET /brand/contests</code></a> and <a href="#leaderboard"><code>GET /brand/leaderboard</code></a> (any key works, test keys included, since both only read):</p>
+<ul>
+ <li><b>Call us from your server, never the browser</b>: the page asks your server, your server asks us with the key. Cache each answer for a minute or more and share it between visitors, so a busy page stays far below the <a href="#limits">rate limit</a>.</li>
+ <li>Show only what these calls return: contest names, dates, prizes, and the display names and points on the leaderboard (no emails).</li>
+ <li><b>Play button:</b> link to your League page, <code>https://credexon-league.onrender.com/b/&lt;brand&gt;#contest=&lt;contest id&gt;</code>, which opens on that contest. For shoppers signed in to your store, make a sign-in link on click (as in <a href="#sso">SSO</a>) and open it instead.</li>
+ <li>It is read-only: joining, the quiz, games and the Rewards Shop happen in your League.</li>
+</ul>
+
 <h2 id="marketplaces">Marketplaces, agencies and vendors</h2>
 <p>If you run a marketplace or manage several stores, give each vendor its own <b>brand</b>. A brand has its own League page, contests, catalog, Rewards Shop, coin wallets, admins, API keys, webhook and websites allowed.</p>
 <table><tr><th>Need</th><th>How</th></tr>
-<tr><td>Your own id for each vendor</td><td>Credexon sets the brand's <code>externalId</code> (your vendor id; up to 80 of <code>A-Z a-z 0-9 _ . : @ -</code>, unique across brands). It comes back as <code>externalId</code> on <a href="#brand"><code>GET /brand</code></a> and as <code>brandExternalId</code> on every <a href="#events">event</a> and <a href="#webhooks">webhook</a>, so one receiver can route by vendor. Brand admins and API keys can't change it</td></tr>
+<tr><td>Your own id for each vendor</td><td>Credexon sets the brand's <code>externalId</code> (your vendor id; up to 80 of <code>A-Z a-z 0-9 _ . : @ -</code>, unique across brands). It comes back as <code>externalId</code> on <a href="#brand"><code>GET /brand</code></a> and as <code>brandExternalId</code> on every <a href="#events">event</a> and <a href="#webhooks">webhook</a>, so one receiver can route by vendor (each brand still has its own signing secret: see <a href="#one-receiver">one receiver for many vendors</a>). Brand admins and API keys can't change it</td></tr>
 <tr><td>Your ids for each shopper</td><td>Send <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> with each <a href="#signin">sign-in link</a>, or set them later with <a href="#context"><code>POST /brand/shoppers/context</code></a>; read them with <a href="#player-lookup"><code>GET /brand/players</code></a>. They are kept <b>per brand</b>: the same shopper at two vendors has two separate sets of ids, player ids and coin wallets</td></tr>
-<tr><td>One person managing several vendors</td><td>One brand admin can manage several brands and switches between them in the admin panel. Credexon can also record your own id for each admin</td></tr>
+<tr><td>One person managing several vendors</td><td>One brand admin can manage several brands and switches between them in the admin panel. When we invite your admins, Credexon can keep your own id for each one for onboarding; it is not returned by the API, events or webhooks. The <code>adminId</code> you send in shopper context is separate free text for your own use and isn't linked to League admin accounts</td></tr>
 <tr><td>Keys per vendor</td><td>Each brand's admins create their own keys (up to 5 per brand) in <b>Admin → 🔌 Developers</b>, together with the webhook and websites allowed. There is no single key for all vendors yet</td></tr>
+<tr><td>Calling for many vendors from one server</td><td>Each brand has its own 120 calls a minute, but all calls from one IP address share a cap of 3,000 a minute. A marketplace calling for 25 or more busy vendors from one address can reach that cap first: cache reads and spread calls out</td></tr>
+<tr><td>A shopper at several vendors in one browser</td><td>One browser holds <b>one store session</b> at a time. A sign-in from vendor B replaces the session from vendor A, open League tabs of vendor A switch to vendor B, and going back to vendor A needs one "Sign me in" tap again (<a href="#sso">details</a>). Points, coins and your ids at each vendor are kept</td></tr>
 <tr><td>Setting up many vendors</td><td>Credexon staff import vendors in bulk from a list (name, industry, market, currency, time zone, your vendor id; up to 200 at a time), optionally with a test key each. Send us the list. We then invite your admins to their brands (one admin can get several), and they create live keys themselves; bulk setup never creates live keys</td></tr></table>
+
+<h3 id="one-receiver">One webhook receiver for many vendors</h3>
+<p>Every brand has its own signing secret (<code>whsec_…</code>), so one receiver for all your vendors has to pick the right secret before it can check the signature:</p>
+<ol>
+ <li>Read <code>brandId</code> (or <code>brandExternalId</code>) from the raw body. It isn't verified yet: use it <b>only</b> to choose that brand's secret, nothing else.</li>
+ <li>If you don't know that brand, or have no secret for it, answer 400 and stop.</li>
+ <li>Verify the signature with that brand's secret on the raw body (<code>verifyWebhook</code>). If it fails, answer 400. Only now trust the body.</li>
+</ol>
+<pre><code>// Node.js: secrets by our brand id, from your own config or secrets manager
+const SECRETS = { "vendor-a-shop": process.env.WHSEC_VENDOR_A, "vendor-b-shop": process.env.WHSEC_VENDOR_B };
+app.post("/credexon/webhook", express.raw({ type: "application/json" }), (req, res) =&gt; {
+  let brandId = null;
+  try { brandId = JSON.parse(req.body).brandId; } catch {}                  // not trusted yet: only picks the secret
+  const secret = Object.hasOwn(SECRETS, brandId) ? SECRETS[brandId] : null;
+  if (!secret || !verifyWebhook(secret, req.body, req.get("X-Credexon-Signature"))) return res.sendStatus(400);
+  res.sendStatus(200);
+  const event = JSON.parse(req.body);                                       // verified: route by event.brandId / brandExternalId
+});</code></pre>
 
 <h3 id="isolation">Data isolation</h3>
 <ul>
@@ -592,14 +623,17 @@ window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + 
  <li><b>Sign-out, context updates and lookups</b> reach only that brand's players: another brand's <code>playerId</code>, <code>externalId</code> or a shopper who plays only elsewhere is "not found" (sign-out answers <code>0</code>).</li>
  <li><b>Player ids differ per brand</b>, so two vendors can't join up their data by player id.</li>
  <li>A shopper is still one Credexon account: their display name is the same on every brand's leaderboards.</li>
+ <li><b>One store session per browser.</b> Store sign-ins are locked to their brand, so a browser holds one at a time: a sign-in from another vendor replaces it (open tabs of the first vendor switch to the new one). Nothing of the first vendor is shown to the second; only the session moves.</li>
 </ul>
 
 <h2 id="starter-kit">Starter kit</h2>
-<p>Downloads for your server, made from the same spec as <a href="/openapi.json">/openapi.json</a>. They use only the language's standard library; copy the file into your project.</p>
+<p>Downloads for your server (and types for your front end), made from the same spec as <a href="/openapi.json">/openapi.json</a>. They use only the language's standard library; copy the file into your project. They are files to copy, not npm or PyPI packages.</p>
 <table><tr><th>File</th><th>What it is</th></tr>
 <tr><td><a href="/postman.json" download>postman.json</a></td><td>Postman v2.1 collection: one request per endpoint with example bodies (including the sign-in context fields) and each endpoint's level. Set the collection variables <code>apiKey</code> (start with a test key) and <code>baseUrl</code></td></tr>
 <tr><td><a href="/sdk/credexon.mjs" download>credexon.mjs</a></td><td>Node.js 18+ client, no dependencies: <code>CredexonClient</code> with one method per endpoint, retries on 429/502/503/504 using <code>Retry-After</code> (at most 3; a coupon redeem without <code>orderId</code> retries only a 429), timeouts, <code>CredexonError</code>, and <code>verifyWebhook</code>. The comments include a <code>data-play-url-endpoint</code> handler and a webhook receiver</td></tr>
 <tr><td><a href="/sdk/credexon.py" download>credexon.py</a></td><td>The same for Python 3.9+, standard library only (<code>verify_webhook</code>, snake_case methods)</td></tr>
+<tr><td><a href="/sdk/credexon.d.ts" download>credexon.d.ts</a></td><td>TypeScript types for <code>credexon.mjs</code>: <code>CredexonClient</code> and its options, every method's request and response, <code>CredexonError</code>, <code>signWebhook</code>, <code>verifyWebhook</code>, and the event and player objects. Put it next to <code>credexon.mjs</code></td></tr>
+<tr><td><a href="/sdk/embed.d.ts" download>embed.d.ts</a></td><td>TypeScript types for the embed's <code>window.CredexonLeague</code>: <code>mount()</code> and its options, the handle (<code>on</code>, <code>update</code>, <code>destroy</code>), widget events and <code>setPlayUrlProvider</code>. Add it to your front-end project (for example in <code>types/</code>)</td></tr>
 <tr><td><a href="/openapi.json">openapi.json</a></td><td>OpenAPI 3.1 spec, for code generators in other languages</td></tr></table>
 <pre><code>import { CredexonClient, verifyWebhook } from "./credexon.mjs";
 const credexon = new CredexonClient({ apiKey: process.env.CREDEXON_API_KEY });
@@ -646,7 +680,7 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
 
 <h2 id="limits">Caveats and limits</h2>
 <table><tr><th>What</th><th>Limit, and what to do</th></tr>
-<tr><td>Rate limit</td><td>120 calls a minute per brand; 429 with <code>Retry-After</code> above that</td></tr>
+<tr><td>Rate limit</td><td>120 calls a minute per brand (all its keys together), and 3,000 calls a minute per IP address, shared by every brand and key calling from that address (and any other League traffic from it). Above either, 429 with <code>Retry-After</code>. A marketplace calling for many vendors from one server meets the per-address cap first: cache reads and spread calls</td></tr>
 <tr><td>Catalog</td><td>100 products, because every product goes into the AI quiz prompt (cost and question quality). Orders for products outside the catalog answer 404 and aren't counted</td></tr>
 <tr><td>Events feed</td><td>Newest 50,000 events <b>across all brands</b>, not per brand: poll at least daily, and use webhooks for anything urgent</td></tr>
 <tr><td>Webhook retries</td><td>Kept in memory: a server restart drops pending retries (the events feed still has the event while it is among the newest 50,000)</td></tr>

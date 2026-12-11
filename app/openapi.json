@@ -62,7 +62,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -166,7 +166,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -307,7 +307,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -376,7 +376,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -473,7 +473,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -516,7 +516,7 @@
                     "type": "string",
                     "maxLength": 80,
                     "pattern": "^[A-Za-z0-9_.:@-]{1,80}$",
-                    "description": "Your id for the admin, seller or agent behind the shopper"
+                    "description": "Your id for the admin, seller or agent behind the shopper (free text: not linked to League admin accounts)"
                   },
                   "metadata": {
                     "type": "object",
@@ -629,7 +629,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -732,7 +732,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -868,7 +868,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -955,7 +955,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1021,7 +1021,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1076,7 +1076,11 @@
                         "type": "object",
                         "properties": {
                           "rank": {
-                            "type": "integer"
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "null for a player with 0 points (a rank needs at least 1 point)"
                           },
                           "name": {
                             "type": "string"
@@ -1085,7 +1089,10 @@
                             "type": "integer"
                           },
                           "prize": {
-                            "type": "object",
+                            "type": [
+                              "object",
+                              "null"
+                            ],
                             "properties": {
                               "coins": {
                                 "type": "integer"
@@ -1093,7 +1100,8 @@
                               "note": {
                                 "type": "string"
                               }
-                            }
+                            },
+                            "description": "The prize this rank would win now, or null"
                           }
                         }
                       }
@@ -1134,7 +1142,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1243,7 +1251,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1336,7 +1344,7 @@
             }
           },
           "429": {
-            "description": "Rate limit: 120 calls a minute per brand",
+            "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1707,10 +1715,15 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "evt_<seq>; evt_test_… for webhook.test"
           },
           "seq": {
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Only ever goes up; use it (or id) to skip events you have. null only on webhook.test (the admin's \"Send a test event\", webhook only, never retried): don't dedupe or sort that one by seq"
           },
           "type": {
             "enum": [
