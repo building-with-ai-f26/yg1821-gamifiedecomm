@@ -1163,9 +1163,11 @@ const v1Routes = {
 
   // Store sign-out: ends this shopper's League sessions that came from THIS brand's sign-in links, and cancels unused
   // links this brand made for them. Sessions from other brands' stores and the shopper's own sign-ins are left alone.
-  // Someone who isn't one of this brand's players gets the same answer as a player with no sessions.
+  // Someone who isn't one of this brand's players gets the same answer as a player with no sessions. Named by email,
+  // the shopper is found even before their wallet here opens (they tapped "Sign me in" but the League page never
+  // loaded): only sessions this brand's own links made are counted, so nothing about other brands shows.
   "POST /api/v1/brand/shoppers/signout": (q, b, ctx) => {
-    const B = ctx.brand, { u, email } = brandShopper(B, b);
+    const B = ctx.brand, { u: player, email } = brandShopper(B, b), u = player || (email ? userByEmail(email) : null);
     const sessions = u ? Object.entries(db.sessions).filter(([, s]) => s.user === u.key && s.brand === B.id).map(([h]) => h) : [];
     const mail = u?.email || email;
     const links = mail ? Object.entries(db.loginTokens).filter(([, t]) => t.brand === B.id && t.email === mail).map(([h]) => h) : [];

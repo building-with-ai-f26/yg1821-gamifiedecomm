@@ -2276,6 +2276,15 @@ test("shopper API: store sign-out ends only this brand's store sessions; context
   assert.equal((await call("/api/auth/verify", { token: pendingB })).status, 400);
   // Signed out of the store, the shopper is still a player: the lookup and context are kept.
   assert.deepEqual((await look(keyA, { playerId: pidA })).data, now);
+
+  // ---- Sign-out before the wallet opens: "Sign me in" tapped, the League page never loaded (no /api/state) ----
+  const early = "shopper-api-early@test.local";
+  const earlyCk = await signIn(keyA, { email: early }); // no context, so verify opens no wallet
+  assert.equal((await look(keyA, { email: early })).status, 404, "not yet a player of A");
+  assert.deepEqual((await signOut(keyB, { email: early })).data, { ok: true, sessionsEnded: 0, linksCancelled: 0 }, "B can't end A's session");
+  assert.deepEqual((await signOut(testA, { email: early })).data, { ok: true, sessionsEnded: 1, linksCancelled: 0, test: true });
+  assert.deepEqual((await signOut(keyA, { email: early })).data, { ok: true, sessionsEnded: 1, linksCancelled: 0 });
+  assert.equal(await signedIn(earlyCk), false, "the store session locked to A is gone");
 });
 test("client API: catalog ids longer than 40 characters are refused, naming the product, never cut", async () => {
   const key = (await call("/api/admin/api/key/new", { test: true }, admin, "shopper-api-a")).data.key;

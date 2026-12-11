@@ -320,6 +320,7 @@ CredexonLeague.mount(el, { brand: "amazon", getPlayUrl: ({ contestId }) =&gt; ge
 <pre><code>{ "ok": true, "sessionsEnded": 2, "linksCancelled": 0 }</code></pre>
 <ul>
  <li>Someone who isn't one of your players gets the same answer as a player with nothing to end (<code>0</code>), so the call never tells you whether an email plays at another brand.</li>
+ <li>Named by <code>email</code>, it also ends a session your link started before the shopper's League page first loaded (they tapped "Sign me in", then closed the tab). Name such shoppers by email: they have no <code>playerId</code> yet.</li>
  <li>An open League tab shows the signed-out view at its next update (not in the middle of a quiz question). The shopper's points, coins and your ids for them are kept for their next sign-in.</li>
  <li>One browser holds one League sign-in at a time: a later sign-in from another store, or the shopper's own, replaces yours in that browser, and then there is nothing of yours left there to end.</li>
  <li><b>Test keys</b> count what would be ended and end nothing (<code>"test": true</code>).</li>

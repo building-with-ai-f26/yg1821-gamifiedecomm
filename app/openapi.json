@@ -644,7 +644,7 @@
     "/brand/shoppers/signout": {
       "post": {
         "summary": "Sign a shopper out of the League sessions your store started",
-        "description": "Level 2, optional: call it when the shopper signs out of your store. Ends the shopper's League sessions that came from YOUR sign-in links and cancels your unused links for them; sessions from other brands' stores and the shopper's own email sign-ins are left alone. Name the shopper with playerId, externalId or email (the first one sent, no fallback). Someone who isn't one of your players gets the same answer as a player with nothing to end: sessionsEnded 0. Test keys count and change nothing.",
+        "description": "Level 2, optional: call it when the shopper signs out of your store. Ends the shopper's League sessions that came from YOUR sign-in links and cancels your unused links for them; sessions from other brands' stores and the shopper's own email sign-ins are left alone. Name the shopper with playerId, externalId or email (the first one sent, no fallback). Someone who isn't one of your players gets the same answer as a player with nothing to end: sessionsEnded 0. Named by email, it also ends a session your link started before the shopper's League page first loaded. Test keys count and change nothing.",
         "requestBody": {
           "required": true,
           "content": {
