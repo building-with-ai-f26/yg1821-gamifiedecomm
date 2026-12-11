@@ -39,7 +39,7 @@ Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, fr
 | `tests/security-test.mjs` | Security test suite (local full, live safe-only) |
 | `scripts/hash-password.js` | Makes the admin password hash |
 | `scripts/make-openapi.mjs` | Writes `app/openapi.json` and `app/postman.json` (Postman v2.1, made from the same spec) after client API changes; `--check` fails when either file is out of date (`npm test` runs it) |
-| `app/sdk/credexon.mjs`, `app/sdk/credexon.py` | Starter kit for brands' servers (downloads, not published packages): Node 18+ and Python 3.9+ clients with no dependencies, one method per `/api/v1` endpoint, retries on 429/502/503/504 with `Retry-After` (max 3), timeouts, and `verifyWebhook` / `verify_webhook` matching `lib/brandapi.js` |
+| `app/sdk/credexon.mjs`, `app/sdk/credexon.py` | Starter kit for brands' servers (downloads, not published packages): Node 18+ and Python 3.9+ clients with no dependencies, one method per `/api/v1` endpoint, retries on 429/502/503/504 with `Retry-After` (max 3; a coupon redeem without `orderId` retries only a 429), timeouts, and `verifyWebhook` / `verify_webhook` matching `lib/brandapi.js` |
 | `scripts/usage-report.js` | AI calls, tokens, cost and latency report (`npm run usage`) |
 | `render.yaml` | Render blueprint: build/start commands and required environment variables |
 

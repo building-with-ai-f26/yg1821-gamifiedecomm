@@ -14,8 +14,10 @@ requests and answers like a live key, but changes nothing.
     credexon.report_purchase(order_id="ORD-10045", product_id="echo-dot", external_id="cust-8812", amount=49.99)
 
 Retries: 429 (rate limit), 502, 503 and 504 answers, timeouts and network errors are retried up to 3 times, waiting for
-the Retry-After header when the server sends one (otherwise 1 s, 2 s, 4 s). Writes are safe to retry: a purchase counts
-once per orderId + productId, and redeeming a coupon again with the same orderId answers duplicate: true.
+the Retry-After header when the server sends one (otherwise 1 s, 2 s, 4 s). A purchase is safe to retry: it counts once
+per orderId + productId. A coupon redeem is safe to retry only WITH an order_id (the same order_id again answers
+duplicate: true); without one, redeem_coupon retries only a 429 (refused before anything changed), because after a lost
+answer a second try would get 409 "Coupon already used" for a redeem that worked.
 Any other error raises CredexonError with .status (0 for network errors), .body and .retry_after.
 
 Example: the endpoint for the embed's data-play-url-endpoint (standard library http.server, no framework). The widget
@@ -23,6 +25,8 @@ POSTs JSON {brand, contestId} to it from YOUR page with the shopper's own cookie
 
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     SITE = "https://www.your-store.com"                       # your own origin: no open CORS
+    # The widget gives up after 8 s, so this client must answer well before that: one 5 s try, no retries.
+    play_client = CredexonClient(api_key=os.environ["CREDEXON_API_KEY"], timeout=5, max_retries=0)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -35,7 +39,7 @@ POSTs JSON {brand, contestId} to it from YOUR page with the shopper's own cookie
             if not shopper or not shopper["email_verified"]:
                 return self.send_error(401)
             try:
-                link = credexon.shopper_link(shopper["email"], external_id=shopper["id"])
+                link = play_client.shopper_link(shopper["email"], external_id=shopper["id"])
             except CredexonError:
                 return self.send_error(502)                    # the widget then sends the shopper to normal sign-in
             body = json.dumps({"url": link["url"]}).encode()   # a fresh link per click: it works once, 15 minutes
@@ -117,8 +121,9 @@ class CredexonClient:
     def __repr__(self) -> str:  # never shows the key
         return "CredexonClient(base_url=%r)" % self.base_url
 
-    def request(self, method: str, path: str, query: Optional[Dict[str, Any]] = None, body: Any = None) -> Any:
-        """Any /api/v1 call. path starts with "/brand". None values in query are left out."""
+    def request(self, method: str, path: str, query: Optional[Dict[str, Any]] = None, body: Any = None, safe_to_retry: bool = True) -> Any:
+        """Any /api/v1 call. path starts with "/brand". None values in query are left out.
+        safe_to_retry=False retries only a 429 (refused before anything changed), never a timeout, network error or 5xx."""
         q = {k: str(v) for k, v in (query or {}).items() if v is not None and v != ""}
         url = self.base_url + "/api/v1" + path + ("?" + urllib.parse.urlencode(q) if q else "")
         headers = {"Authorization": "Bearer " + self._api_key, "Accept": "application/json", "User-Agent": "credexon-python/" + VERSION}
@@ -140,7 +145,7 @@ class CredexonClient:
                 except ValueError:
                     parsed = None
                 wait = _retry_after_seconds(e.headers.get("Retry-After") if e.headers else None)
-                if e.code in _RETRY_STATUS and attempt < self.max_retries and (wait or 0) <= self.max_wait:
+                if e.code in _RETRY_STATUS and (safe_to_retry or e.code == 429) and attempt < self.max_retries and (wait or 0) <= self.max_wait:
                     time.sleep(wait if wait is not None else 2 ** attempt)
                     attempt += 1
                     continue
@@ -148,7 +153,7 @@ class CredexonClient:
                 raise CredexonError("Credexon %s %s failed (%d): %s" % (method, path, e.code, msg), status=e.code, body=parsed if parsed is not None else text,
                                     retry_after=None if wait is None else int(-(-wait // 1)), method=method, path=path) from None
             except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
-                if attempt < self.max_retries:
+                if safe_to_retry and attempt < self.max_retries:
                     time.sleep(2 ** attempt)
                     attempt += 1
                     continue
@@ -174,8 +179,10 @@ class CredexonClient:
         return self.request("GET", "/brand/coupons", query={"code": code})
 
     def redeem_coupon(self, code: str, order_id: Optional[str] = None, amount: Optional[float] = None) -> Dict[str, Any]:
-        """POST /brand/coupons/redeem. The same order_id again answers duplicate: true."""
-        return self.request("POST", "/brand/coupons/redeem", body=_clean({"code": code, "orderId": order_id, "amount": amount}))
+        """POST /brand/coupons/redeem. The same order_id again answers duplicate: true. Send an order_id: without one a
+        lost answer can't be retried safely, so only a 429 is retried and a timeout raises (check with get_coupon)."""
+        return self.request("POST", "/brand/coupons/redeem", body=_clean({"code": code, "orderId": order_id, "amount": amount}),
+                            safe_to_retry=bool(order_id))
 
     def events(self, after: Optional[int] = None, limit: Optional[int] = None, types: Union[None, str, Iterable[str]] = None) -> Dict[str, Any]:
         """GET /brand/events. Save `next` and pass it as `after` next time."""

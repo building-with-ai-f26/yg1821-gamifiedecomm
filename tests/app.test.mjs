@@ -2219,6 +2219,78 @@ test("starter kit: Node client retries 429/503 with Retry-After, not other error
     assert.match(timedOut.message, /timed out/); assert.equal(timedOut.status, 0);
   } finally { srv.closeAllConnections(); srv.close(); }
 });
+// A fake API that answers from a script: [status, headers] per call, or "hang" to never answer. Counts the calls.
+async function scriptedApi() {
+  const http = await import("node:http");
+  const api = { script: [], hits: 0 };
+  api.srv = http.createServer((req, res) => {
+    api.hits++;
+    const [status, headers = {}] = api.script.shift() || [200];
+    if (status === "hang") return;
+    res.writeHead(status, { "Content-Type": "application/json", ...headers });
+    res.end(JSON.stringify(status === 200 ? { ok: true } : { error: `status ${status}` }));
+  });
+  await new Promise((r) => api.srv.listen(0, "127.0.0.1", r));
+  api.base = `http://127.0.0.1:${api.srv.address().port}`;
+  api.close = () => { api.srv.closeAllConnections(); api.srv.close(); };
+  return api;
+}
+test("starter kit: a coupon redeem without orderId is not retried after a lost answer (Node)", async () => {
+  const { CredexonClient } = await import("../app/sdk/credexon.mjs");
+  const api = await scriptedApi();
+  try {
+    const client = new CredexonClient({ apiKey: "crx_test_" + "b".repeat(32), baseUrl: api.base, timeoutMs: 200 });
+    for (const status of [502, 503, 504]) {
+      api.hits = 0; api.script.push([status, { "Retry-After": "0" }]);
+      assert.equal((await client.redeemCoupon({ code: "CRX-ABC123" }).catch((e) => e)).status, status);
+      assert.equal(api.hits, 1, `a ${status} without orderId is not retried (the redeem may have worked)`);
+    }
+    api.hits = 0; api.script.push(["hang"]);
+    const lost = await client.redeemCoupon({ code: "CRX-ABC123", amount: 10 }).catch((e) => e);
+    assert.match(lost.message, /timed out/); assert.equal(api.hits, 1, "a timeout without orderId is not retried");
+    api.hits = 0; api.script.push([429, { "Retry-After": "0" }]);
+    assert.deepEqual(await client.redeemCoupon({ code: "CRX-ABC123" }), { ok: true });
+    assert.equal(api.hits, 2, "a 429 is still retried: the server refused it before changing anything");
+    api.hits = 0; api.script.push([503, { "Retry-After": "0" }], ["hang"]);
+    assert.deepEqual(await client.redeemCoupon({ code: "CRX-ABC123", orderId: "ORD-1" }), { ok: true });
+    assert.equal(api.hits, 3, "with an orderId a 503 and a timeout are retried (the server answers duplicate: true)");
+  } finally { api.close(); }
+});
+test("starter kit: a coupon redeem without order_id is not retried after a lost answer (Python)", async (t) => {
+  if (spawnSync("python3", ["--version"]).status !== 0) return t.skip("python3 not installed");
+  const api = await scriptedApi();
+  // Run Python without blocking this process (the fake API runs here). -I: ignore the environment and user site.
+  const py = (code) => new Promise((resolve) => {
+    const p = spawn("python3", ["-I", "-c", `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "app/sdk"))})\n${code}`]);
+    let out = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (out += d));
+    p.on("close", (status) => resolve({ status, out: out.trim() }));
+  });
+  try {
+    const setup = `from credexon import CredexonClient, CredexonError\nc = CredexonClient(api_key="crx_test_${"c".repeat(32)}", base_url="${api.base}", timeout=0.3)\n`;
+    const tryRedeem = (args) => `${setup}try:\n    print(c.redeem_coupon(${args}))\nexcept CredexonError as e:\n    print("error", e.status)`;
+    api.hits = 0; api.script.push([503, { "Retry-After": "0" }]);
+    assert.deepEqual(await py(tryRedeem(`"CRX-ABC123"`)), { status: 0, out: "error 503" });
+    assert.equal(api.hits, 1, "a 503 without order_id is not retried");
+    api.hits = 0; api.script.push(["hang"]);
+    assert.deepEqual(await py(tryRedeem(`"CRX-ABC123"`)), { status: 0, out: "error 0" });
+    assert.equal(api.hits, 1, "a timeout without order_id is not retried");
+    api.hits = 0; api.script.push([429, { "Retry-After": "0" }]);
+    assert.deepEqual(await py(tryRedeem(`"CRX-ABC123"`)), { status: 0, out: "{'ok': True}" });
+    assert.equal(api.hits, 2, "a 429 is still retried");
+    api.hits = 0; api.script.push([503, { "Retry-After": "0" }]);
+    assert.deepEqual(await py(tryRedeem(`"CRX-ABC123", order_id="ORD-1"`)), { status: 0, out: "{'ok': True}" });
+    assert.equal(api.hits, 2, "with an order_id a 503 is retried");
+  } finally { api.close(); }
+});
+test("starter kit: the play-url examples answer within the widget's 8 s", () => {
+  // The widget (app/embed.html) gives up after 8 s; the examples' client must make one short try, no retries.
+  assert.match(fs.readFileSync(path.join(ROOT, "app/embed.html"), "utf8"), /setTimeout\(\(\) => done\(""\), 8000\)/);
+  const mjs = fs.readFileSync(path.join(ROOT, "app/sdk/credexon.mjs"), "utf8");
+  assert.match(mjs, /new CredexonClient\(\{ apiKey: process\.env\.CREDEXON_API_KEY, timeoutMs: 5000, maxRetries: 0 \}\)/);
+  const pyText = fs.readFileSync(path.join(ROOT, "app/sdk/credexon.py"), "utf8");
+  assert.match(pyText, /play_client = CredexonClient\(api_key=os\.environ\["CREDEXON_API_KEY"\], timeout=5, max_retries=0\)/);
+  assert.match(pyText, /link = play_client\.shopper_link\(/);
+});
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));

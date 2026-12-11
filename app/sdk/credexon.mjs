@@ -11,8 +11,10 @@
 //   await credexon.reportPurchase({ orderId: "ORD-10045", productId: "echo-dot", externalId: "cust-8812", amount: 49.99 });
 //
 // Retries: 429 (rate limit), 502, 503 and 504 answers, timeouts and network errors are retried up to 3 times, waiting
-// for the Retry-After header when the server sends one (otherwise 1 s, 2 s, 4 s). Writes are safe to retry: a purchase
-// counts once per orderId + productId, and redeeming a coupon again with the same orderId answers duplicate: true.
+// for the Retry-After header when the server sends one (otherwise 1 s, 2 s, 4 s). A purchase is safe to retry: it counts
+// once per orderId + productId. A coupon redeem is safe to retry only WITH an orderId (the same orderId again answers
+// duplicate: true); without one, redeemCoupon retries only a 429 (refused before anything changed), because after a lost
+// answer a second try would get 409 "Coupon already used" for a redeem that worked.
 // Any other error throws a CredexonError with .status (0 for network errors), .body and .retryAfter.
 //
 // ---------------------------------------------------------------------------------------------------------------------
@@ -20,7 +22,8 @@
 // {brand, contestId} to it from YOUR page with the shopper's own cookies; answer {"url": "<one-time sign-in link>"}.
 //
 //   import http from "node:http";
-//   const credexon = new CredexonClient({ apiKey: process.env.CREDEXON_API_KEY });
+//   // The widget gives up after 8 s, so this client must answer well before that: one 5 s try, no retries.
+//   const credexon = new CredexonClient({ apiKey: process.env.CREDEXON_API_KEY, timeoutMs: 5000, maxRetries: 0 });
 //   const SITE = "https://www.your-store.com";                     // your own origin: no open CORS
 //   http.createServer(async (req, res) => {
 //     if (req.method !== "POST" || req.url !== "/credexon/play-url") { res.writeHead(404); return res.end(); }
@@ -94,8 +97,9 @@ export class CredexonClient {
     this.fetch = fetchFn;
   }
 
-  /** Any /api/v1 call. path starts with "/brand". query: object (undefined/null values are left out). */
-  async request(method, path, { query, body } = {}) {
+  /** Any /api/v1 call. path starts with "/brand". query: object (undefined/null values are left out).
+   *  safeToRetry: false retries only a 429 (refused before anything changed), never a timeout, network error or 5xx. */
+  async request(method, path, { query, body, safeToRetry = true } = {}) {
     const url = new URL(this.baseUrl + "/api/v1" + path);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
     const headers = { Authorization: `Bearer ${this.apiKey}`, Accept: "application/json", "User-Agent": `credexon-node/${VERSION}` };
@@ -107,13 +111,13 @@ export class CredexonClient {
         text = await res.text();
       } catch (e) {
         const what = e?.name === "TimeoutError" || e?.name === "AbortError" ? `timed out after ${this.timeoutMs} ms` : `network error: ${e?.message || e}`;
-        if (attempt < this.maxRetries) { await sleep(1000 * 2 ** attempt); continue; }
+        if (safeToRetry && attempt < this.maxRetries) { await sleep(1000 * 2 ** attempt); continue; }
         throw new CredexonError(`Credexon ${method} ${path} ${what}`, { method, path });
       }
       try { data = text ? JSON.parse(text) : null; } catch { data = null; }
       if (res.ok) return data;
       const wait = retryAfterMs(res.headers.get("retry-after"));
-      if (RETRY_STATUS.has(res.status) && attempt < this.maxRetries && (wait ?? 0) <= this.maxWaitMs) { await sleep(wait ?? 1000 * 2 ** attempt); continue; }
+      if (RETRY_STATUS.has(res.status) && (safeToRetry || res.status === 429) && attempt < this.maxRetries && (wait ?? 0) <= this.maxWaitMs) { await sleep(wait ?? 1000 * 2 ** attempt); continue; }
       const msg = data && typeof data.error === "string" ? data.error : text.slice(0, 200) || res.statusText;
       throw new CredexonError(`Credexon ${method} ${path} failed (${res.status}): ${msg}`, { status: res.status, body: data ?? text, retryAfter: wait == null ? null : Math.ceil(wait / 1000), method, path });
     }
@@ -127,8 +131,9 @@ export class CredexonClient {
   reportPurchase(line) { return this.request("POST", "/brand/purchases", { body: line }); }
   /** GET /brand/coupons?code=: check a League coupon at checkout. */
   getCoupon(code) { return this.request("GET", "/brand/coupons", { query: { code } }); }
-  /** POST /brand/coupons/redeem: {code, orderId?, amount?}. Same orderId again answers duplicate: true. */
-  redeemCoupon({ code, orderId, amount } = {}) { return this.request("POST", "/brand/coupons/redeem", { body: { code, orderId, amount } }); }
+  /** POST /brand/coupons/redeem: {code, orderId?, amount?}. Same orderId again answers duplicate: true. Send an orderId:
+   *  without one a lost answer can't be retried safely, so only a 429 is retried and a timeout throws (check with getCoupon). */
+  redeemCoupon({ code, orderId, amount } = {}) { return this.request("POST", "/brand/coupons/redeem", { body: { code, orderId, amount }, safeToRetry: !!orderId }); }
   /** GET /brand/events: {after?, limit?, types? (array or comma-separated)}. Save `next` and pass it as `after` next time. */
   events({ after, limit, types } = {}) { return this.request("GET", "/brand/events", { query: { after, limit, types: Array.isArray(types) ? types.join(",") : types } }); }
   /** GET /brand/stats: totals for dashboards and invoices. */
