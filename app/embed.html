@@ -67,10 +67,11 @@ function signInLink(url) {
 }
 // Popup play mode (Batch 5b, ?open=popup): Play opens the League in a ~480x800 window centred on the shopper's browser
 // window (a phone opens it as a tab). The widget checks every second whether it is still open and says play_close once
-// it is gone (then stops checking). Play while it is open brings it to the front instead of opening another. A blocked
-// popup falls back to the plain link, which opens a tab. Don't add a Cross-Origin-Opener-Policy header to the League's
-// pages: it would cut the link to the window, which would then look closed at once.
-let popup = null, popupTimer = 0;
+// it is gone (then stops checking). Play while it is open reuses that window instead of opening another (raisePopup). A
+// blocked popup falls back to the plain link, which opens a tab. Don't add a Cross-Origin-Opener-Policy header to the
+// League's pages: it would cut the link to the window, which would then look closed at once.
+let popup = null, popupTimer = 0, popupScreen = "", popupRid = "";
+const screenOf = (a) => (a.dataset.c === "games" ? "games" : "league"); // which League screen a Play button opens
 function popupFeatures() {
   const W = 480, H = Math.min(800, window.screen?.availHeight || 800);
   const x = (window.screenX || 0) + Math.max(0, ((window.outerWidth || W) - W) / 2);
@@ -86,10 +87,26 @@ function popupOpen() { // true while our popup is open; says play_close (once) w
   send("play_close", { mode: "popup" });
   return false;
 }
+// Play while our popup is open. focus() on another window is often ignored (and phones won't switch tabs for it), so
+// open the window by its name from inside the click, which brings the existing window or tab forward in browsers. Same
+// screen: open "" (no navigation, so a quiz in progress isn't reloaded). Another screen (e.g. "Play games" while the
+// League shows): send it to that button's link, and drop any sign-in link still on its way for the old one.
+function raisePopup(e, a) {
+  e.preventDefault();
+  const screen = screenOf(a), go = screen !== popupScreen;
+  let w = null;
+  try { w = go ? window.open(a.href, `credexon-${slug}`, popupFeatures()) : window.open("", `credexon-${slug}`); } catch {}
+  if (w && w !== popup) { // the browser didn't find our window by name and opened a new one
+    if (go) popup = w; // it holds the screen asked for: follow it from now on
+    else try { w.close(); } catch {} // just a blank window: close it, the old one gets focus() below
+  }
+  if (go) { popupScreen = screen; if (popupRid) pending.delete(popupRid); popupRid = ""; }
+  try { popup.focus(); } catch {}
+}
 function play(e, a) {
   const contestId = a.dataset.c;
   send("play_click", { contestId });
-  if (openMode === "popup" && popupOpen()) { e.preventDefault(); try { popup.focus(); } catch {} return; }
+  if (openMode === "popup" && popupOpen()) return raisePopup(e, a);
   const signIn = signInOn && hostOrigin;
   if (!signIn && openMode === "tab") { send("play_open", { mode: "tab", contestId }); return; } // a plain link to the League page
   // Open the window at once (so popup blockers allow it): the wait page while we ask the host page for a link.
@@ -98,9 +115,10 @@ function play(e, a) {
   if (!w) { send("play_open", { mode: "tab", contestId }); return; } // blocked: let the link open the League page in a tab
   e.preventDefault();
   send("play_open", { mode: openMode, contestId });
-  if (openMode === "popup") { popup = w; popupTimer = setInterval(popupOpen, 1000); }
+  if (openMode === "popup") { popup = w; popupScreen = screenOf(a); popupTimer = setInterval(popupOpen, 1000); }
   if (!signIn) return;
   const rid = crypto.randomUUID?.() || String(Math.random()).slice(2);
+  if (openMode === "popup") popupRid = rid;
   const done = (url) => {
     if (!pending.delete(rid)) return;
     clearTimeout(timer);

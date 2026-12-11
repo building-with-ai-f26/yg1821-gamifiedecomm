@@ -16,8 +16,9 @@
  *                            load and never renewed; prefer data-play-url-endpoint.
  *   data-open                "tab" (default) opens the League in a new tab on Play; "popup" opens it in a centred
  *                            window about 480x800 (phones open it as a tab), or in a tab if the browser blocks the popup.
- *                            Play while the popup is open brings it to the front. The sign-in link reaches it the same
- *                            way in both modes. The League is never shown inside this page.
+ *                            Play while the popup is open reuses that window by name (brought to the front, or sent to
+ *                            the Games screen by "Play games"). The sign-in link reaches it the same way in both modes.
+ *                            The League is never shown inside this page.
  * JS: window.CredexonLeague.setPlayUrlProvider(fn) — fn({brand, contestId}) returns the link (or {url}) or a Promise of
  *   it; it is used instead of the endpoint. Pass null to remove it.
  * Single-page apps (React, Vue, Next.js...): load this script WITHOUT data-brand (it then only sets up the API), and

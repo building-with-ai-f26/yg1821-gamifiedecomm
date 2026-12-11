@@ -1203,7 +1203,7 @@ test("embed.js: data-open=\"popup\" reaches the widget's address; anything else 
 
 // The widget page's own script (app/embed.html) with a fake browser: Play in tab and popup mode.
 const WIDGET_JS = fs.readFileSync(path.join(ROOT, "app", "embed.html"), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
-async function fakeWidget({ open = "", signIn = false, blocked = false } = {}) {
+async function fakeWidget({ open = "", signIn = false, blocked = false, games = false, lostName = false } = {}) {
   const HOST = "https://shop.test", posted = [], opened = [], timers = [], intervals = new Set(), winEv = {}, els = {};
   const el = (id) => (els[id] ||= { innerHTML: "", textContent: "", hidden: false, insertAdjacentHTML(_, h) { this.innerHTML += h; } });
   let anchors = [];
@@ -1220,13 +1220,17 @@ async function fakeWidget({ open = "", signIn = false, blocked = false } = {}) {
     screenX: 100, screenY: 50, outerWidth: 1280, outerHeight: 1000, screen: { availHeight: 900 },
     open(url, name, features) {
       if (blocked) return null;
-      const w = { url, name, features, closed: false, focused: 0, focus() { this.focused++; }, location: { replace(u) { w.replaced = u; } } };
+      // Like a browser: a name that matches an open window reuses it (navigated only when a URL is given), unless
+      // lostName (the browser can't find it by name, so a new window opens).
+      const same = !lostName && name !== "_blank" && opened.find((o) => o.name === name && !o.closed);
+      if (same) { same.reused++; if (url) same.url = url; return same; }
+      const w = { url, name, features, closed: false, focused: 0, reused: 0, focus() { this.focused++; }, close() { this.closed = true; }, location: { replace(u) { w.replaced = u; } } };
       opened.push(w); return w;
     },
   };
   const q = new URLSearchParams({ ref: "shop.test", origin: HOST, ...(open ? { open } : {}) });
   const location = { pathname: "/embed/nike", search: `?${q}`, origin: LEAGUE, ancestorOrigins: [HOST] };
-  const state = { brand: { id: "nike", name: "Nike", theme: {} }, games: [],
+  const state = { brand: { id: "nike", name: "Nike", theme: {} }, games: games ? [{ id: "spin", name: "Spin Wheel", cost: 10 }] : [],
     contests: [{ id: "c1", status: "live", name: "Cup", endsAt: Date.now() + 864e5, players: 3, leaderboard: [], prizes: [] }] };
   new Function("window", "document", "location", "parent", "addEventListener", "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", WIDGET_JS)(
     win, document, location, parent, (t, fn) => (winEv[t] ||= []).push(fn), async () => ({ json: async () => state }),
@@ -1255,10 +1259,11 @@ test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in
   w.fromHost({ type: "play_url", rid: req[0].rid, url: `${LEAGUE}/auth/verify?token=${"a".repeat(30)}` });
   assert.equal(pop.replaced, `${LEAGUE}/auth/verify#token=${"a".repeat(30)}&brand=nike`);
   assert.ok(w.posted.every(([m, o]) => !/^play_(open|close|request)$/.test(m.type) || o === w.HOST), "events go to the host's exact origin");
-  // Play again while it is open: the same popup comes to the front, nothing new opens.
+  // Play again while it is open: the same popup is opened by name (raised, not reloaded), nothing new opens.
   assert.equal(w.polls().length, 1);
   assert.ok(a.click().prevented);
-  assert.equal(w.opened.length, 1); assert.equal(pop.focused, 1);
+  assert.equal(w.opened.length, 1); assert.equal(pop.reused, 1); assert.equal(pop.focused, 1);
+  assert.equal(pop.url, "/auth/wait?brand=nike", "same screen: not navigated");
   // Closed: one play_close, then the check stops.
   w.polls()[0].fn();
   assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click"]);
@@ -1269,6 +1274,36 @@ test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in
   // Play after it closed opens a new popup.
   a.click();
   assert.equal(w.opened.length, 2); assert.equal(w.polls().length, 1);
+});
+
+test("embed widget: popup open + another screen (Play games) sends the same window there; a lost name never leaves a blank window", async () => {
+  let w = await fakeWidget({ open: "popup", signIn: true, games: true });
+  let [cup, games] = w.anchors();
+  assert.equal(games.dataset.c, "games"); assert.match(games.href, /#games$/);
+  cup.click();
+  const [pop] = w.opened;
+  const req = w.posted.find(([m]) => m.type === "play_request");
+  // "Play games" while the League (still waiting for its sign-in link) is open: the same window goes to the Games screen.
+  assert.ok(games.click().prevented);
+  assert.equal(w.opened.length, 1); assert.equal(pop.reused, 1); assert.equal(pop.url, games.href); assert.equal(pop.focused, 1);
+  assert.equal(w.posted.filter(([m]) => m.type === "play_request").length, 1, "no second link asked for");
+  // The old screen's sign-in link arriving late doesn't send the window back.
+  w.fromHost({ type: "play_url", rid: req[0].rid, url: `${LEAGUE}/auth/verify?token=${"a".repeat(30)}` });
+  assert.equal(pop.replaced, undefined);
+  // Games again: just raised. Then a contest: back to the League page.
+  games.click(); assert.equal(pop.url, games.href); assert.equal(pop.reused, 2);
+  cup.click(); assert.equal(pop.url, cup.href); assert.equal(pop.reused, 3); assert.equal(pop.focused, 3);
+  assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click", "play_click", "play_click"]);
+  // The browser can't find the window by name: a blank window that opens is closed again and the old one is focused;
+  // for another screen the new window holds it, so the widget follows that one.
+  w = await fakeWidget({ open: "popup", games: true, lostName: true });
+  [cup, games] = w.anchors();
+  cup.click(); cup.click();
+  assert.equal(w.opened.length, 2); assert.equal(w.opened[1].url, ""); assert.ok(w.opened[1].closed); assert.equal(w.opened[0].focused, 1);
+  games.click();
+  assert.equal(w.opened.length, 3); assert.equal(w.opened[2].url, games.href); assert.equal(w.opened[2].closed, false); assert.equal(w.opened[2].focused, 1);
+  w.opened[2].closed = true; w.polls()[0].fn();
+  assert.equal(w.events().at(-1), "play_close:popup", "the window the widget follows is the one checked");
 });
 
 test("embed widget: popup without a link source, a blocked popup, and tab mode (default)", async () => {
