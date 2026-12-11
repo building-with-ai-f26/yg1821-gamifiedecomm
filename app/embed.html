@@ -20,14 +20,16 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:4px 2px;bord
 <div class="grid" id="list"><p class="mut">Loading contests…</p></div>
 <div class="foot mut"><span id="note"></span><span><a href="/rules" target="_blank" rel="noopener">Rules</a> · <a href="/" target="_blank" rel="noopener">Powered by Credexon League</a></span></div>
 <script>
-// Read-only widget for a brand's website (see /embed.js). No sign-in here: "Play" opens the League in a new tab,
-// where the player's own session works. Events go to the host page with postMessage (no player data).
+// Read-only widget for a brand's website (see /embed.js). No sign-in here: "Play" opens the League in a new tab (or,
+// with ?open=popup, a centred popup window), where the player's own session works. The League itself is never framed.
+// Events go to the host page with postMessage (no player data).
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const slug = location.pathname.split("/")[2] || "";
 const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || "").replace(/[^a-z0-9.-]/gi, "").slice(0, 80);
 const framed = parent !== window;
+const openMode = params.get("open") === "popup" ? "popup" : "tab"; // embed.js data-open; anything else is a tab
 // The host page's origin. embed.js says it (?origin=); the browser's own view (ancestorOrigins, else the referrer) wins
 // when it has one, and a mismatch means "unknown". Messages that could lead to a sign-in go only to this exact origin
 // (the browser drops them if the parent is anyone else) and are accepted only from it.
@@ -63,12 +65,41 @@ function signInLink(url) {
   if (u.origin !== location.origin || u.pathname !== "/auth/verify" || !/^[A-Za-z0-9_-]{20,200}$/.test(t)) return "";
   return `${location.origin}/auth/verify#token=${t}&brand=${encodeURIComponent(slug)}`;
 }
+// Popup play mode (Batch 5b, ?open=popup): Play opens the League in a ~480x800 window centred on the shopper's browser
+// window (a phone opens it as a tab). The widget checks every second whether it is still open and says play_close once
+// it is gone (then stops checking). Play while it is open brings it to the front instead of opening another. A blocked
+// popup falls back to the plain link, which opens a tab. Don't add a Cross-Origin-Opener-Policy header to the League's
+// pages: it would cut the link to the window, which would then look closed at once.
+let popup = null, popupTimer = 0;
+function popupFeatures() {
+  const W = 480, H = Math.min(800, window.screen?.availHeight || 800);
+  const x = (window.screenX || 0) + Math.max(0, ((window.outerWidth || W) - W) / 2);
+  const y = (window.screenY || 0) + Math.max(0, ((window.outerHeight || H) - H) / 2);
+  return `popup=yes,width=${W},height=${H},left=${Math.round(x)},top=${Math.round(y)},resizable=yes,scrollbars=yes`;
+}
+function popupOpen() { // true while our popup is open; says play_close (once) when it has closed
+  if (!popup) return false;
+  let shut = true;
+  try { shut = popup.closed; } catch {}
+  if (!shut) return true;
+  popup = null; clearInterval(popupTimer); popupTimer = 0;
+  send("play_close", { mode: "popup" });
+  return false;
+}
 function play(e, a) {
-  send("play_click", { contestId: a.dataset.c });
-  if (!signInOn || !hostOrigin) return; // a plain link to the League page
-  const w = window.open(`/auth/wait?brand=${encodeURIComponent(slug)}`, "_blank");
-  if (!w) return; // blocked: let the link open the League page itself
+  const contestId = a.dataset.c;
+  send("play_click", { contestId });
+  if (openMode === "popup" && popupOpen()) { e.preventDefault(); try { popup.focus(); } catch {} return; }
+  const signIn = signInOn && hostOrigin;
+  if (!signIn && openMode === "tab") { send("play_open", { mode: "tab", contestId }); return; } // a plain link to the League page
+  // Open the window at once (so popup blockers allow it): the wait page while we ask the host page for a link.
+  const url = signIn ? `/auth/wait?brand=${encodeURIComponent(slug)}` : a.href;
+  const w = openMode === "popup" ? window.open(url, `credexon-${slug}`, popupFeatures()) : window.open(url, "_blank");
+  if (!w) { send("play_open", { mode: "tab", contestId }); return; } // blocked: let the link open the League page in a tab
   e.preventDefault();
+  send("play_open", { mode: openMode, contestId });
+  if (openMode === "popup") { popup = w; popupTimer = setInterval(popupOpen, 1000); }
+  if (!signIn) return;
   const rid = crypto.randomUUID?.() || String(Math.random()).slice(2);
   const done = (url) => {
     if (!pending.delete(rid)) return;
@@ -77,7 +108,7 @@ function play(e, a) {
   };
   const timer = setTimeout(() => done(""), 8000);
   pending.set(rid, done);
-  parent.postMessage({ source: "credexon", type: "play_request", brand: slug, contestId: a.dataset.c, rid }, hostOrigin);
+  parent.postMessage({ source: "credexon", type: "play_request", brand: slug, contestId, rid }, hostOrigin);
 }
 function theme(t = {}) {
   const r = document.documentElement.style, F = { system: '-apple-system,system-ui,sans-serif', arial: "Arial,Helvetica,sans-serif", helvetica: '"Helvetica Neue",Helvetica,Arial,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: "Menlo,monospace" };

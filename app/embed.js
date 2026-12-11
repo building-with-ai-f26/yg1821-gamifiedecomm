@@ -14,13 +14,18 @@
  *                            requests without a JSON Content-Type or from another Origin.
  *   data-play-url            (older) one sign-in link rendered into the page. Still works, but it is used once per page
  *                            load and never renewed; prefer data-play-url-endpoint.
+ *   data-open                "tab" (default) opens the League in a new tab on Play; "popup" opens it in a centred
+ *                            window about 480x800 (phones open it as a tab), or in a tab if the browser blocks the popup.
+ *                            Play while the popup is open brings it to the front. The sign-in link reaches it the same
+ *                            way in both modes. The League is never shown inside this page.
  * JS: window.CredexonLeague.setPlayUrlProvider(fn) — fn({brand, contestId}) returns the link (or {url}) or a Promise of
  *   it; it is used instead of the endpoint. Pass null to remove it.
  * Single-page apps (React, Vue, Next.js...): load this script WITHOUT data-brand (it then only sets up the API), and
  *   var w = CredexonLeague.mount(el, options)   el: an element or its id. options mirror the data- attributes:
- *       { brand: "nike", playUrlEndpoint: "/credexon/play-url", playUrl: "<older one-time link>",
+ *       { brand: "nike", playUrlEndpoint: "/credexon/play-url", playUrl: "<older one-time link>", open: "popup",
  *         getPlayUrl: function ({brand, contestId}) { return link or {url} or a Promise of it } }  (this widget only)
- *   var off = w.on("play_click", function (d) {...})   event types: ready, view, play_click, or "*" for all; off() stops.
+ *   var off = w.on("play_click", function (d) {...})   event types: ready, view, play_click, play_open, play_close, or
+ *                                                       "*" for all; off() stops.
  *   w.update({ brand: "apple" })                         changes options (a new brand reloads the widget).
  *   w.destroy()                                          removes the widget and its listener; call it when the view goes.
  *   An app's own code often runs BEFORE this script has loaded (async tags, next/script), so never call the bare
@@ -39,10 +44,12 @@
  *   Mounting again into the same element replaces its widget; loading this script twice reuses the first copy.
  * The link is never put in the widget's address; it goes to the widget only by postMessage to its exact origin, and only
  * a link to this League's /auth/verify page is accepted. The shopper still taps "Sign me in" once.
- * The widget shows the brand's live contests and leaderboards; "Play" opens the League in a new tab.
+ * The widget shows the brand's live contests and leaderboards; "Play" opens the League in a new tab (or popup).
  * Every widget event goes to on() listeners, to the page as a "credexon:event" DOM event and, if Google Tag Manager is
- * present, to window.dataLayer as credexon_<type> (ready, view, play_click). Each widget accepts messages only from
- * its own iframe. */
+ * present, to window.dataLayer as credexon_<type> (ready, view, play_click, play_open, play_close). play_open {mode:
+ * "tab" or "popup", contestId} is sent when Play opens the League (mode "tab" when a blocked popup fell back to a
+ * tab); play_close {mode: "popup"} when that popup is closed (checked once a second; a tab's closing isn't reported).
+ * Each widget accepts messages only from its own iframe. */
 (function () {
   var s = document.currentScript;
   var CL = window.CredexonLeague = window.CredexonLeague || {};
@@ -61,19 +68,22 @@
       CL._provider = typeof fn === "function" ? fn : null;
       for (var i = 0; i < CL._frames.length; i++) CL._frames[i]();
     };
-    // Options and the data- attribute each one comes from. Later options (popup, layout, contest...) are added here,
+    // Options and the data- attribute each one comes from. Later options (layout, contest...) are added here,
     // checked in clean() and, if the widget page needs them, put in frameUrl().
-    var ATTRS = { brand: "data-brand", playUrlEndpoint: "data-play-url-endpoint", playUrl: "data-play-url" };
+    var ATTRS = { brand: "data-brand", playUrlEndpoint: "data-play-url-endpoint", playUrl: "data-play-url", open: "data-open" };
     var JS_ONLY = { getPlayUrl: 1 };
     function warn(m) { if (window.console) console.warn("Credexon League: " + m); }
     function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
     // Whitelist every option: anything unknown or of the wrong type is dropped.
     function clean(r) {
-      var o = { brand: "", playUrlEndpoint: "", playUrl: "", getPlayUrl: null };
+      var o = { brand: "", playUrlEndpoint: "", playUrl: "", getPlayUrl: null, open: "tab" };
       if (typeof r.brand === "string" && /^[a-z0-9-]{1,80}$/.test(r.brand)) o.brand = r.brand;
       else warn("a brand id is needed (data-brand or options.brand), like \"nike\".");
       if (typeof r.playUrl === "string") o.playUrl = r.playUrl;
       if (typeof r.getPlayUrl === "function") o.getPlayUrl = r.getPlayUrl;
+      var op = r.open == null ? "" : String(r.open).replace(/^\s+|\s+$/g, "").toLowerCase();
+      if (op === "popup") o.open = "popup";
+      else if (op && op !== "tab") warn("data-open (open) must be \"tab\" or \"popup\"; using \"tab\".");
       if (r.playUrlEndpoint) {
         try { var u = new URL(String(r.playUrlEndpoint), location.href); if (u.origin === location.origin) o.playUrlEndpoint = u.href; } catch (x) {}
         if (!o.playUrlEndpoint) warn("data-play-url-endpoint (playUrlEndpoint) must be on this site's own origin; ignored.");
@@ -100,8 +110,9 @@
       function post(m) { m.source = "credexon"; if (f && f.contentWindow) f.contentWindow.postMessage(m, origin); }
       function hasSource() { return Boolean(o.getPlayUrl || CL._provider || o.playUrlEndpoint || legacy); }
       function tell() { post({ type: "config", signIn: hasSource() }); } // tells the widget whether Play can ask for a link
-      // ref: the site's name for UTM tags; origin: where the widget may send its messages (it checks this itself too).
-      function frameUrl() { return origin + "/embed/" + encodeURIComponent(o.brand) + "?ref=" + encodeURIComponent(location.hostname) + "&origin=" + encodeURIComponent(location.origin); }
+      // ref: the site's name for UTM tags; origin: where the widget may send its messages (it checks this itself too);
+      // open=popup only when asked (the widget treats anything else as a tab).
+      function frameUrl() { return origin + "/embed/" + encodeURIComponent(o.brand) + "?ref=" + encodeURIComponent(location.hostname) + "&origin=" + encodeURIComponent(location.origin) + (o.open === "popup" ? "&open=popup" : ""); }
       function render() {
         if (!o.brand) { drop(); return; }
         var want = frameUrl();

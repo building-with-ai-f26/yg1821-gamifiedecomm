@@ -1171,6 +1171,142 @@ test("embed.js header: SPA snippets wait for the script instead of calling the b
   assert.match(header, /loadCredexon\(\)/); assert.match(header, /let w = null/);
 });
 
+test("embed.js: data-open=\"popup\" reaches the widget's address; anything else stays a tab", () => {
+  let p = fakePage();
+  p.run({ "data-brand": "nike", "data-open": "popup" });
+  assert.equal(p.frames()[0].src, `${LEAGUE}/embed/nike?ref=shop.test&origin=https%3A%2F%2Fshop.test&open=popup`);
+  p = fakePage();
+  p.run({ "data-brand": "nike", "data-open": " Popup " });
+  assert.match(p.frames()[0].src, /&open=popup$/, "case and spaces are forgiven");
+  for (const v of ["tab", "", "frame", "popup&x=1"]) {
+    p = fakePage();
+    p.run({ "data-brand": "nike", "data-open": v });
+    assert.equal(p.frames()[0].src, `${LEAGUE}/embed/nike?ref=shop.test&origin=https%3A%2F%2Fshop.test`, v);
+    assert.equal(/data-open/.test(p.warnings.join(" ")), v === "frame" || v === "popup&x=1", `warning for ${v}`);
+  }
+  // mount() and update(): the option switches the widget's address; play_open / play_close reach listeners and GTM.
+  p = fakePage({ box: false }); p.run({});
+  const box = p.document.createElement("div"); p.body.appendChild(box);
+  const w = p.win.CredexonLeague.mount(box, { brand: "nike", open: "popup" });
+  const f = p.frames()[0];
+  assert.match(f.src, /&open=popup$/);
+  const got = [];
+  w.on("play_open", (d) => got.push(`open:${d.mode}`)); w.on("play_close", (d) => got.push(`close:${d.mode}`));
+  p.message(f, { type: "play_open", mode: "popup", contestId: "c1" });
+  p.message(f, { type: "play_close", mode: "popup" });
+  assert.deepEqual(got, ["open:popup", "close:popup"]);
+  assert.deepEqual(p.win.dataLayer.map((x) => x.event), ["credexon_play_open", "credexon_play_close"]);
+  w.update({ open: "tab" });
+  assert.equal(p.frames()[0], f); assert.doesNotMatch(f.src, /open=/);
+  w.destroy();
+});
+
+// The widget page's own script (app/embed.html) with a fake browser: Play in tab and popup mode.
+const WIDGET_JS = fs.readFileSync(path.join(ROOT, "app", "embed.html"), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
+async function fakeWidget({ open = "", signIn = false, blocked = false } = {}) {
+  const HOST = "https://shop.test", posted = [], opened = [], timers = [], intervals = new Set(), winEv = {}, els = {};
+  const el = (id) => (els[id] ||= { innerHTML: "", textContent: "", hidden: false, insertAdjacentHTML(_, h) { this.innerHTML += h; } });
+  let anchors = [];
+  const document = {
+    getElementById: el, referrer: "", documentElement: { scrollHeight: 300, style: { setProperty() {} } },
+    querySelectorAll: () => (anchors = [...els.list.innerHTML.matchAll(/<a class="btn" href="([^"]*)"[^>]*data-c="([^"]*)"/g)].map(([, href, c]) => {
+      const a = { href: href.replace(/&amp;/g, "&"), dataset: { c }, ev: {}, addEventListener(t, fn) { this.ev[t] = fn; } };
+      a.click = () => { const e = { prevented: false, preventDefault() { this.prevented = true; } }; a.ev.click(e); return e; };
+      return a;
+    })),
+  };
+  const parent = { postMessage: (m, o) => posted.push([JSON.parse(JSON.stringify(m)), o]) };
+  const win = {
+    screenX: 100, screenY: 50, outerWidth: 1280, outerHeight: 1000, screen: { availHeight: 900 },
+    open(url, name, features) {
+      if (blocked) return null;
+      const w = { url, name, features, closed: false, focused: 0, focus() { this.focused++; }, location: { replace(u) { w.replaced = u; } } };
+      opened.push(w); return w;
+    },
+  };
+  const q = new URLSearchParams({ ref: "shop.test", origin: HOST, ...(open ? { open } : {}) });
+  const location = { pathname: "/embed/nike", search: `?${q}`, origin: LEAGUE, ancestorOrigins: [HOST] };
+  const state = { brand: { id: "nike", name: "Nike", theme: {} }, games: [],
+    contests: [{ id: "c1", status: "live", name: "Cup", endsAt: Date.now() + 864e5, players: 3, leaderboard: [], prizes: [] }] };
+  new Function("window", "document", "location", "parent", "addEventListener", "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", WIDGET_JS)(
+    win, document, location, parent, (t, fn) => (winEv[t] ||= []).push(fn), async () => ({ json: async () => state }),
+    (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, () => {},
+    (fn, ms) => { const t = { fn, ms }; intervals.add(t); return t; }, (t) => intervals.delete(t));
+  await new Promise((r) => setImmediate(r));
+  const fromHost = (data) => (winEv.message || []).forEach((fn) => fn({ origin: HOST, source: parent, data: { source: "credexon", ...data } }));
+  if (signIn) fromHost({ type: "config", signIn: true });
+  const events = () => posted.map(([m]) => m).filter((m) => /^play_(click|open|close)$/.test(m.type)).map((m) => `${m.type}${m.mode ? ":" + m.mode : ""}`);
+  const polls = () => [...intervals].filter((t) => t.ms === 1000);
+  return { HOST, posted, opened, anchors: () => anchors, fromHost, events, polls };
+}
+
+test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in handshake and says when it closes", async () => {
+  const w = await fakeWidget({ open: "popup", signIn: true });
+  const [a] = w.anchors();
+  const e = a.click();
+  assert.ok(e.prevented);
+  assert.equal(w.opened.length, 1);
+  const [pop] = w.opened;
+  assert.equal(pop.url, "/auth/wait?brand=nike"); assert.equal(pop.name, "credexon-nike");
+  assert.equal(pop.features, "popup=yes,width=480,height=800,left=500,top=150,resizable=yes,scrollbars=yes");
+  // Batch 2 handshake: the link is asked for from the host page only, and the popup goes to the #fragment link.
+  const req = w.posted.find(([m]) => m.type === "play_request");
+  assert.equal(req[1], w.HOST);
+  w.fromHost({ type: "play_url", rid: req[0].rid, url: `${LEAGUE}/auth/verify?token=${"a".repeat(30)}` });
+  assert.equal(pop.replaced, `${LEAGUE}/auth/verify#token=${"a".repeat(30)}&brand=nike`);
+  assert.ok(w.posted.every(([m, o]) => !/^play_(open|close|request)$/.test(m.type) || o === w.HOST), "events go to the host's exact origin");
+  // Play again while it is open: the same popup comes to the front, nothing new opens.
+  assert.equal(w.polls().length, 1);
+  assert.ok(a.click().prevented);
+  assert.equal(w.opened.length, 1); assert.equal(pop.focused, 1);
+  // Closed: one play_close, then the check stops.
+  w.polls()[0].fn();
+  assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click"]);
+  pop.closed = true;
+  w.polls()[0].fn();
+  assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click", "play_close:popup"]);
+  assert.equal(w.polls().length, 0, "polling stops after close");
+  // Play after it closed opens a new popup.
+  a.click();
+  assert.equal(w.opened.length, 2); assert.equal(w.polls().length, 1);
+});
+
+test("embed widget: popup without a link source, a blocked popup, and tab mode (default)", async () => {
+  // Popup, no sign-in source: the popup goes straight to the brand's League page.
+  let w = await fakeWidget({ open: "popup" });
+  let [a] = w.anchors();
+  assert.ok(a.click().prevented);
+  assert.equal(w.opened[0].url, a.href); assert.match(a.href, /^https:\/\/league\.test\/b\/nike\?/);
+  assert.match(w.opened[0].features, /width=480,height=800/);
+  assert.equal(w.posted.filter(([m]) => m.type === "play_request").length, 0);
+  assert.deepEqual(w.events(), ["play_click", "play_open:popup"]);
+  // Blocked popup: the link opens a tab itself (not prevented), reported as a tab; nothing to poll.
+  w = await fakeWidget({ open: "popup", signIn: true, blocked: true });
+  [a] = w.anchors();
+  assert.equal(a.click().prevented, false);
+  assert.deepEqual(w.events(), ["play_click", "play_open:tab"]); assert.equal(w.polls().length, 0);
+  // Tab mode with sign-in: a plain new tab (no window features), the same handshake, no close polling.
+  for (const open of ["", "tab", "frame"]) {
+    w = await fakeWidget({ open, signIn: true });
+    [a] = w.anchors();
+    assert.ok(a.click().prevented);
+    assert.equal(w.opened[0].url, "/auth/wait?brand=nike"); assert.equal(w.opened[0].name, "_blank"); assert.equal(w.opened[0].features, undefined);
+    assert.equal(w.posted.filter(([m]) => m.type === "play_request").length, 1);
+    assert.deepEqual(w.events(), ["play_click", "play_open:tab"]); assert.equal(w.polls().length, 0);
+  }
+  // Tab mode, no sign-in source: the plain link, as before.
+  w = await fakeWidget();
+  [a] = w.anchors();
+  assert.equal(a.click().prevented, false); assert.equal(w.opened.length, 0);
+  assert.deepEqual(w.events(), ["play_click", "play_open:tab"]);
+});
+
+test("embed popup: League pages send no Cross-Origin-Opener-Policy (it would make the popup look closed at once)", async () => {
+  for (const p of ["/auth/wait?brand=nike", "/auth/verify", "/b/nike", "/embed/nike"]) {
+    assert.equal((await fetch(BASE + p)).headers.get("cross-origin-opener-policy"), null, p);
+  }
+});
+
 test("super admin: only Credexon super admins see all brands, with no player emails", async () => {
   for (const [who, cookie, want] of [["signed out", null, 401], ["player", alice, 403], ["brand admin, not super", brandAdmin, 403], ["on the super list but not an admin", notAdminSuper, 403]]) {
     assert.equal((await call("/api/super/overview", null, cookie)).status, want, who);

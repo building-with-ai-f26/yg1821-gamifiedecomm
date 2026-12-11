@@ -11,7 +11,8 @@ code,pre{background:#f3f3f6;border-radius:6px}pre{padding:12px;overflow:auto;fon
 <h1>Embed test page</h1>
 <p>Tries the widget's Play sign-in options. Address options:
 <code>?app=http://localhost:3000</code> (which League: the live one (default), staging, or localhost / 127.0.0.1 with a port), <code>?brand=nike</code>,
-<code>?mode=endpoint</code> (default), <code>provider</code>, <code>legacy</code> or <code>none</code>.</p>
+<code>?mode=endpoint</code> (default), <code>provider</code>, <code>legacy</code> or <code>none</code>, and
+<code>?open=popup</code> (Play opens a centred popup window instead of a tab; close it to see <code>play_close</code>).</p>
 <p>On GitHub Pages there is no endpoint behind <code>/credexon/play-url</code>, so Play falls back to the brand's League page
 (sign in there). That fallback is part of what this page checks.</p>
 <!--
@@ -51,11 +52,13 @@ function pickApp(v) {
 const app = pickApp(q.get("app"));
 const brand = /^[a-z0-9-]+$/.test(q.get("brand") || "") ? q.get("brand") : "nike";
 const mode = q.get("mode") || "endpoint";
+const open = q.get("open") === "popup" ? "popup" : "tab";
 const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
-addEventListener("credexon:event", (e) => log(`${e.detail.type} ${e.detail.contestId || ""}`));
+addEventListener("credexon:event", (e) => log(`${e.detail.type} ${e.detail.mode || ""} ${e.detail.contestId || ""}`));
 const s = document.createElement("script");
 s.src = `${app}/embed.js`;
 s.setAttribute("data-brand", brand);
+if (open === "popup") s.setAttribute("data-open", "popup");
 if (mode === "endpoint") s.setAttribute("data-play-url-endpoint", "/credexon/play-url");
 // legacy: an old-style link baked into the page (made up here, so the League says it has expired).
 if (mode === "legacy") s.setAttribute("data-play-url", `${app}/auth/verify?token=made-up-token-for-the-test-page-only`);
@@ -65,6 +68,6 @@ if (mode === "provider") s.onload = () => window.CredexonLeague.setPlayUrlProvid
   return r.ok ? r.json() : null; // null: the widget falls back to the League page
 });
 document.body.appendChild(s);
-log(`mode ${mode}, League ${app}, brand ${brand}`);
+log(`mode ${mode}, open ${open}, League ${app}, brand ${brand}`);
 </script>
 </body></html>
