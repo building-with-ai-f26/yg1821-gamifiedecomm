@@ -3,9 +3,12 @@
 <title>Credexon League</title>
 <style>
 :root{--bg:transparent;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--field:transparent;--acc:#7c5cff;--acc-txt:#fff;--btn:#ffc24b;--btn-txt:#241700;--font:system-ui,-apple-system,Segoe UI,sans-serif;--head:var(--font);--hcase:none;--r:14px;--btnr:10px}
-*{box-sizing:border-box}html{margin:0;background:transparent}
-body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--font);font-size:14px;padding:2px}
-[data-boxed] body{padding:12px;border-radius:var(--r)}
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}
+/* The brand background goes on .box, not body: a body background would spread to the whole iframe (square corners,
+   and any empty space below the content). html and body stay transparent so the host page shows around the box. */
+body{color:var(--txt);font-family:var(--font);font-size:14px}
+.box{background:var(--bg);padding:2px}
+[data-boxed] .box{padding:12px;border-radius:var(--r)}
 .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
 h2,h3{font-family:var(--head);text-transform:var(--hcase);margin:0}h2{font-size:18px}h3{font-size:16px}
 .mut{color:var(--mut)}
@@ -23,10 +26,11 @@ table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;backgr
 [data-layout=compact] .card{padding:10px;gap:5px}[data-layout=compact] h3{font-size:14px}
 [data-layout=compact] .card>.mut,[data-layout=compact] table{font-size:12px}[data-layout=compact] td{padding:2px 1px}
 [data-layout=compact] .btn{padding:7px 10px}
-</style></head><body>
+</style></head><body><div class="box">
 <div class="top"><h2 id="title">Play &amp; win</h2><span class="mut" id="sub"></span></div>
 <div class="grid" id="list"><p class="mut">Loading contests…</p></div>
 <div class="foot mut"><span id="note"></span><span><a href="/rules" target="_blank" rel="noopener">Rules</a> · <a href="/" target="_blank" rel="noopener">Powered by Credexon League</a></span></div>
+</div>
 <script>
 // Read-only widget for a brand's website (see /embed.js). No sign-in here: "Play" opens the League in a new tab (or,
 // with ?open=popup, a centred popup window), where the player's own session works. The League itself is never framed.
@@ -177,7 +181,9 @@ function theme(t = {}) {
   r.setProperty("--btnr", ({ square: "2px", rounded: "10px", pill: "999px" })[t.btnShape] || "10px");
 }
 const left = (ms) => { const d = Math.floor(ms / 864e5), h = Math.floor((ms % 864e5) / 36e5); return ms <= 0 ? "ending" : d ? `${d}d ${h}h left` : `${h}h left`; };
-const height = () => send("height", { height: document.documentElement.scrollHeight });
+// The content's own height (body has no margin or padding), not the page's scrollHeight: that is never less than the
+// iframe's current height, so the widget could grow but never shrink (after update() or when a contest ends).
+const height = () => send("height", { height: Math.ceil(document.body.getBoundingClientRect().height) });
 async function load() {
   const r = await fetch("/api/state", { headers: { "X-Brand": slug } });
   const D = await r.json();

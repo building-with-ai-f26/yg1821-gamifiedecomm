@@ -156,7 +156,7 @@
           f.addEventListener("load", tell);
           f.src = src = want;
           el.appendChild(f);
-        } else { f.style.minHeight = minH; f.src = src = want; }
+        } else { f.style.height = ""; f.style.minHeight = minH; f.src = src = want; } // the new widget says its own height
       }
       function drop() { if (f && f.parentNode) f.parentNode.removeChild(f); f = null; src = ""; }
       function linkOf(v) { return typeof v === "string" ? v : v && typeof v.url === "string" ? v.url : ""; }

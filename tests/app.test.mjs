@@ -1203,12 +1203,14 @@ test("embed.js: data-open=\"popup\" reaches the widget's address; anything else 
 
 // The widget page's own script (app/embed.html) with a fake browser: Play in tab and popup mode.
 const WIDGET_JS = fs.readFileSync(path.join(ROOT, "app", "embed.html"), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
-async function fakeWidget({ open = "", signIn = false, blocked = false, games = false, lostName = false, params = {}, theme = {}, contests = null } = {}) {
+async function fakeWidget({ open = "", signIn = false, blocked = false, games = false, lostName = false, params = {}, theme = {}, contests = null, bodyHeight = 299.6 } = {}) {
   const HOST = "https://shop.test", posted = [], opened = [], timers = [], intervals = new Set(), winEv = {}, els = {};
   const el = (id) => (els[id] ||= { innerHTML: "", textContent: "", hidden: false, insertAdjacentHTML(_, h) { this.innerHTML += h; } });
   let anchors = [];
   const document = {
-    getElementById: el, referrer: "", documentElement: { scrollHeight: 300, dataset: {}, style: { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } } },
+    getElementById: el, referrer: "", body: { getBoundingClientRect: () => ({ height: bodyHeight }) },
+    // scrollHeight is never less than the iframe's own height, so the widget must not report it (it could never shrink).
+    documentElement: { scrollHeight: 900, dataset: {}, style: { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } } },
     querySelectorAll: () => (anchors = [...els.list.innerHTML.matchAll(/<a class="btn" href="([^"]*)"[^>]*data-c="([^"]*)"/g)].map(([, href, c]) => {
       const a = { href: href.replace(/&amp;/g, "&"), dataset: { c }, ev: {}, addEventListener(t, fn) { this.ev[t] = fn; } };
       a.click = () => { const e = { prevented: false, preventDefault() { this.prevented = true; } }; a.ev.click(e); return e; };
@@ -1390,8 +1392,23 @@ test("embed widget: data-layout=compact, data-contest and data-rows; bad values 
     assert.equal(w.anchors().length, 2, JSON.stringify(params)); assert.equal(rowsOf(w.list()), 6, JSON.stringify(params));
     assert.equal(w.root.dataset.layout, undefined); assert.doesNotMatch(w.list(), /<b>/);
   }
-  // The widget still reports its height.
+  // The widget still reports its height: the content's own height (rounded up), not the page's scrollHeight.
   assert.ok(w.posted.some(([m]) => m.type === "height" && m.height === 300));
+  assert.ok(!w.posted.some(([m]) => m.type === "height" && m.height === 900));
+  w = await fakeWidget({ contests, params: { layout: "compact" }, bodyHeight: 120 });
+  assert.deepEqual(w.posted.filter(([m]) => m.type === "height").map(([m]) => m.height), [120]);
+});
+
+test("embed widget: the brand background is painted on an inner box, never on html or body (no full-iframe fill)", () => {
+  const html = fs.readFileSync(path.join(ROOT, "app", "embed.html"), "utf8");
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  // A body background would spread to the whole iframe canvas (square corners, empty space below filled in).
+  assert.match(css, /html,body\{[^}]*background:transparent/);
+  for (const rule of css.match(/(^|\})\s*[^{}]*\b(html|body)\b[^{}]*\{[^}]*\}/g) || []) assert.doesNotMatch(rule, /var\(--bg\)/, rule);
+  assert.match(css, /\.box\{background:var\(--bg\)/); assert.match(css, /\[data-boxed\] \.box\{[^}]*border-radius:var\(--r\)/);
+  // Everything the widget shows is inside the box.
+  const body = html.match(/<body>([\s\S]*?)<script>/)[1].trim();
+  assert.match(body, /^<div class="box">[\s\S]*id="list"[\s\S]*Powered by Credexon League[\s\S]*<\/div>$/);
 });
 
 test("embed.js: data-mode, data-layout, data-contest and data-rows reach the widget's address only when valid", () => {
@@ -1415,8 +1432,13 @@ test("embed.js: data-mode, data-layout, data-contest and data-rows reach the wid
   const w = p.win.CredexonLeague.mount(box, { brand: "nike", mode: "light", rows: 5 });
   const f = p.frames()[0];
   assert.equal(f.src, `${base}&mode=light&rows=5`);
+  p.message(f, { type: "height", height: 900 }); assert.equal(f.style.height, "900px");
   w.update({ layout: "compact", rows: 2 });
   assert.equal(p.frames()[0], f); assert.equal(f.src, `${base}&mode=light&layout=compact`); assert.equal(f.style.minHeight, "140px");
+  assert.equal(f.style.height, "", "a reload clears the old height so the smaller widget can shrink the iframe");
+  p.message(f, { type: "height", height: 180 }); assert.equal(f.style.height, "180px");
+  // An update that doesn't change the address keeps the height (no reload).
+  w.update({ rows: 2 }); assert.equal(f.style.height, "180px");
   w.destroy();
 });
 
