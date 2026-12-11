@@ -100,7 +100,7 @@ function signInLink(url, contestId) {
 // it is gone (then stops checking). Play while it is open reuses that window instead of opening another (raisePopup). A
 // blocked popup falls back to the plain link, which opens a tab. Don't add a Cross-Origin-Opener-Policy header to the
 // League's pages: it would cut the link to the window, which would then look closed at once.
-let popup = null, popupTimer = 0, popupScreen = "", popupRid = "";
+let popup = null, popupTimer = 0, popupScreen = "", popupRid = "", popupTarget = null;
 const screenOf = (a) => (a.dataset.c === "games" ? "games" : `contest:${a.dataset.c}`); // which League screen a Play button opens
 function popupFeatures() {
   const W = 480, H = Math.min(800, window.screen?.availHeight || 800);
@@ -118,19 +118,30 @@ function popupOpen() { // true while our popup is open; says play_close (once) w
   return false;
 }
 // Play while our popup is open. focus() on another window is often ignored (and phones won't switch tabs for it), so
-// open the window by its name from inside the click, which brings the existing window or tab forward in browsers. Same
-// screen: open "" (no navigation, so a quiz in progress isn't reloaded). Another screen (another contest, or "Play games"
-// while a contest shows): send it to that button's link, and drop any sign-in link still on its way for the old one.
+// open the window by its name with "" from inside the click, which brings it forward without navigating it (a quiz in
+// progress isn't reloaded). Another screen (another contest, or "Play games") never reloads the League either: on this
+// brand's /b/<slug> page only the #fragment changes (a hashchange; the League ignores it over an open quiz, game or ad).
+// While the sign-in is still on its way (/auth/wait) the link it is waiting for is pointed at the new screen, and the
+// "Sign me in" page (/auth/verify) is told the new contest; neither is navigated, so the sign-in still finishes. Only
+// a popup somewhere else (or one we can't read) is sent to the button's link.
 function raisePopup(e, a) {
   e.preventDefault();
-  const screen = screenOf(a), go = screen !== popupScreen;
+  const screen = screenOf(a), go = screen !== popupScreen, name = `credexon-${slug}`;
   let w = null;
-  try { w = go ? window.open(a.href, `credexon-${slug}`, popupFeatures()) : window.open("", `credexon-${slug}`); } catch {}
-  if (w && w !== popup) { // the browser didn't find our window by name and opened a new one
-    if (go) popup = w; // it holds the screen asked for: follow it from now on
-    else try { w.close(); } catch {} // just a blank window: close it, the old one gets focus() below
+  try { w = window.open("", name); } catch {}
+  if (w && w !== popup) try { w.close(); } catch {} // the browser didn't find our window by name: close the blank one
+  if (go) {
+    popupScreen = screen;
+    const frag = new URL(a.href).hash;
+    if (popupTarget && pending.has(popupRid)) { popupTarget.contestId = a.dataset.c; popupTarget.href = a.href; }
+    else {
+      let path = null;
+      try { path = popup.location.pathname; } catch {}
+      if (path === `/b/${slug}`) try { popup.location.hash = frag; } catch {}
+      else if (path === "/auth/verify") { if (okId(a.dataset.c)) try { popup.location.hash = `contest=${a.dataset.c}`; } catch {} }
+      else if (path !== "/auth/wait") try { popup.location.href = a.href; } catch {}
+    }
   }
-  if (go) { popupScreen = screen; if (popupRid) pending.delete(popupRid); popupRid = ""; }
   try { popup.focus(); } catch {}
 }
 function play(e, a) {
@@ -145,14 +156,15 @@ function play(e, a) {
   if (!w) { send("play_open", { mode: "tab", contestId }); return; } // blocked: let the link open the League page in a tab
   e.preventDefault();
   send("play_open", { mode: openMode, contestId });
-  if (openMode === "popup") { popup = w; popupScreen = screenOf(a); popupTimer = setInterval(popupOpen, 1000); }
+  if (openMode === "popup") { popup = w; popupScreen = screenOf(a); popupRid = ""; popupTarget = null; popupTimer = setInterval(popupOpen, 1000); }
   if (!signIn) return;
   const rid = crypto.randomUUID?.() || String(Math.random()).slice(2);
-  if (openMode === "popup") popupRid = rid;
+  const target = { contestId, href: a.href }; // a popup's other Play buttons may change it while the link is on its way
+  if (openMode === "popup") { popupRid = rid; popupTarget = target; }
   const done = (url) => {
     if (!pending.delete(rid)) return;
     clearTimeout(timer);
-    try { if (!w.closed) w.location.replace(signInLink(url, contestId) || a.href); } catch {}
+    try { if (!w.closed) w.location.replace(signInLink(url, target.contestId) || target.href); } catch {}
   };
   const timer = setTimeout(() => done(""), 8000);
   pending.set(rid, done);

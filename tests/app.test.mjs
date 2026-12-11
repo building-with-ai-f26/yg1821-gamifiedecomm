@@ -1249,7 +1249,15 @@ async function fakeWidget({ open = "", signIn = false, blocked = false, games = 
       // lostName (the browser can't find it by name, so a new window opens).
       const same = !lostName && name !== "_blank" && opened.find((o) => o.name === name && !o.closed);
       if (same) { same.reused++; if (url) same.url = url; return same; }
-      const w = { url, name, features, closed: false, focused: 0, reused: 0, focus() { this.focused++; }, close() { this.closed = true; }, location: { replace(u) { w.replaced = u; } } };
+      // location: what the widget may do to the window. loads counts full navigations (href); a #fragment change is not one.
+      const w = { url, name, features, closed: false, focused: 0, reused: 0, loads: 0, foreign: false, focus() { this.focused++; }, close() { this.closed = true; } };
+      const at = () => { if (w.foreign) throw new Error("cross-origin"); return new URL(w.url || "about:blank", LEAGUE); };
+      w.location = {
+        get pathname() { return at().pathname; },
+        set hash(h) { const u = at(); u.hash = h; w.url = u.href; },
+        set href(u) { w.url = u; w.loads++; },
+        replace(u) { w.replaced = u; w.url = u; },
+      };
       opened.push(w); return w;
     },
   };
@@ -1266,7 +1274,7 @@ async function fakeWidget({ open = "", signIn = false, blocked = false, games = 
   if (signIn) fromHost({ type: "config", signIn: true });
   const events = () => posted.map(([m]) => m).filter((m) => /^play_(click|open|close)$/.test(m.type)).map((m) => `${m.type}${m.mode ? ":" + m.mode : ""}`);
   const polls = () => [...intervals].filter((t) => t.ms === 1000);
-  return { HOST, posted, opened, anchors: () => anchors, fromHost, events, polls, root: document.documentElement, list: () => els.list.innerHTML };
+  return { HOST, posted, opened, anchors: () => anchors, fromHost, events, polls, timers: () => timers, root: document.documentElement, list: () => els.list.innerHTML };
 }
 
 test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in handshake and says when it closes", async () => {
@@ -1288,7 +1296,7 @@ test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in
   assert.equal(w.polls().length, 1);
   assert.ok(a.click().prevented);
   assert.equal(w.opened.length, 1); assert.equal(pop.reused, 1); assert.equal(pop.focused, 1);
-  assert.equal(pop.url, "/auth/wait?brand=nike&contest=c1", "same screen: not navigated");
+  assert.equal(pop.url, pop.replaced, "same screen: not navigated"); assert.equal(pop.loads, 0);
   // Closed: one play_close, then the check stops.
   w.polls()[0].fn();
   assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click"]);
@@ -1301,33 +1309,44 @@ test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in
   assert.equal(w.opened.length, 2); assert.equal(w.polls().length, 1);
 });
 
-test("embed widget: popup open + another screen (Play games) sends the same window there; a lost name never leaves a blank window", async () => {
+test("embed widget: popup open + another screen (Play games) changes only its #fragment; a pending sign-in still finishes; a lost name never leaves a blank window", async () => {
   let w = await fakeWidget({ open: "popup", signIn: true, games: true });
   let [cup, games] = w.anchors();
   assert.equal(games.dataset.c, "games"); assert.match(games.href, /#games$/);
   cup.click();
   const [pop] = w.opened;
   const req = w.posted.find(([m]) => m.type === "play_request");
-  // "Play games" while the League (still waiting for its sign-in link) is open: the same window goes to the Games screen.
+  // "Play games" while the popup still waits for its sign-in link: raised, not navigated, and the sign-in is kept.
   assert.ok(games.click().prevented);
-  assert.equal(w.opened.length, 1); assert.equal(pop.reused, 1); assert.equal(pop.url, games.href); assert.equal(pop.focused, 1);
+  assert.equal(w.opened.length, 1); assert.equal(pop.reused, 1); assert.equal(pop.url, "/auth/wait?brand=nike&contest=c1"); assert.equal(pop.focused, 1);
+  assert.equal(pop.loads, 0);
   assert.equal(w.posted.filter(([m]) => m.type === "play_request").length, 1, "no second link asked for");
-  // The old screen's sign-in link arriving late doesn't send the window back.
+  // The link arrives: the popup still signs in, now without the old contest (Games has no contest id).
   w.fromHost({ type: "play_url", rid: req[0].rid, url: `${LEAGUE}/auth/verify?token=${"a".repeat(30)}` });
-  assert.equal(pop.replaced, undefined);
-  // Games again: just raised. Then a contest: back to the League page.
-  games.click(); assert.equal(pop.url, games.href); assert.equal(pop.reused, 2);
-  cup.click(); assert.equal(pop.url, cup.href); assert.equal(pop.reused, 3); assert.equal(pop.focused, 3);
-  assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click", "play_click", "play_click"]);
-  // The browser can't find the window by name: a blank window that opens is closed again and the old one is focused;
-  // for another screen the new window holds it, so the widget follows that one.
+  assert.equal(pop.replaced, `${LEAGUE}/auth/verify#token=${"a".repeat(30)}&brand=nike`);
+  // Games again: just raised. A contest while "Sign me in" waits for the tap: only its #contest= changes (no reload).
+  games.click(); assert.equal(pop.reused, 2); assert.equal(pop.url, pop.replaced);
+  cup.click(); assert.equal(pop.url, `${LEAGUE}/auth/verify#contest=c1`); assert.equal(pop.loads, 0); assert.equal(pop.focused, 3);
+  // On the League page: "Play games" changes only the fragment (a hashchange, never a reload under a quiz).
+  pop.url = cup.href;
+  games.click(); assert.equal(pop.url, cup.href.replace(/#.*$/, "#games")); assert.equal(pop.loads, 0);
+  assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click", "play_click", "play_click", "play_click"]);
+  // The popup is somewhere else (another page, or another site we can't read): it is sent to the button's link.
+  pop.url = `${LEAGUE}/rules`;
+  cup.click(); assert.equal(pop.url, cup.href); assert.equal(pop.loads, 1);
+  pop.foreign = true;
+  games.click(); assert.equal(pop.url, games.href); assert.equal(pop.loads, 2);
+  assert.equal(w.opened.length, 1);
+  // The browser can't find the window by name: the blank window that opens is closed again, and the window the
+  // widget holds is raised (same screen) or moved to the other screen by its fragment.
   w = await fakeWidget({ open: "popup", games: true, lostName: true });
   [cup, games] = w.anchors();
   cup.click(); cup.click();
   assert.equal(w.opened.length, 2); assert.equal(w.opened[1].url, ""); assert.ok(w.opened[1].closed); assert.equal(w.opened[0].focused, 1);
   games.click();
-  assert.equal(w.opened.length, 3); assert.equal(w.opened[2].url, games.href); assert.equal(w.opened[2].closed, false); assert.equal(w.opened[2].focused, 1);
-  w.opened[2].closed = true; w.polls()[0].fn();
+  assert.equal(w.opened.length, 3); assert.ok(w.opened[2].closed);
+  assert.equal(w.opened[0].url, cup.href.replace(/#.*$/, "#games")); assert.equal(w.opened[0].loads, 0); assert.equal(w.opened[0].focused, 2);
+  w.opened[0].closed = true; w.polls()[0].fn();
   assert.equal(w.events().at(-1), "play_close:popup", "the window the widget follows is the one checked");
 });
 
@@ -1448,12 +1467,32 @@ test("embed widget: Play on a contest carries its id to the League (#contest=), 
   const r2 = w.posted.find(([m]) => m.type === "play_request");
   w.fromHost({ type: "play_url", rid: r2[0].rid, url: "https://evil.example/auth/verify?token=" + "c".repeat(30) });
   assert.equal(w.opened[0].replaced, cup.href);
-  // Popup open on one contest, Play on another: the same window goes to the other contest; the same one only raises it.
+  // Popup open on one contest, Play on another: the same window, no reload, only #contest= changes (so the League's
+  // hashchange runs and leaves an open quiz, game or ad alone); the same contest only raises it.
   w = await fakeWidget({ contests, open: "popup" });
   [cup, sprint] = w.anchors();
   cup.click(); const [pop] = w.opened;
   cup.click(); assert.equal(pop.url, cup.href); assert.equal(pop.reused, 1);
-  sprint.click(); assert.equal(pop.url, sprint.href); assert.equal(pop.reused, 2); assert.equal(w.opened.length, 1);
+  sprint.click();
+  assert.equal(pop.url, cup.href.replace(/#.*$/, "#contest=c-2_b"), "the query string (utm_content) is left as it was");
+  assert.equal(pop.loads, 0); assert.equal(pop.reused, 2); assert.equal(w.opened.length, 1);
+  cup.click(); assert.equal(pop.url, cup.href); assert.equal(pop.loads, 0);
+  // Popup still waiting for its sign-in link on one contest, Play on another: the sign-in is kept and carries the new one.
+  w = await fakeWidget({ contests, open: "popup", signIn: true });
+  [cup, sprint] = w.anchors();
+  cup.click(); const [p2] = w.opened;
+  const r3 = w.posted.find(([m]) => m.type === "play_request");
+  sprint.click();
+  assert.equal(p2.url, "/auth/wait?brand=nike&contest=c1"); assert.equal(p2.loads, 0); assert.equal(w.opened.length, 1);
+  assert.equal(w.posted.filter(([m]) => m.type === "play_request").length, 1);
+  w.fromHost({ type: "play_url", rid: r3[0].rid, url: `${LEAGUE}/auth/verify?token=${"d".repeat(30)}` });
+  assert.equal(p2.replaced, `${LEAGUE}/auth/verify#token=${"d".repeat(30)}&brand=nike&contest=c-2_b`);
+  // No link within 8 s: the fallback is the new contest's League page.
+  w = await fakeWidget({ contests, open: "popup", signIn: true });
+  [cup, sprint] = w.anchors();
+  cup.click(); sprint.click();
+  const timer = w.timers().find((t) => t.ms === 8000); timer.fn();
+  assert.equal(w.opened[0].replaced, sprint.href);
 });
 
 test("contest deep link pages: the wait page and sign-in page keep only a contest id; the League opens it only if it is this brand's", async () => {
@@ -1472,11 +1511,13 @@ test("contest deep link pages: the wait page and sign-in page keep only a contes
   for (const c of ["https://evil.example", "x#y", "a/b", "a".repeat(65)]) assert.equal(wait(`?brand=nike&contest=${encodeURIComponent(c)}`), "/b/nike", c);
   assert.equal(wait("?contest=c1"), "/play");
   // /auth/verify: sends the contest id with the token (only after the tap) and follows the server's answer.
-  const verify = async (hash, answer) => {
-    const loc = { search: "", hash, href: "" }, btn = {}, msg = { appendChild() {} }, sent = [];
-    new Function("location", "history", "document", "localStorage", "fetch", script("verify.html"))(
-      loc, { replaceState() {} }, { getElementById: (id) => (id === "go" ? btn : msg), createElement: () => ({}) }, { getItem: () => "" },
-      async (url, o) => { sent.push(JSON.parse(o.body)); return { ok: answer.ok !== false, json: async () => answer }; });
+  const verify = async (hash, answer, later = "") => {
+    const loc = { search: "", hash, href: "" }, btn = {}, msg = { appendChild() {} }, sent = [], ev = {}, hidden = [];
+    new Function("location", "history", "document", "localStorage", "fetch", "addEventListener", script("verify.html"))(
+      loc, { replaceState: (_, __, u) => hidden.push(u) }, { getElementById: (id) => (id === "go" ? btn : msg), createElement: () => ({}) }, { getItem: () => "" },
+      async (url, o) => { sent.push(JSON.parse(o.body)); return { ok: answer.ok !== false, json: async () => answer }; }, (t, fn) => (ev[t] = fn));
+    // The widget's popup moves this page to another contest before the tap (#contest=<id>; the token stays in the page).
+    if (later) { loc.hash = later; ev.hashchange(); assert.deepEqual(hidden, ["/auth/verify", "/auth/verify"]); }
     assert.equal(sent.length, 0, "nothing is sent before the tap");
     await btn.onclick();
     const href = loc.href;
@@ -1488,6 +1529,10 @@ test("contest deep link pages: the wait page and sign-in page keep only a contes
   assert.deepEqual(r.body, { token: tok, next: "/", contest: "c-2_b" }); assert.equal(r.href, "/b/nike#contest=c-2_b");
   r = await verify(`#token=${tok}&brand=nike&contest=${encodeURIComponent("https://evil.example")}`, { ok: true, next: "/b/nike" });
   assert.deepEqual(r.body, { token: tok, next: "/" }, "a contest that isn't an id is never sent");
+  r = await verify(`#token=${tok}&brand=nike&contest=c1`, { ok: true, next: "/b/nike#contest=c-2_b" }, "#contest=c-2_b");
+  assert.deepEqual(r.body, { token: tok, next: "/", contest: "c-2_b" }, "the contest from the later #fragment is sent");
+  r = await verify(`#token=${tok}&brand=nike&contest=c1`, { ok: true, next: "/b/nike#contest=c1" }, `#contest=${encodeURIComponent("a/b")}`);
+  assert.deepEqual(r.body, { token: tok, next: "/", contest: "c1" }, "a later fragment that isn't an id changes nothing");
   // A used link: "Back to the League" goes to the brand's page on that contest.
   r = await verify(`#token=${tok}&brand=nike&contest=c1`, { ok: false, error: "This sign-in link has expired" });
   assert.equal(r.back, "/b/nike#contest=c1");
@@ -1505,6 +1550,7 @@ test("contest deep link pages: the wait page and sign-in page keep only a contes
   assert.deepEqual(app("#games"), ["go:games"]);
   for (const h of ["#contest=apple-trivia", "#contest=c-2_b/x", "#contest=", "#contest=<b>", "#other"]) assert.deepEqual(app(h), [], h);
   assert.deepEqual(app("#contest=c-2_b", { quiz: {} }), [], "never over an open quiz");
+  assert.deepEqual(app("#games", { quiz: {} }), [], "#games too (the widget's popup changes only the fragment)");
 });
 
 test("embed widget: the brand background is painted on an inner box, never on html or body (no full-iframe fill)", () => {

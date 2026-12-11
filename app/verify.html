@@ -24,8 +24,16 @@ const next = params.get("next") || "/";
 const brand = /^[a-z0-9-]{1,40}$/.test(hash.get("brand") || params.get("brand") || "") ? hash.get("brand") || params.get("brand") : "";
 // The contest the shopper clicked Play on in the widget (#contest=, an id only). The server checks it is a live contest
 // of the link's brand before sending the shopper to it; the League page checks again before opening it.
-const contest = brand && /^[A-Za-z0-9_-]{1,64}$/.test(hash.get("contest") || "") ? hash.get("contest") : "";
+const contestIn = (h) => (brand && /^[A-Za-z0-9_-]{1,64}$/.test(h.get("contest") || "") ? h.get("contest") : "");
+let contest = contestIn(hash);
 history.replaceState(null, "", "/auth/verify"); // hide the token from the address bar and history
+// The widget's popup sets #contest=<id> here when the shopper clicks Play on another contest before tapping (the token
+// stays in this page; only the contest changes, an id only, and the server checks it again).
+addEventListener("hashchange", () => {
+  const c = contestIn(new URLSearchParams(location.hash.slice(1)));
+  if (c) contest = c;
+  history.replaceState(null, "", "/auth/verify");
+});
 // The brand's own League (from the link, else the last League page opened here), else /play.
 function home() {
   if (brand) return `/b/${brand}${contest ? `#contest=${contest}` : ""}`;

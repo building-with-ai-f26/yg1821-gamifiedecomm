@@ -1006,9 +1006,10 @@ function renderNewHere() {
 // A contest opens only if it is one of this brand's (D.contests holds only this brand's); anything else shows the
 // contest list. Also on hashchange, when a popup the widget reuses is sent to another contest (never over a quiz).
 function openFromHash() {
+  if (QZ || GM || AD) return; // never over an open quiz, game or ad
   if (location.hash === "#games") { if (D.games?.length) go("games"); return; }
   const id = (/^#contest=([A-Za-z0-9_-]{1,64})$/.exec(location.hash) || [])[1];
-  if (id && C(id) && !QZ && !GM && !AD) openC(id);
+  if (id && C(id)) openC(id);
 }
 addEventListener("hashchange", () => { if (D) openFromHash(); });
 refresh().then(openFromHash).catch((e) => /League not found/.test(e.message)
