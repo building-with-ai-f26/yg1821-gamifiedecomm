@@ -18,9 +18,10 @@
 <script>
 // /auth/wait: the tab the store widget (/embed/<brand>) opens the moment a shopper clicks Play, so popup blockers allow
 // it. The widget then sends this tab to a fresh sign-in link from the store, or to the brand's League page. This page
-// reads nothing but the brand name and never signs anyone in. If the widget goes away, it moves on by itself.
-const brand = new URLSearchParams(location.search).get("brand") || "";
-const page = /^[a-z0-9-]{1,40}$/.test(brand) ? `/b/${brand}` : "/play";
+// reads nothing but the brand name (and contest id) and never signs anyone in. If the widget goes away, it moves on by itself.
+// &contest=<id> (an id only): the League page opens that contest if it is one of this brand's (it checks).
+const q = new URLSearchParams(location.search), brand = q.get("brand") || "", contest = q.get("contest") || "";
+const page = /^[a-z0-9-]{1,40}$/.test(brand) ? `/b/${brand}${/^[A-Za-z0-9_-]{1,64}$/.test(contest) ? `#contest=${contest}` : ""}` : "/play";
 document.getElementById("go").href = page;
 setTimeout(() => { document.getElementById("slow").hidden = false; }, 4000);
 setTimeout(() => location.replace(page), 12000);

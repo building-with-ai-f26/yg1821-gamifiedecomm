@@ -1002,7 +1002,16 @@ function renderNewHere() {
   $("newhere").innerHTML = seen ? "" : `<div class="banner row"><span>👋 <b>New here?</b> See how contests, points, coins and the trivia quiz work in 2 minutes.</span><span style="white-space:nowrap"><button class="btn sm" style="margin:0" onclick="go('howto')">How to Play</button> <button class="btn ghost sm" style="margin:0" onclick="try{localStorage.setItem('crx_seen_howto','1')}catch(e){};renderNewHere()">✕</button></span></div>`;
 }
 
-refresh().then(() => { if (location.hash === "#games" && D.games?.length) go("games"); }).catch((e) => /League not found/.test(e.message)
+// Links into a screen: #games (the Games screen) and #contest=<id> (Batch 5d: Play on a contest in the store's widget).
+// A contest opens only if it is one of this brand's (D.contests holds only this brand's); anything else shows the
+// contest list. Also on hashchange, when a popup the widget reuses is sent to another contest (never over a quiz).
+function openFromHash() {
+  if (location.hash === "#games") { if (D.games?.length) go("games"); return; }
+  const id = (/^#contest=([A-Za-z0-9_-]{1,64})$/.exec(location.hash) || [])[1];
+  if (id && C(id) && !QZ && !GM && !AD) openC(id);
+}
+addEventListener("hashchange", () => { if (D) openFromHash(); });
+refresh().then(openFromHash).catch((e) => /League not found/.test(e.message)
   ? (document.querySelector("main").innerHTML = `<div class="card" style="max-width:460px;margin:60px auto;text-align:center"><h1>League not found</h1><p class="mut">There's no League at this address. Check the link, or ask the store for it.</p></div>`)
   : toast("Can't reach the server: " + e.message, true));
 startLive();

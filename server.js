@@ -1274,7 +1274,11 @@ const routes = {
       log("signed_in", { user: u.key, how: "brand store", brandId: t.brand });
       save();
       ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
-      return { ok: true, next: `/b/${t.brand}` };
+      // Contest deep link (Batch 5d): the widget's Play passes the contest's id (never a URL). Only a live contest of
+      // this token's brand is used, and only as a #contest= on the brand's own page; anything else is ignored.
+      const cid = typeof b.contest === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(b.contest) ? b.contest : "";
+      const c = cid && db.contests.find((x) => x.id === cid && x.brandId === t.brand && x.status === "live");
+      return { ok: true, next: `/b/${t.brand}${c ? `#contest=${c.id}` : ""}` };
     }
     // An admin's link opened from /admin signs in to the admin panel only (its own cookie), leaving any player account in this browser alone.
     const toAdmin = isAdmin(u) && b.next === "/admin";

@@ -22,10 +22,13 @@ const params = new URLSearchParams(location.search), hash = new URLSearchParams(
 const token = hash.get("token") || params.get("token");
 const next = params.get("next") || "/";
 const brand = /^[a-z0-9-]{1,40}$/.test(hash.get("brand") || params.get("brand") || "") ? hash.get("brand") || params.get("brand") : "";
+// The contest the shopper clicked Play on in the widget (#contest=, an id only). The server checks it is a live contest
+// of the link's brand before sending the shopper to it; the League page checks again before opening it.
+const contest = brand && /^[A-Za-z0-9_-]{1,64}$/.test(hash.get("contest") || "") ? hash.get("contest") : "";
 history.replaceState(null, "", "/auth/verify"); // hide the token from the address bar and history
 // The brand's own League (from the link, else the last League page opened here), else /play.
 function home() {
-  if (brand) return `/b/${brand}`;
+  if (brand) return `/b/${brand}${contest ? `#contest=${contest}` : ""}`;
   try { const h = localStorage.getItem("crx_home") || ""; if (/^\/(?![\/\\])/.test(h)) return h; } catch (e) {}
   return "/play";
 }
@@ -35,7 +38,7 @@ if (!token) { msg.textContent = "This link is missing its sign-in code. Request 
 else btn.onclick = async () => {
   btn.disabled = true; msg.textContent = "Signing you in…";
   try {
-    const res = await fetch("/api/auth/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, next }) });
+    const res = await fetch("/api/auth/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, next, ...(contest ? { contest } : {}) }) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Sign-in failed");
     location.href = data.next && data.next !== "/" ? data.next : home(); // back to the brand page the player came from

@@ -57,6 +57,8 @@
  * The link is never put in the widget's address; it goes to the widget only by postMessage to its exact origin, and only
  * a link to this League's /auth/verify page is accepted. The shopper still taps "Sign me in" once.
  * The widget shows the brand's live contests and leaderboards; "Play" opens the League in a new tab (or popup).
+ * Play on a contest opens the League on that contest (/b/<brand>#contest=<id>, also after "Sign me in" while the contest
+ * is live; the League checks the id is one of the brand's); "Play games" opens its Games screen (#games).
  * Every widget event goes to on() listeners, to the page as a "credexon:event" DOM event and, if Google Tag Manager is
  * present, to window.dataLayer as credexon_<type> (ready, view, play_click, play_open, play_close). play_open {mode:
  * "tab" or "popup", contestId} is sent when Play opens the League (mode "tab" when a blocked popup fell back to a

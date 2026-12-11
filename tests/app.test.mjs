@@ -730,6 +730,29 @@ test("client API: store sign-in link opens only that brand's League; admins refu
   assert.equal(st.brand.id, "reformation", "a store session stays in its brand");
   assert.equal((await call("/api/auth/verify", { token })).status, 400, "one-time link");
 });
+test("contest deep link (Batch 5d): a store sign-in lands on a live contest of its own brand only, never another brand's or a URL", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "bonobos")).data.key;
+  const verify = async (body) => {
+    const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email: "deeplink@test.local" });
+    const v = await call("/api/auth/verify", { token: new URL(t.data.url).searchParams.get("token"), ...body });
+    assert.equal(v.status, 200, JSON.stringify(v.data)); return v.data.next;
+  };
+  assert.equal(await verify({ contest: "bonobos-league" }), "/b/bonobos#contest=bonobos-league");
+  // Another brand's contest, a URL, a made-up id, a non-string, or a `next` address: the brand's page, nothing added.
+  for (const bad of [{ contest: "apple-trivia" }, { contest: "https://evil.example/x" }, { contest: "//evil.example" }, { contest: "bonobos-league#x" },
+    { contest: "no-such-contest" }, { contest: ["bonobos-league"] }, { next: "https://evil.example" }, { next: "bonobos-league" }])
+    assert.equal(await verify(bad), "/b/bonobos", JSON.stringify(bad));
+  // A contest of this brand that has ended: not used either.
+  const made = await call("/api/admin/contest", { name: "Deep link ended", days: 1, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 10 }], scoring: { review: 1 }, quiz: { enabled: false } }, admin, "bonobos");
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  const ended = (await state(admin, "bonobos")).contests.find((c) => c.name === "Deep link ended").id;
+  assert.equal((await call("/api/admin/contest/end", { id: ended }, admin, "bonobos")).status, 200);
+  assert.equal(await verify({ contest: ended }), "/b/bonobos");
+  // An emailed (non-store) link ignores it: the usual "/".
+  const r = await call("/api/auth/request", { email: "deeplink-email@test.local" });
+  const v = await call("/api/auth/verify", { token: new URL(r.data.devLink).searchParams.get("token"), contest: "bonobos-league" });
+  assert.equal(v.data.next, "/");
+});
 // A store session for a shopper email (one-time link from the brand's key, swapped for a session cookie).
 async function storeSession(key, email) {
   const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email });
@@ -951,7 +974,7 @@ test("embed: Play gets a fresh link through a wait page; no sign-in link in the 
   assert.doesNotMatch(js, /postMessage\([^)]*"\*"\)/, "embed.js posts only to the widget's own origin");
   // The sign-in page's "Back" goes to the brand's own League, not /play.
   const v = await fetch(`${BASE}/auth/verify`).then((r) => r.text());
-  assert.match(v, /return `\/b\/\$\{brand\}`/);
+  assert.match(v, /return `\/b\/\$\{brand\}/);
   assert.match(v, /hash\.get\("token"\)/, "the widget's link carries the token in the #fragment");
   assert.doesNotMatch(v, /location\.href = "\/play"/);
 });
@@ -1253,19 +1276,19 @@ test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in
   assert.ok(e.prevented);
   assert.equal(w.opened.length, 1);
   const [pop] = w.opened;
-  assert.equal(pop.url, "/auth/wait?brand=nike"); assert.equal(pop.name, "credexon-nike");
+  assert.equal(pop.url, "/auth/wait?brand=nike&contest=c1"); assert.equal(pop.name, "credexon-nike");
   assert.equal(pop.features, "popup=yes,width=480,height=800,left=500,top=150,resizable=yes,scrollbars=yes");
   // Batch 2 handshake: the link is asked for from the host page only, and the popup goes to the #fragment link.
   const req = w.posted.find(([m]) => m.type === "play_request");
   assert.equal(req[1], w.HOST);
   w.fromHost({ type: "play_url", rid: req[0].rid, url: `${LEAGUE}/auth/verify?token=${"a".repeat(30)}` });
-  assert.equal(pop.replaced, `${LEAGUE}/auth/verify#token=${"a".repeat(30)}&brand=nike`);
+  assert.equal(pop.replaced, `${LEAGUE}/auth/verify#token=${"a".repeat(30)}&brand=nike&contest=c1`);
   assert.ok(w.posted.every(([m, o]) => !/^play_(open|close|request)$/.test(m.type) || o === w.HOST), "events go to the host's exact origin");
   // Play again while it is open: the same popup is opened by name (raised, not reloaded), nothing new opens.
   assert.equal(w.polls().length, 1);
   assert.ok(a.click().prevented);
   assert.equal(w.opened.length, 1); assert.equal(pop.reused, 1); assert.equal(pop.focused, 1);
-  assert.equal(pop.url, "/auth/wait?brand=nike", "same screen: not navigated");
+  assert.equal(pop.url, "/auth/wait?brand=nike&contest=c1", "same screen: not navigated");
   // Closed: one play_close, then the check stops.
   w.polls()[0].fn();
   assert.deepEqual(w.events(), ["play_click", "play_open:popup", "play_click"]);
@@ -1327,7 +1350,7 @@ test("embed widget: popup without a link source, a blocked popup, and tab mode (
     w = await fakeWidget({ open, signIn: true });
     [a] = w.anchors();
     assert.ok(a.click().prevented);
-    assert.equal(w.opened[0].url, "/auth/wait?brand=nike"); assert.equal(w.opened[0].name, "_blank"); assert.equal(w.opened[0].features, undefined);
+    assert.equal(w.opened[0].url, "/auth/wait?brand=nike&contest=c1"); assert.equal(w.opened[0].name, "_blank"); assert.equal(w.opened[0].features, undefined);
     assert.equal(w.posted.filter(([m]) => m.type === "play_request").length, 1);
     assert.deepEqual(w.events(), ["play_click", "play_open:tab"]); assert.equal(w.polls().length, 0);
   }
@@ -1397,6 +1420,91 @@ test("embed widget: data-layout=compact, data-contest and data-rows; bad values 
   assert.ok(!w.posted.some(([m]) => m.type === "height" && m.height === 900));
   w = await fakeWidget({ contests, params: { layout: "compact" }, bodyHeight: 120 });
   assert.deepEqual(w.posted.filter(([m]) => m.type === "height").map(([m]) => m.height), [120]);
+});
+
+test("embed widget: Play on a contest carries its id to the League (#contest=), through the wait page and the sign-in link (Batch 5d)", async () => {
+  const contests = [
+    { id: "c1", status: "live", name: "Cup", endsAt: Date.now() + 864e5, players: 3, leaderboard: [], prizes: [] },
+    { id: "c-2_b", status: "live", name: "Sprint", endsAt: Date.now() + 864e5, players: 3, leaderboard: [], prizes: [] },
+  ];
+  // No sign-in source: the plain link opens the brand's League on that contest (the games card keeps #games).
+  let w = await fakeWidget({ contests, games: true });
+  let [cup, sprint, games] = w.anchors();
+  assert.match(cup.href, /^https:\/\/league\.test\/b\/nike\?[^#]*#contest=c1$/); assert.match(sprint.href, /#contest=c-2_b$/);
+  assert.match(games.href, /\/b\/nike\?[^#]*#games$/);
+  assert.equal(sprint.click().prevented, false); assert.equal(w.opened.length, 0);
+  // With sign-in: the wait page and the #fragment sign-in link both name the contest clicked.
+  w = await fakeWidget({ contests, signIn: true });
+  [, sprint] = w.anchors();
+  sprint.click();
+  assert.equal(w.opened[0].url, "/auth/wait?brand=nike&contest=c-2_b");
+  const req = w.posted.find(([m]) => m.type === "play_request");
+  assert.equal(req[0].contestId, "c-2_b");
+  w.fromHost({ type: "play_url", rid: req[0].rid, url: `${LEAGUE}/auth/verify?token=${"b".repeat(30)}` });
+  assert.equal(w.opened[0].replaced, `${LEAGUE}/auth/verify#token=${"b".repeat(30)}&brand=nike&contest=c-2_b`);
+  // No link: the tab still goes to that contest.
+  w = await fakeWidget({ contests, signIn: true });
+  [cup] = w.anchors(); cup.click();
+  const r2 = w.posted.find(([m]) => m.type === "play_request");
+  w.fromHost({ type: "play_url", rid: r2[0].rid, url: "https://evil.example/auth/verify?token=" + "c".repeat(30) });
+  assert.equal(w.opened[0].replaced, cup.href);
+  // Popup open on one contest, Play on another: the same window goes to the other contest; the same one only raises it.
+  w = await fakeWidget({ contests, open: "popup" });
+  [cup, sprint] = w.anchors();
+  cup.click(); const [pop] = w.opened;
+  cup.click(); assert.equal(pop.url, cup.href); assert.equal(pop.reused, 1);
+  sprint.click(); assert.equal(pop.url, sprint.href); assert.equal(pop.reused, 2); assert.equal(w.opened.length, 1);
+});
+
+test("contest deep link pages: the wait page and sign-in page keep only a contest id; the League opens it only if it is this brand's", async () => {
+  const script = (f) => fs.readFileSync(path.join(ROOT, "app", f), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
+  // /auth/wait: its fallback goes to the brand's page, with #contest= only for an id.
+  const wait = (search) => {
+    const go = { href: "" }, slow = { hidden: true }; let replaced = "";
+    const timers = [];
+    new Function("document", "location", "setTimeout", script("wait.html"))(
+      { getElementById: (id) => (id === "go" ? go : slow) }, { search, replace: (u) => (replaced = u) }, (fn) => timers.push(fn));
+    timers.forEach((fn) => fn());
+    assert.equal(go.href, replaced); return replaced;
+  };
+  assert.equal(wait("?brand=nike&contest=c-2_b"), "/b/nike#contest=c-2_b");
+  assert.equal(wait("?brand=nike"), "/b/nike");
+  for (const c of ["https://evil.example", "x#y", "a/b", "a".repeat(65)]) assert.equal(wait(`?brand=nike&contest=${encodeURIComponent(c)}`), "/b/nike", c);
+  assert.equal(wait("?contest=c1"), "/play");
+  // /auth/verify: sends the contest id with the token (only after the tap) and follows the server's answer.
+  const verify = async (hash, answer) => {
+    const loc = { search: "", hash, href: "" }, btn = {}, msg = { appendChild() {} }, sent = [];
+    new Function("location", "history", "document", "localStorage", "fetch", script("verify.html"))(
+      loc, { replaceState() {} }, { getElementById: (id) => (id === "go" ? btn : msg), createElement: () => ({}) }, { getItem: () => "" },
+      async (url, o) => { sent.push(JSON.parse(o.body)); return { ok: answer.ok !== false, json: async () => answer }; });
+    assert.equal(sent.length, 0, "nothing is sent before the tap");
+    await btn.onclick();
+    const href = loc.href;
+    if (answer.ok === false) btn.onclick(); // the button is now "Back to the League"
+    return { body: sent[0], href, back: loc.href };
+  };
+  const tok = "t".repeat(30);
+  let r = await verify(`#token=${tok}&brand=nike&contest=c-2_b`, { ok: true, next: "/b/nike#contest=c-2_b" });
+  assert.deepEqual(r.body, { token: tok, next: "/", contest: "c-2_b" }); assert.equal(r.href, "/b/nike#contest=c-2_b");
+  r = await verify(`#token=${tok}&brand=nike&contest=${encodeURIComponent("https://evil.example")}`, { ok: true, next: "/b/nike" });
+  assert.deepEqual(r.body, { token: tok, next: "/" }, "a contest that isn't an id is never sent");
+  // A used link: "Back to the League" goes to the brand's page on that contest.
+  r = await verify(`#token=${tok}&brand=nike&contest=c1`, { ok: false, error: "This sign-in link has expired" });
+  assert.equal(r.back, "/b/nike#contest=c1");
+  // The player app: #contest=<id> opens that contest only if this brand's state has it; #games as before.
+  const src = fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8").match(/function openFromHash\(\) \{[\s\S]*?\n\}/)[0];
+  assert.match(fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8"), /refresh\(\)\.then\(openFromHash\)/);
+  const app = (hash, { quiz = null } = {}) => {
+    const did = [], D = { contests: [{ id: "c-2_b" }, { id: "old" }], games: [{ id: "spin" }] };
+    new Function("location", "D", "C", "go", "openC", "QZ", "GM", "AD", `${src}; openFromHash();`)(
+      { hash }, D, (id) => D.contests.find((c) => c.id === id), (s) => did.push(`go:${s}`), (id) => did.push(`open:${id}`), quiz, null, null);
+    return did;
+  };
+  assert.deepEqual(app("#contest=c-2_b"), ["open:c-2_b"]);
+  assert.deepEqual(app("#contest=old"), ["open:old"], "an ended contest of this brand shows its results");
+  assert.deepEqual(app("#games"), ["go:games"]);
+  for (const h of ["#contest=apple-trivia", "#contest=c-2_b/x", "#contest=", "#contest=<b>", "#other"]) assert.deepEqual(app(h), [], h);
+  assert.deepEqual(app("#contest=c-2_b", { quiz: {} }), [], "never over an open quiz");
 });
 
 test("embed widget: the brand background is painted on an inner box, never on html or body (no full-iframe fill)", () => {
