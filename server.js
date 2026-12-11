@@ -932,7 +932,7 @@ function publicEvent(B, ev) {
     data = { contestId: c?.id, name: c?.name, endedAt: c?.endedAt, how: ev.data.how,
       winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: w.name, coins: w.coins, reward: w.note || "", code: w.code || null, player: publicPlayer(B, w.user) })) };
   }
-  return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, player: publicPlayer(B, ev.user), context: ev.ext || null, data };
+  return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, brandExternalId: B.externalId || null, player: publicPlayer(B, ev.user), context: ev.ext || null, data };
 }
 // ---- Client context (Batch 3): the brand's own ids for a shopper, sent with a store sign-in link ----
 // externalId (the client's user id), vendorId, adminId and up to 10 metadata fields. Kept on the one-time login token
@@ -1031,7 +1031,8 @@ const apiView = (B) => ({ keys: (B.api?.keys || []).map(({ hash, ...k }) => k), 
   totals: B.api?.totals || { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 }, currency: B.currency, embedOrigins: B.api?.embedOrigins || [], appUrl: APP_URL });
 const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: c.scoring, winners: c.status === "ended" ? (c.winners || []).map(({ name, rank, coins, note }) => ({ rank, name, coins, reward: note })) : undefined });
 const v1Routes = {
-  "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
+  // externalId: the client's own id for this brand (vendor id), set by Credexon staff in /super; null when not set.
+  "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
 
   // Replaces the whole catalog (up to 100 products). Keeps stats for ids that stay; the quiz pools start again.
   "PUT /api/v1/brand/catalog": (q, b, ctx) => {
@@ -1625,7 +1626,7 @@ function brandSummary(B, now = Date.now()) {
   }
   const t = B.api?.totals || {};
   return {
-    id: B.id, name: B.name, currency: B.currency || "USD",
+    id: B.id, name: B.name, externalId: B.externalId || null, currency: B.currency || "USD",
     contests: contests.length, liveContests: contests.filter((c) => c.status === "live").length,
     players: players.length,
     newPlayers7d: ev.filter((e) => e.type === "wallet_opened" && e.t >= now - 7 * DAY).length,
@@ -1668,6 +1669,15 @@ function usageOf(B, now = Date.now()) {
     aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
   };
 }
+// The client's own id for a brand (its vendor id in their marketplace, Batch 4): B.externalId. Same characters as a
+// shopper's externalId, unique across brands, set only by Credexon super admins (never by brand admins or the API).
+// Shown in /super, GET /api/v1/brand and as brandExternalId on that brand's events and webhooks; never in brandView.
+// Returns the checked id, or undefined for "none". A clash with another brand is 409.
+function brandExternalId(v, B) {
+  const id = extId(v, "externalId");
+  if (id !== undefined) { const other = Object.values(db.brands).find((x) => x !== B && x.externalId === id); if (other) fail(409, `externalId already belongs to the brand ${other.name}`); }
+  return id;
+}
 const superRoutes = {
   // Add a brand (Credexon staff only, from /super). It starts with a placeholder product and no contests; the admin then edits its profile,
   // colors and catalog. Admin pages switch brand with the brand picker (X-Brand header).
@@ -1675,27 +1685,40 @@ const superRoutes = {
     const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
     if (db.brands[id]) fail(409, "A brand with this name already exists");
-    db.brands[id] = { id, slug: id, real: false, tagline: "", name, industry: String(b.industry || "Retail").slice(0, 100), market: "the United States", currency: "USD", timeZone: "America/New_York",
+    const externalId = brandExternalId(b.externalId, null);
+    db.brands[id] = { id, slug: id, real: false, tagline: "", name, ...(externalId ? { externalId } : {}), industry: String(b.industry || "Retail").slice(0, 100), market: "the United States", currency: "USD", timeZone: "America/New_York",
       theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
       productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
     log("brand_added", { brandId: id });
     save();
-    return { ok: true, id };
+    return { ok: true, id, externalId: externalId || null };
+  },
+  // Set or change a brand's externalId (the client's vendor id); empty clears it.
+  "POST /api/super/brand/external": (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.brandId)) ? db.brands[b.brandId] : fail(404, "No such brand");
+    const externalId = brandExternalId(b.externalId, B);
+    if (externalId) B.externalId = externalId; else delete B.externalId;
+    log("brand_external_id_set", { brandId: B.id, by: ctx.user.key, cleared: !externalId });
+    save();
+    return { ok: true, externalId: B.externalId || null };
   },
 
   // Brand admins (Dec 10): a super admin invites a client's staff to manage only their brand. The invite sends the
   // normal sign-in email (code + link); they sign in at /admin. Removing the last brand removes their access.
   "GET /api/super/admins": () => ({
     staff: [...ADMIN_EMAILS].length, // Credexon staff (ADMIN_EMAILS) manage every brand; counted, not listed
-    admins: Object.entries(db.brandAdmins).map(([email, a]) => ({ email, brands: a.brands, invitedAt: a.invitedAt, hasPassword: Boolean(a.passwordHash),
+    admins: Object.entries(db.brandAdmins).map(([email, a]) => ({ email, brands: a.brands, externalRef: a.externalRef || null, invitedAt: a.invitedAt, hasPassword: Boolean(a.passwordHash),
       signedIn: Object.values(db.users).some((u) => u.email === email) })).sort((a, x) => x.invitedAt - a.invitedAt),
   }),
   "POST /api/super/admins/invite": async (_, b, ctx) => {
     const email = auth.normalizeEmail(b.email) || fail(400, "Enter a valid email address");
     if (!Object.hasOwn(db.brands, String(b.brandId))) fail(404, "No such brand");
     if (ADMIN_EMAILS.has(email)) fail(400, "This is a Credexon staff email; it already manages every brand");
+    // externalRef: optional, the client's own id for this admin (same characters as externalId). Left out = unchanged; "" clears it.
+    const externalRef = extId(b.externalRef, "externalRef");
     const a = (db.brandAdmins[email] ??= { brands: [], invitedAt: Date.now(), invitedBy: ctx.user.key });
     if (!a.brands.includes(b.brandId)) a.brands.push(b.brandId);
+    if (externalRef) a.externalRef = externalRef; else if (b.externalRef === "" || b.externalRef === null) delete a.externalRef;
     log("brand_admin_invited", { brandId: b.brandId, by: ctx.user.key });
     save();
     let sent = false;
@@ -1709,7 +1732,7 @@ const superRoutes = {
       try { ({ sent } = await auth.sendMagicLink({ to: email, link: `${APP_URL}/auth/verify?token=${token}&next=/admin`, code, brand: "Credexon" })); }
       catch { fail(502, "Saved, but the invite email couldn't be sent. They can sign in at /admin with their email."); }
     }
-    return { ok: true, sent, brands: a.brands };
+    return { ok: true, sent, brands: a.brands, externalRef: a.externalRef || null };
   },
   "POST /api/super/admins/remove": (_, b, ctx) => {
     const email = auth.normalizeEmail(b.email) || fail(400, "Enter a valid email address");

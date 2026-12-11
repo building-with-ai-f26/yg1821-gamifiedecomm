@@ -122,7 +122,7 @@ function render() {
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
-    Read-only, except adding a brand, inviting or removing brand admins, adding or removing games, and pausing a brand.</p>
+    Read-only, except adding a brand, setting its vendor id, inviting or removing brand admins, adding or removing games, and pausing a brand.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -165,7 +165,12 @@ async function openBrand(id) {
       <div class="kpi"><small>Tracked sales</small><b>${money(d.trackedSales, d.currency)}</b></div>
       <div class="kpi noprint"><small>AI cost, ${esc(month)}</small><b>$${u.aiCostUSD.toFixed(3)}</b></div>
       <div class="kpi noprint"><small>Errors / rate-limited, 7 days</small><b>${num(d.health.errors7d)} / ${num(d.health.rateLimited7d)}</b></div>
-    </div></div>
+    </div>
+    <form class="noprint" onsubmit="saveExternalId(event,'${esc(d.id)}')" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
+      <label for="ext-id" class="mut">Client's vendor id (externalId)</label>
+      <input id="ext-id" value="${esc(d.externalId || "")}" maxlength="80" placeholder="none" style="min-width:180px">
+      <button class="btn ghost" type="submit">Save</button>
+      <span class="mut" style="font-size:12px">Their own id for this brand; their API and webhooks get it back. Unique; empty clears it.</span></form></div>
   <div class="card noprint"><h2>Launch checklist ${d.onboarding.every((x) => x.done) ? '<span class="tag live">ready</span>' : `<span class="tag">${d.onboarding.filter((x) => x.done).length} of ${d.onboarding.length}</span>`}</h2>
     <table><tbody>${d.onboarding.map((x) => `<tr><td style="width:28px">${x.done ? "✅" : x.warn ? "🔴" : "⬜"}</td><td>${esc(x.label)}${!x.done && x.warn ? `<div class="mut" style="font-size:12px">${esc(x.warn)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
   <div class="card"><h2>Activity</h2>
@@ -198,11 +203,12 @@ async function openBrand(id) {
     : '<p class="mut">No games. Add them in the game library above.</p>'}</div>
   <div class="card noprint"><h2>Brand admins</h2>
     <p class="mut" style="margin-top:-4px">The client's own staff. They sign in at /admin and see and change only this brand. Credexon staff (${A.staff}) manage every brand and aren't listed.</p>
-    ${admins.length ? `<table><thead><tr><th>Email</th><th>Other brands</th><th>Signed in yet</th><th>Own password</th><th></th></tr></thead><tbody>${admins.map((a) => `<tr><td>${esc(a.email)}</td>
+    ${admins.length ? `<table><thead><tr><th>Email</th><th>Client's ref</th><th>Other brands</th><th>Signed in yet</th><th>Own password</th><th></th></tr></thead><tbody>${admins.map((a) => `<tr><td>${esc(a.email)}</td><td>${esc(a.externalRef || "–")}</td>
       <td>${esc(a.brands.filter((b) => b !== id).join(", ")) || "–"}</td><td>${a.signedIn ? "yes" : "not yet"}</td><td>${a.hasPassword ? "set" : "email code only"}</td>
       <td class="n"><button class="btn ghost" onclick="removeAdmin('${esc(a.email)}','${esc(id)}')">Remove</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">No brand admins yet.</p>'}
     <form onsubmit="inviteAdmin(event,'${esc(id)}')" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
       <input id="inv-email" type="email" required placeholder="name@client.com" style="flex:1;min-width:220px">
+      <input id="inv-ref" maxlength="80" placeholder="Client's ref for this admin (optional)" style="min-width:200px">
       <button class="btn" type="submit">Invite and email a sign-in code</button></form></div>`;
   wireChart("c-active", d.trend, "active"); wireChart("c-quiz", d.trend, "quizPlays"); wireChart("c-joins", d.trend, "joins");
 }
@@ -229,14 +235,20 @@ async function setGame(brandId, game, add) {
 // Brand admins: an invite emails the normal sign-in code and link (to the address typed here only).
 async function inviteAdmin(e, brandId) {
   e.preventDefault();
-  const email = $("inv-email").value.trim();
+  const email = $("inv-email").value.trim(), externalRef = $("inv-ref").value.trim();
   if (!confirm(`Give ${email} admin access to ${brandId} and email them a sign-in code?`)) return;
-  try { const r = await api("/api/super/admins/invite", { email, brandId }); alert(r.sent ? "Invited. The sign-in email is on its way." : "Invited. No email service here (local copy): they can sign in at /admin with an email code."); openBrand(brandId); }
+  try { const r = await api("/api/super/admins/invite", { email, brandId, ...(externalRef ? { externalRef } : {}) }); alert(r.sent ? "Invited. The sign-in email is on its way." : "Invited. No email service here (local copy): they can sign in at /admin with an email code."); openBrand(brandId); }
   catch (err) { alert(err.message); }
 }
 async function removeAdmin(email, brandId) {
   if (!confirm(`Remove ${email}'s admin access to ${brandId}? It ends on their next click.`)) return;
   try { await api("/api/super/admins/remove", { email, brandId }); openBrand(brandId); } catch (err) { alert(err.message); }
+}
+// The client's own id for a brand (their vendor id). Only super admins set it; empty clears it.
+async function saveExternalId(e, brandId) {
+  e.preventDefault();
+  const externalId = $("ext-id").value.trim();
+  try { await api("/api/super/brand/external", { brandId, externalId }); await load(); } catch (err) { alert(err.message); }
 }
 // A new brand starts with a placeholder product and no contests; its admin fills in the rest.
 async function newBrand() {
@@ -258,7 +270,7 @@ async function togglePause(id, pause) {
 }
 
 // CSV: one plain value per column (no "a / b" pairs, which spreadsheets read as dates).
-const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Live contests", "liveContests"], ["Contests", "contests"], ["Players", "players"], ["New players 7d", "newPlayers7d"],
+const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Client's vendor id", "externalId"], ["Live contests", "liveContests"], ["Contests", "contests"], ["Players", "players"], ["New players 7d", "newPlayers7d"],
   ["Active players 7d", "active7d"], ["Active players prior 7d", "activePrev7d"], ["Joins", "joins"], ["Quiz plays", "quizPlays"], ["Avg quiz score %", "avgQuizScore"],
   ["Earn actions", "earnActions"], ["Coupons issued", "couponsIssued"], ["Coupons used", "couponsUsed"], ["Tracked sales", "trackedSales"], ["Currency", "currency"],
   ["AI calls", "aiCalls"], ["AI cost USD", "aiCostUSD"],

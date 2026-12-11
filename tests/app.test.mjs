@@ -860,6 +860,7 @@ test("client API: contest end posts signed winners to the webhook", async () => 
   assert.equal(verifyWebhook(hook.data.webhookSecret, got.body, got.sig), true);
   const ev = JSON.parse(got.body);
   assert.equal(ev.type, "contest.ended"); assert.equal(ev.data.contestId, "nike-league");
+  assert.equal(ev.brandExternalId, null, "webhooks carry the brand's vendor id (none set for Nike)");
   assert.ok(Array.isArray(ev.data.winners));
   const w = ev.data.winners.find((x) => x.player?.email === "alice@test.local");
   assert.ok(w && /^plr_/.test(w.player.id), "winners carry the player id and email for the brand");
@@ -991,6 +992,51 @@ test("super admin: plan, monthly usage and health counts; pausing a brand stops 
   }
   assert.equal((await call("/api/state", null, alice, "glowcart")).data.brand.paused, false);
   assert.notEqual((await call("/api/join", { contestId: demoId }, alice, "glowcart")).status, 423, "resumed");
+});
+test("brand externalId (client's vendor id): only super admins set it, unique, in the client API and events, never in public views (Batch 4)", async () => {
+  // Set when the brand is added, and checked like a shopper's externalId.
+  assert.equal((await call("/api/super/brand/new", { name: "Vendor One", externalId: "bad id!" }, admin)).status, 400);
+  const one = await call("/api/super/brand/new", { name: "Vendor One", externalId: "V-1001" }, admin);
+  assert.equal(one.status, 200, JSON.stringify(one.data)); assert.equal(one.data.externalId, "V-1001");
+  // Unique across brands: on a new brand and on a change.
+  assert.equal((await call("/api/super/brand/new", { name: "Vendor Two", externalId: "V-1001" }, admin)).status, 409);
+  assert.equal((await call("/api/super/brand/new", { name: "Vendor Two" }, admin)).status, 200);
+  assert.equal((await call("/api/super/brand/external", { brandId: "vendor-two", externalId: "V-1001" }, admin)).status, 409);
+  assert.equal((await call("/api/super/brand/external", { brandId: "vendor-two", externalId: 2002 }, admin)).data.externalId, "2002", "numeric ids become text");
+  assert.equal((await call("/api/super/brand/external", { brandId: "vendor-one", externalId: "V-1001" }, admin)).status, 200, "a brand keeps its own id");
+  assert.equal((await call("/api/super/brand/external", { brandId: "nope", externalId: "X" }, admin)).status, 404);
+  assert.equal((await call("/api/super/brand/external", { brandId: "__proto__", externalId: "X" }, admin)).status, 404);
+  // Only super admins: not players, not staff who aren't super admins, not invited brand admins.
+  const BA = "vendor-admin@test.local";
+  const inv = await call("/api/super/admins/invite", { email: BA, brandId: "vendor-one", externalRef: "ADM-77" }, admin);
+  assert.equal(inv.status, 200); assert.equal(inv.data.externalRef, "ADM-77");
+  assert.equal((await call("/api/super/admins/invite", { email: "x@test.local", brandId: "vendor-one", externalRef: "no spaces" }, admin)).status, 400);
+  assert.equal((await call("/api/super/admins", null, admin)).data.admins.find((a) => a.email === BA).externalRef, "ADM-77", "shown in the admin list");
+  assert.equal((await call("/api/super/admins/invite", { email: BA, brandId: "vendor-two" }, admin)).data.externalRef, "ADM-77", "left out: unchanged");
+  const ba = await player(BA);
+  for (const [who, cookie] of [["player", alice], ["staff, not super", brandAdmin], ["brand admin", ba]]) {
+    assert.equal((await call("/api/super/brand/external", { brandId: "vendor-one", externalId: "HACK" }, cookie)).status, 403, who);
+    assert.equal((await call("/api/super/brand/new", { name: "Sneaky", externalId: "HACK2" }, cookie)).status, 403, who);
+  }
+  // The brand's own admin page saves its profile but ignores externalId.
+  const saved = await call("/api/admin/brand", { name: "Vendor One", industry: "Retail", market: "the United States", currency: "USD", facts: ["a", "b", "c"], externalId: "HACK" }, ba, "vendor-one");
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  // The client API: GET /api/v1/brand and every event carry it.
+  const key = (await call("/api/admin/api/key/new", {}, admin, "vendor-one")).data.key;
+  assert.equal((await v1("GET", "/api/v1/brand", key)).data.externalId, "V-1001", "unchanged by the brand admin");
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "VO-1", productId: "p1", email: "nobody-here@test.local", amount: 5 })).status, 200);
+  const evs = (await v1("GET", "/api/v1/brand/events?limit=500", key)).data.events;
+  assert.ok(evs.length && evs.every((e) => e.brandExternalId === "V-1001"), JSON.stringify(evs.map((e) => e.brandExternalId)));
+  // /super shows it; players, the widget and the brand admin's views don't.
+  assert.equal((await call("/api/super/brand?id=vendor-one", null, admin)).data.externalId, "V-1001");
+  for (const [who, r] of [["player state", await call("/api/state", null, alice, "vendor-one")], ["admin overview", await call("/api/admin/overview", null, ba, "vendor-one")]]) {
+    assert.equal(r.status, 200, who);
+    assert.doesNotMatch(JSON.stringify(r.data), /V-1001/, `${who} doesn't show the vendor id`);
+  }
+  // Empty clears it.
+  assert.equal((await call("/api/super/brand/external", { brandId: "vendor-one", externalId: "" }, admin)).data.externalId, null);
+  assert.equal((await v1("GET", "/api/v1/brand", key)).data.externalId, null);
+  assert.equal((await call("/api/super/brand/new", { name: "Vendor Three", externalId: "V-1001" }, admin)).status, 200, "a cleared id can be used again");
 });
 
 // ----- Quiz: resume after a refresh, timer per question (Dec 9 bug sheet) -----
