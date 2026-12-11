@@ -23,10 +23,19 @@
  *   var off = w.on("play_click", function (d) {...})   event types: ready, view, play_click, or "*" for all; off() stops.
  *   w.update({ brand: "apple" })                         changes options (a new brand reloads the widget).
  *   w.destroy()                                          removes the widget and its listener; call it when the view goes.
- *   React:   useEffect(() => { const w = CredexonLeague.mount(ref.current, { brand: "nike" }); return () => w.destroy(); }, []);
- *   Vue 3:   onMounted(() => { w = CredexonLeague.mount(box.value, { brand: "nike" }) }); onBeforeUnmount(() => w.destroy());
- *   Next.js: the React code in a "use client" component, with <Script src=".../embed.js" /> from next/script.
- *   Full copy-paste examples, with a loader that waits for this script: docs/demo/embed-spa.html.
+ *   An app's own code often runs BEFORE this script has loaded (async tags, next/script), so never call the bare
+ *   global: wait for it with loadCredexon() (copy it from docs/demo/embed-spa.html; it adds this script if needed and
+ *   resolves with window.CredexonLeague once it has loaded), then mount:
+ *   React:   useEffect(() => { let w, gone = false;
+ *              loadCredexon().then((CL) => { if (!gone) w = CL.mount(ref.current, { brand: "nike" }); });
+ *              return () => { gone = true; if (w) w.destroy(); }; }, []);
+ *   Vue 3:   let w = null, gone = false;
+ *            onMounted(async () => { const CL = await loadCredexon(); if (!gone) w = CL.mount(box.value, { brand: "nike" }); });
+ *            onBeforeUnmount(() => { gone = true; if (w) w.destroy(); });
+ *   Next.js: the React code in a "use client" component. With <Script src=".../embed.js" /> from next/script, mount
+ *            through loadCredexon() (it waits for that script) or from the Script's onReady callback, never straight
+ *            from useEffect: next/script adds the script after hydration, usually after useEffect has run.
+ *   Full copy-paste examples and a test page: docs/demo/embed-spa.html.
  *   Mounting again into the same element replaces its widget; loading this script twice reuses the first copy.
  * The link is never put in the widget's address; it goes to the widget only by postMessage to its exact origin, and only
  * a link to this League's /auth/verify page is accepted. The shopper still taps "Sign me in" once.
@@ -71,7 +80,8 @@
       }
       return o;
     }
-    function unmount(el) { for (var i = CL._mounted.length - 1; i >= 0; i--) if (CL._mounted[i].el === el) CL._mounted[i].handle.destroy(); }
+    // Replacing a widget keeps its box in the page, even one a <script data-brand> tag made (the new widget goes in it).
+    function unmount(el) { for (var i = CL._mounted.length - 1; i >= 0; i--) if (CL._mounted[i].el === el) CL._mounted[i].stop(true); }
     function mountedOn(el) { for (var i = 0; i < CL._mounted.length; i++) if (CL._mounted[i].el === el) return true; return false; }
 
     // made: true/false for a <script data-brand> widget (true = this script made the box), undefined for mount().
@@ -156,19 +166,20 @@
           return function () { for (var i = listeners.length - 1; i >= 0; i--) if (listeners[i] === l) listeners.splice(i, 1); };
         },
         update: function (n) { if (!gone && n && typeof n === "object") { set(n); render(); } return handle; },
-        destroy: function () {
-          if (gone) return;
-          gone = true; listeners = [];
-          window.removeEventListener("message", onMessage);
-          drop();
-          for (var i = CL._frames.length - 1; i >= 0; i--) if (CL._frames[i] === tell) CL._frames.splice(i, 1);
-          for (var j = CL._mounted.length - 1; j >= 0; j--) if (CL._mounted[j].handle === handle) CL._mounted.splice(j, 1);
-          if (made && el.parentNode) el.parentNode.removeChild(el); // a box this script made itself
-        }
+        destroy: function () { stop(false); }
       };
+      function stop(keepBox) {
+        if (gone) return;
+        gone = true; listeners = [];
+        window.removeEventListener("message", onMessage);
+        drop();
+        for (var i = CL._frames.length - 1; i >= 0; i--) if (CL._frames[i] === tell) CL._frames.splice(i, 1);
+        for (var j = CL._mounted.length - 1; j >= 0; j--) if (CL._mounted[j].handle === handle) CL._mounted.splice(j, 1);
+        if (made && !keepBox && el.parentNode) el.parentNode.removeChild(el); // a box this script made itself
+      }
       set(options && typeof options === "object" ? options : {});
       CL._frames.push(tell);
-      CL._mounted.push({ el: el, handle: handle, auto: typeof made === "boolean" }); // auto: from a <script data-brand> tag
+      CL._mounted.push({ el: el, handle: handle, stop: stop, auto: typeof made === "boolean" }); // auto: from a <script data-brand> tag
       window.addEventListener("message", onMessage);
       render();
       return handle;

@@ -1141,6 +1141,36 @@ test("embed.js: mount() widgets only hear their own iframe; destroy() removes th
   bad.destroy();
 });
 
+test("embed.js: mount() into a box the <script data-brand> tag made keeps that box in the page", () => {
+  for (const target of ["id", "element"]) {
+    const p = fakePage({ box: false });
+    p.run({ "data-brand": "nike" }); // no #credexon-league box: the script makes one
+    const box = p.document.getElementById("credexon-league");
+    assert.ok(box && p.body.contains(box)); assert.equal(p.frames().length, 1);
+    const w = p.win.CredexonLeague.mount(target === "id" ? "credexon-league" : box, { brand: "apple" });
+    assert.ok(p.body.contains(box), `${target}: the box is still in <body>`);
+    assert.equal(p.frames().length, 1, `${target}: exactly one iframe on the page`);
+    assert.equal(p.frames()[0].parentNode, box); assert.match(p.frames()[0].src, /\/embed\/apple\?/);
+    assert.equal(p.winEv.message.length, 1); assert.equal(p.win.CredexonLeague._mounted.length, 1);
+    // The box now belongs to the app's mount(): destroy() empties it but leaves it where it is.
+    w.destroy();
+    assert.equal(p.frames().length, 0); assert.ok(p.body.contains(box)); assert.equal(p.winEv.message.length, 0);
+  }
+  // A script-made widget destroyed on its own still takes its box with it, as before.
+  const q = fakePage({ box: false });
+  q.run({ "data-brand": "nike" });
+  q.win.CredexonLeague._mounted[0].handle.destroy();
+  assert.equal(q.document.getElementById("credexon-league"), null);
+});
+
+test("embed.js header: SPA snippets wait for the script instead of calling the bare global", () => {
+  const header = EMBED_SRC.slice(0, EMBED_SRC.indexOf("*/"));
+  for (const line of header.split("\n").filter((l) => /React:|Vue 3:|useEffect|onMounted/.test(l))) {
+    assert.doesNotMatch(line, /[^.\w]CredexonLeague\.mount/, `bare global in: ${line.trim()}`);
+  }
+  assert.match(header, /loadCredexon\(\)/); assert.match(header, /let w = null/);
+});
+
 test("super admin: only Credexon super admins see all brands, with no player emails", async () => {
   for (const [who, cookie, want] of [["signed out", null, 401], ["player", alice, 403], ["brand admin, not super", brandAdmin, 403], ["on the super list but not an admin", notAdminSuper, 403]]) {
     assert.equal((await call("/api/super/overview", null, cookie)).status, want, who);
