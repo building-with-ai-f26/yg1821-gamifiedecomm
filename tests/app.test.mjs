@@ -966,6 +966,19 @@ test("pages: every inline script in the app's pages parses", () => {
   }
 });
 
+test("docs embed test page loads embed.js only from a known League (?app= whitelist)", () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "docs", "demo", "embed-test.html");
+  const src = fs.readFileSync(file, "utf8").match(/function pickApp\(v\) \{[\s\S]*?\n\}/);
+  assert.ok(src, "embed-test.html has pickApp()");
+  const pickApp = new Function(`${src[0]}; return pickApp;`)();
+  const LIVE = "https://credexon-league.onrender.com";
+  for (const ok of [LIVE, "https://credexon-league-staging.onrender.com", "http://localhost:3000", "http://127.0.0.1:4100"]) assert.equal(pickApp(ok), ok);
+  for (const bad of ["https://evil.example", "http://evil.example:3000", "https://credexon-league.onrender.com.evil.example",
+    "http://localhost:3000.evil.example", "http://localhost", "https://localhost:3000", "http://localhost:3000/x", "javascript:alert(1)", "", null]) {
+    assert.equal(pickApp(bad), LIVE, `falls back to live for ${bad}`);
+  }
+});
+
 test("super admin: only Credexon super admins see all brands, with no player emails", async () => {
   for (const [who, cookie, want] of [["signed out", null, 401], ["player", alice, 403], ["brand admin, not super", brandAdmin, 403], ["on the super list but not an admin", notAdminSuper, 403]]) {
     assert.equal((await call("/api/super/overview", null, cookie)).status, want, who);

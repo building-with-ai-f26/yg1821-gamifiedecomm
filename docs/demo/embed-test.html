@@ -10,7 +10,7 @@ code,pre{background:#f3f3f6;border-radius:6px}pre{padding:12px;overflow:auto;fon
 </head><body>
 <h1>Embed test page</h1>
 <p>Tries the widget's Play sign-in options. Address options:
-<code>?app=http://localhost:3000</code> (which League; default the live one), <code>?brand=nike</code>,
+<code>?app=http://localhost:3000</code> (which League: the live one (default), staging, or localhost / 127.0.0.1 with a port), <code>?brand=nike</code>,
 <code>?mode=endpoint</code> (default), <code>provider</code>, <code>legacy</code> or <code>none</code>.</p>
 <p>On GitHub Pages there is no endpoint behind <code>/credexon/play-url</code>, so Play falls back to the brand's League page
 (sign in there). That fallback is part of what this page checks.</p>
@@ -40,7 +40,15 @@ code,pre{background:#f3f3f6;border-radius:6px}pre{padding:12px;overflow:auto;fon
 <div id="log"></div>
 <script>
 const q = new URLSearchParams(location.search);
-const app = /^https?:\/\/[\w.:-]+$/.test(q.get("app") || "") ? q.get("app") : "https://credexon-league.onrender.com";
+// Only a known League may be loaded: this page runs ${app}/embed.js, so any other ?app= would run someone else's script here.
+function pickApp(v) {
+  const LIVE = "https://credexon-league.onrender.com";
+  const APPS = [LIVE, "https://credexon-league-staging.onrender.com"];
+  if (APPS.indexOf(v) >= 0) return v;
+  if (/^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}$/.test(v || "")) return v;
+  return LIVE;
+}
+const app = pickApp(q.get("app"));
 const brand = /^[a-z0-9-]+$/.test(q.get("brand") || "") ? q.get("brand") : "nike";
 const mode = q.get("mode") || "endpoint";
 const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
