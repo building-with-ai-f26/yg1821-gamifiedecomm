@@ -5,7 +5,7 @@
 // Quiz questions come from a ready-made pool written into the test database, so the quiz needs no AI call.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { hashPassword, verifyPassword, hashToken, SESSION_COOKIE } from "../lib/auth.js";
 import { quotaFor, pickQuestions } from "../lib/quiz.js";
 import { readFileDb, createStore } from "../lib/store.js";
+import * as brandApiLib from "../lib/brandapi.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-test-"));
@@ -2116,6 +2117,107 @@ test("client context on store sign-in: ids land on that brand's wallet only, sta
   assert.equal((await tok(testKey, { email, externalId: "cust-test" })).data.playerId, mine.me.pid);
   assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-4", externalId: "cust-test", productId })).data.player, false);
   assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-5", externalId: "cust-1", productId })).data.player, true);
+});
+// ---------- Backend starter kit (Batch 6): Postman collection and the Node / Python clients ----------
+test("starter kit: /postman.json has one request per /api/v1 endpoint in /openapi.json and is current", async () => {
+  const spec = await (await fetch(BASE + "/openapi.json")).json();
+  const res = await fetch(BASE + "/postman.json");
+  assert.equal(res.status, 200); assert.match(res.headers.get("content-type"), /application\/json/);
+  const pm = await res.json();
+  assert.match(pm.info.schema, /collection\/v2\.1\.0/);
+  assert.deepEqual(pm.auth, { type: "bearer", bearer: [{ key: "token", value: "{{apiKey}}", type: "string" }] });
+  assert.deepEqual(pm.variable.map((v) => v.key).sort(), ["apiKey", "baseUrl"]);
+  assert.ok(!/crx_(?!test_paste)[\w-]{20,}/.test(JSON.stringify(pm)), "no real key in the collection");
+  const want = Object.entries(spec.paths).flatMap(([p, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} /api/v1${p}`)).sort();
+  const got = pm.item.map((i) => `${i.request.method} /${i.request.url.path.join("/")}`).sort();
+  assert.deepEqual(got, want, "one item per endpoint");
+  assert.ok(pm.item.every((i) => i.request.url.raw.startsWith("{{baseUrl}}/api/v1/")));
+  const bodyOf = (p) => JSON.parse(pm.item.find((i) => i.request.url.path.join("/") === `api/v1${p}`).request.body.raw);
+  const tok = bodyOf("/brand/shoppers/token");
+  for (const k of ["email", "externalId", "vendorId", "adminId", "metadata"]) assert.ok(k in tok, `shoppers/token example has ${k}`);
+  assert.ok("externalId" in bodyOf("/brand/purchases"), "purchases example has externalId");
+  // The committed files match the generator (it writes both from one spec).
+  const check = spawnSync(process.execPath, ["scripts/make-openapi.mjs", "--check"], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+});
+test("starter kit: /sdk files are served as downloads", async () => {
+  for (const [file, type, text] of [["credexon.mjs", /^text\/javascript/, "export class CredexonClient"], ["credexon.py", /^text\/x-python/, "class CredexonClient"]]) {
+    const res = await fetch(`${BASE}/sdk/${file}`);
+    assert.equal(res.status, 200, file);
+    assert.match(res.headers.get("content-type"), type);
+    assert.equal(res.headers.get("content-disposition"), `attachment; filename="${file}"`);
+    assert.ok((await res.text()).includes(text), file);
+  }
+  assert.equal((await fetch(`${BASE}/sdk/nope.py`)).status, 404);
+});
+test("starter kit: the Node client's verifyWebhook agrees with the server's signatures", async () => {
+  const sdk = await import("../app/sdk/credexon.mjs");
+  const secret = "whsec_test_secret_for_the_sdk", body = JSON.stringify({ id: "evt_1", type: "prize.won", data: { note: "Café ☕" } });
+  const header = brandApiLib.signWebhook(secret, body);
+  assert.equal(sdk.verifyWebhook(secret, body, header), true);
+  assert.equal(sdk.verifyWebhook(secret, Buffer.from(body), header), true, "a raw Buffer body works too");
+  assert.equal(sdk.signWebhook(secret, body, 1765300000), brandApiLib.signWebhook(secret, body, 1765300000), "same signature as the server");
+  assert.equal(brandApiLib.verifyWebhook(secret, body, sdk.signWebhook(secret, body)), true);
+  assert.equal(sdk.verifyWebhook(secret, body + " ", header), false, "changed body");
+  assert.equal(sdk.verifyWebhook("whsec_other", body, header), false, "wrong secret");
+  assert.equal(sdk.verifyWebhook(secret, body, brandApiLib.signWebhook(secret, body, Math.floor(Date.now() / 1000) - 301)), false, "too old");
+  assert.equal(sdk.verifyWebhook(secret, body, brandApiLib.signWebhook(secret, body, Math.floor(Date.now() / 1000) - 600), 900), true, "tolerance is adjustable");
+  for (const bad of [undefined, "", "t=1,v1=abc", header + "\n", header.toUpperCase()]) assert.equal(sdk.verifyWebhook(secret, body, bad), false, String(bad));
+});
+test("starter kit: Node client round trip with a test key changes nothing", async () => {
+  const { CredexonClient, CredexonError } = await import("../app/sdk/credexon.mjs");
+  assert.throws(() => new CredexonClient({ apiKey: "sk_wrong" }), /crx_/);
+  const testKey = (await call("/api/admin/api/key/new", { test: true, label: "SDK test" }, admin, "glowcart")).data.key;
+  assert.match(testKey, /^crx_test_/);
+  const client = new CredexonClient({ apiKey: testKey, baseUrl: BASE + "/api/v1/" }); // a trailing /api/v1 is fine
+  assert.ok(!JSON.stringify(client).includes(testKey), "the key is kept out of JSON and logs");
+  const brand = await client.brand();
+  assert.equal(brand.id, "glowcart");
+  const before = await client.stats();
+  const productId = brand.products[0].id;
+  const bought = await client.reportPurchase({ orderId: "SDK-TEST-1", productId, email: "alice@test.local", amount: 12.5 });
+  assert.equal(bought.ok, true); assert.equal(bought.test, true); assert.equal(bought.duplicate, false);
+  assert.equal((await client.reportPurchase({ orderId: "SDK-TEST-1", productId, email: "alice@test.local" })).duplicate, false, "the test call stored no order");
+  assert.deepEqual(await client.stats(), before, "a test key changes nothing");
+  const link = await client.shopperLink({ email: "sdk-shopper@test.local", externalId: "sdk-1", metadata: { tier: "gold" } });
+  assert.equal(link.test, true); assert.equal(link.playerId, null);
+  assert.ok(Array.isArray((await client.contests()).contests));
+  const err = await client.getCoupon("CRX-NOPE00").catch((e) => e);
+  assert.ok(err instanceof CredexonError); assert.equal(err.status, 404); assert.match(err.message, /Coupon not found/);
+  assert.ok(!err.message.includes(testKey));
+});
+test("starter kit: Node client retries 429/503 with Retry-After, not other errors, and times out", async () => {
+  const { CredexonClient } = await import("../app/sdk/credexon.mjs");
+  const http = await import("node:http");
+  const script = [];
+  let hits = 0, auth = "";
+  const srv = http.createServer((req, res) => {
+    hits++; auth = req.headers.authorization;
+    const [status, headers = {}] = script.shift() || [200];
+    if (status === "hang") return; // never answers
+    res.writeHead(status, { "Content-Type": "application/json", ...headers });
+    res.end(JSON.stringify(status === 200 ? { id: "ok" } : { error: `status ${status}` }));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const key = "crx_test_" + "a".repeat(32);
+    const client = new CredexonClient({ apiKey: key, baseUrl: base });
+    script.push([429, { "Retry-After": "0" }], [503, { "Retry-After": "0" }]);
+    assert.deepEqual(await client.brand(), { id: "ok" });
+    assert.equal(hits, 3, "two retries, then success"); assert.equal(auth, `Bearer ${key}`);
+    hits = 0; script.push([429, { "Retry-After": "0" }], [429, { "Retry-After": "0" }], [429, { "Retry-After": "0" }], [429, { "Retry-After": "7" }]);
+    const gaveUp = await client.brand().catch((e) => e);
+    assert.equal(gaveUp.status, 429); assert.equal(gaveUp.retryAfter, 7); assert.equal(hits, 4, "at most 3 retries");
+    hits = 0; script.push([400]);
+    assert.equal((await client.stats().catch((e) => e)).status, 400); assert.equal(hits, 1, "a 400 is not retried");
+    hits = 0; script.push([429, { "Retry-After": "3600" }]);
+    assert.equal((await client.stats().catch((e) => e)).status, 429); assert.equal(hits, 1, "a Retry-After over maxWaitMs is not waited for");
+    script.push(["hang"]);
+    const slow = new CredexonClient({ apiKey: key, baseUrl: base, timeoutMs: 200, maxRetries: 0 });
+    const timedOut = await slow.brand().catch((e) => e);
+    assert.match(timedOut.message, /timed out/); assert.equal(timedOut.status, 0);
+  } finally { srv.closeAllConnections(); srv.close(); }
 });
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {

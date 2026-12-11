@@ -37,7 +37,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
  <b>Tracking</b><a href="#tracking">Tracking guide</a><a href="#events">Events feed</a><a href="#event-types">Event types</a><a href="#stats">Stats</a>
  <b>Webhooks</b><a href="#webhooks">Receiving events</a><a href="#verify">Verify a signature</a>
  <b>Your website</b><a href="#embed">Embed the League</a><a href="#embed-events">Widget events</a>
- <b>More</b><a href="#checklist">Go-live checklist</a><a href="#limits">Limits and roadmap</a><a href="/openapi.json">OpenAPI spec</a>
+ <b>More</b><a href="#checklist">Go-live checklist</a><a href="#limits">Limits and roadmap</a><a href="#starter-kit">Starter kit</a><a href="/openapi.json">OpenAPI spec</a>
 </nav>
 <main>
 <p class="mut" style="margin:0">Credexon League · Client API</p>
@@ -48,6 +48,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
  <a href="#embed"><b>Embed</b><span>One script tag on your site</span></a>
  <a href="#tracking"><b>Tracking</b><span>Coupons, orders, events, UTM</span></a>
  <a href="/openapi.json"><b>OpenAPI 3.1</b><span>For Postman and code generators</span></a>
+ <a href="#starter-kit"><b>Starter kit</b><span>Postman collection, Node and Python clients</span></a>
 </div>
 
 <h2 id="overview">Overview</h2>
@@ -287,6 +288,18 @@ def hook():
 <pre><code>// Any analytics tool
 window.addEventListener("credexon:event", (e) =&gt; analytics.track("League " + e.detail.type, e.detail));
 // Google Tag Manager: triggers on the custom events credexon_ready, credexon_view, credexon_play_click</code></pre>
+
+<h2 id="starter-kit">Starter kit</h2>
+<p>Downloads for your server, made from the same spec as <a href="/openapi.json">/openapi.json</a>. They use only the language's standard library; copy the file into your project.</p>
+<table><tr><th>File</th><th>What it is</th></tr>
+<tr><td><a href="/postman.json" download>postman.json</a></td><td>Postman v2.1 collection: one request per endpoint with example bodies. Set the collection variables <code>apiKey</code> (start with a test key) and <code>baseUrl</code></td></tr>
+<tr><td><a href="/sdk/credexon.mjs" download>credexon.mjs</a></td><td>Node.js 18+ client, no dependencies: <code>CredexonClient</code> with one method per endpoint, retries on 429/502/503/504 using <code>Retry-After</code> (at most 3), timeouts, <code>CredexonError</code>, and <code>verifyWebhook</code>. The comments include a <code>data-play-url-endpoint</code> handler and a webhook receiver</td></tr>
+<tr><td><a href="/sdk/credexon.py" download>credexon.py</a></td><td>The same for Python 3.9+, standard library only (<code>verify_webhook</code>, snake_case methods)</td></tr></table>
+<pre><code>import { CredexonClient, verifyWebhook } from "./credexon.mjs";
+const credexon = new CredexonClient({ apiKey: process.env.CREDEXON_API_KEY });
+await credexon.reportPurchase({ orderId: "ORD-10045", productId: "echo-dot", externalId: "cust-8812", amount: 49.99 });
+const { url } = await credexon.shopperLink({ email: "maya@example.com", externalId: "cust-8812" });</code></pre>
+<div class="note">Server-side only: an API key is your brand's full credential. Never put it in a web page, an app or a shared Postman workspace.</div>
 
 <h2 id="checklist">Go-live checklist</h2>
 <ol>

@@ -1,0 +1,323 @@
+{
+  "info": {
+    "name": "Credexon League client API",
+    "description": "Plug Credexon League into a brand's store: catalog, purchases, coupons, shopper sign-in, contests, leaderboards, events and webhooks. Guide: https://credexon-league.onrender.com/developers\n\nSet the collection variables: apiKey (start with a crx_test_ key: it changes nothing) and baseUrl. Keep keys out of shared workspaces.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{apiKey}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://credexon-league.onrender.com",
+      "type": "string"
+    },
+    {
+      "key": "apiKey",
+      "value": "crx_test_paste_your_key_here",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Your brand, look and catalog",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand. Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Replace the catalog (1–100 products)",
+      "request": {
+        "method": "PUT",
+        "description": "PUT /api/v1/brand/catalog. Guide: https://credexon-league.onrender.com/developers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/catalog",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "catalog"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"products\": [\n    {\n      \"id\": \"echo-dot\",\n      \"name\": \"Echo Dot\",\n      \"price\": 49.99,\n      \"category\": \"Devices\",\n      \"details\": \"Smart speaker with Alexa\",\n      \"url\": \"https://www.example.com/p/echo-dot\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Report an order line (once per orderId + productId)",
+      "request": {
+        "method": "POST",
+        "description": "POST /api/v1/brand/purchases. Guide: https://credexon-league.onrender.com/developers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/purchases",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "purchases"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"orderId\": \"ORD-10045\",\n  \"productId\": \"echo-dot\",\n  \"externalId\": \"cust-8812\",\n  \"amount\": 49.99\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Check a League coupon code at checkout",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand/coupons. Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/coupons?code=CRX-4A1F9C",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "coupons"
+          ],
+          "query": [
+            {
+              "key": "code",
+              "value": "CRX-4A1F9C"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mark a coupon used (same orderId again is a safe retry)",
+      "request": {
+        "method": "POST",
+        "description": "POST /api/v1/brand/coupons/redeem. Guide: https://credexon-league.onrender.com/developers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/coupons/redeem",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "coupons",
+            "redeem"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"CRX-4A1F9C\",\n  \"orderId\": \"ORD-10045\",\n  \"amount\": 120.5\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "One-time sign-in link for a shopper your store already signed in",
+      "request": {
+        "method": "POST",
+        "description": "POST /api/v1/brand/shoppers/token. Guide: https://credexon-league.onrender.com/developers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/shoppers/token",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "shoppers",
+            "token"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"maya@example.com\",\n  \"externalId\": \"cust-8812\",\n  \"vendorId\": \"vendor-17\",\n  \"adminId\": \"seller-204\",\n  \"metadata\": {\n    \"tier\": \"gold\",\n    \"region\": \"west\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Your contests",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand/contests. Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/contests",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "contests"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Standings of real players",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand/leaderboard. Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/leaderboard?contestId=amazon-league",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "leaderboard"
+          ],
+          "query": [
+            {
+              "key": "contestId",
+              "value": "amazon-league"
+            },
+            {
+              "key": "limit",
+              "value": "20",
+              "disabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Events feed, oldest first, after a cursor",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand/events. Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/events",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "events"
+          ],
+          "query": [
+            {
+              "key": "after",
+              "value": "0",
+              "disabled": true
+            },
+            {
+              "key": "limit",
+              "value": "100",
+              "disabled": true
+            },
+            {
+              "key": "types",
+              "value": "purchase.recorded,coupon.used",
+              "disabled": true,
+              "description": "Comma-separated event types"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Totals for dashboards and invoices",
+      "request": {
+        "method": "GET",
+        "description": "GET /api/v1/brand/stats. Guide: https://credexon-league.onrender.com/developers",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/brand/stats",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "brand",
+            "stats"
+          ]
+        }
+      }
+    }
+  ]
+}
