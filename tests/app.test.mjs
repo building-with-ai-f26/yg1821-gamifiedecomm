@@ -2118,6 +2118,41 @@ test("client context on store sign-in: ids land on that brand's wallet only, sta
   assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-4", externalId: "cust-test", productId })).data.player, false);
   assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "CTX-5", externalId: "cust-1", productId })).data.player, true);
 });
+// Developer guide review fixes: the guide describes these exactly, so pin them.
+test("client API as documented: one purchase identifier with no fallback, non-League couponCode is a 404 that records nothing, admins of any brand can't be signed in", async () => {
+  const key = (await call("/api/admin/api/key/new", {}, admin, "bonobos")).data.key;
+  const productId = (await state(null, "bonobos")).products[0].id;
+  const email = "nofallback@test.local";
+  const t = await v1("POST", "/api/v1/brand/shoppers/token", key, { email, externalId: "nf-1" });
+  assert.equal(t.status, 200, JSON.stringify(t.data));
+  await call("/api/auth/verify", { token: new URL(t.data.url).searchParams.get("token") });
+  // Only the first identifier present is used: an unknown externalId never falls back to a matching email.
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "NF-1", productId, externalId: "nf-unknown", email })).data.player, false);
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "NF-2", productId, email })).data.player, true, "email alone finds the shopper");
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "NF-3", productId, externalId: "nf-1", email: "someone-else@test.local" })).data.player, true, "externalId wins over email");
+  // couponCode that isn't one of this brand's League coupons: 404, and the order line isn't recorded.
+  const before = (await v1("GET", "/api/v1/brand/stats", key)).data.purchases;
+  for (const couponCode of ["SAVE10", "CRX-000000"]) {
+    const r = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "NF-C", productId, email, amount: 10, couponCode });
+    assert.equal(r.status, 404, couponCode); assert.match(r.data.error, /couponCode/);
+  }
+  assert.equal((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "NF-C", productId, email, amount: 10 })).data.duplicate, false, "the refused line was never recorded");
+  assert.equal((await v1("GET", "/api/v1/brand/stats", key)).data.purchases, before + 1);
+  // Sign-in refuses Credexon staff and brand admins of any brand, not only this one's.
+  assert.equal((await call("/api/super/admins/invite", { email: "other-brand-admin@test.local", brandId: "reformation", sendEmail: false }, admin)).status, 200);
+  assert.equal((await v1("POST", "/api/v1/brand/shoppers/token", key, { email: "other-brand-admin@test.local" })).status, 403, "another brand's admin");
+  assert.equal((await v1("POST", "/api/v1/brand/shoppers/token", key, { email: ADMIN })).status, 403, "staff");
+  // The guide says all of this, and no longer calls the events feed a complete record.
+  const html = await (await fetch(BASE + "/developers")).text();
+  assert.match(html, /There is no fallback/);
+  assert.match(html, /brand admin accounts \(of any brand/);
+  assert.match(html, /makes the whole call answer <b>404<\/b>/);
+  assert.match(html, /id="level2-alone"/);
+  assert.doesNotMatch(html, /complete record|still has every event|each one adds to the one before|doesn't need Level 1/);
+  const spec = await (await fetch(BASE + "/openapi.json")).json();
+  assert.match(spec.paths["/brand/purchases"].post.description, /no fallback/);
+  assert.match(spec.paths["/brand/purchases"].post.requestBody.content["application/json"].schema.properties.couponCode.description, /404/);
+});
 // ---------- Backend starter kit (Batch 6): Postman collection and the Node / Python clients ----------
 test("starter kit: /postman.json has one request per /api/v1 endpoint in /openapi.json and is current", async () => {
   const spec = await (await fetch(BASE + "/openapi.json")).json();

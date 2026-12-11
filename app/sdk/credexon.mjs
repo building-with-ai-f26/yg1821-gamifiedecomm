@@ -127,7 +127,10 @@ export class CredexonClient {
   brand() { return this.request("GET", "/brand"); }
   /** PUT /brand/catalog: replace the whole catalog (1–100 products: {id, name, price, category?, details?, emoji?, url?}). */
   syncCatalog(products) { return this.request("PUT", "/brand/catalog", { body: { products } }); }
-  /** POST /brand/purchases: one order line {orderId, productId, and playerId, externalId or email, amount?, couponCode?}. */
+  /** POST /brand/purchases: one order line {orderId, productId, and ONE of playerId, externalId or email, amount?, couponCode?}.
+   *  Only the first identifier present is used (playerId, else externalId, else email), with no fallback. externalId matches
+   *  only shoppers who signed in through a shopperLink that carried it, so without that sign-in send email. couponCode takes
+   *  only League CRX-/WIN- codes: any other code makes the whole call 404 and the line isn't recorded. */
   reportPurchase(line) { return this.request("POST", "/brand/purchases", { body: line }); }
   /** GET /brand/coupons?code=: check a League coupon at checkout. */
   getCoupon(code) { return this.request("GET", "/brand/coupons", { query: { code } }); }

@@ -39,6 +39,9 @@ From the client's 7 integration problems (Dec 11). Each one changes a product or
 - [ ] **Removable "Powered by Credexon League" footer** in the widget (for example a paid white-label option); the Rules link stays.
 - [ ] **Bulk vendor invites and keys**: should bulk import also invite vendor admins (real emails) or issue live keys? Today it creates brands and optional test keys only.
 - [ ] **Sandbox brand** for clients to test sign-in links and webhooks end to end (test keys can't).
+- [ ] **Purchases: fall back to email when externalId matches no one?** Today only the first identifier sent is used (playerId, else externalId, else email), so a Level 1 store that sends externalId for shoppers who never signed in through a store link gets `player: false` even when the email would match. The guide now says to send email without Level 2.
+- [ ] **Sign-in-only live key without losing tap-to-claim?** Any live key sets `storeConnected`, which switches off tap-to-claim purchases and referrals. A Level 2-only brand (live key just for `/brand/shoppers/token`) loses purchase and referral points. Option: a key flag, or `storeConnected` only once the brand has reported a purchase. Referrals have no API at all yet.
+- [ ] **Admin check on store sign-in**: `/brand/shoppers/token` answers 403 for brand admins of any brand, so a brand's key can tell whether an email is an admin somewhere else, and a vendor's own admins can't play their own League through the store. Options: check only this brand's admins, or answer the same way for every admin email.
 
 ## Players and accounts
 - [x] **Real sign-up and login**: email magic link via Brevo (Build 3).

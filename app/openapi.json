@@ -181,7 +181,7 @@
     "/brand/purchases": {
       "post": {
         "summary": "Report an order line (once per orderId + productId)",
-        "description": "Level 1, required for purchase points. One call per paid order line. The shopper is found by playerId, externalId (your own user id, from a sign-in with /brand/shoppers/token) or email, only among your brand's players. Check and redeem coupons first: a coupon already used elsewhere still answers 200 here, with coupon.error. Your first live key switches off tap-to-claim purchases in the League app.",
+        "description": "Level 1, required for purchase points. One call per paid order line. The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only shoppers who signed in through a /brand/shoppers/token link that carried it, so a store without Level 2 sign-in should send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, game code-pool codes) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
         "requestBody": {
           "required": true,
           "content": {
@@ -208,14 +208,14 @@
                     "type": "string",
                     "maxLength": 80,
                     "pattern": "^[A-Za-z0-9_.:@-]{1,80}$",
-                    "description": "Your own user id for the shopper, as sent to /brand/shoppers/token (matched only among your brand's players)"
+                    "description": "Your own user id for the shopper. Matches only shoppers who signed in through a /brand/shoppers/token link that carried it (and only among your brand's players); used instead of email when both are sent, with no fallback"
                   },
                   "amount": {
                     "type": "number"
                   },
                   "couponCode": {
                     "type": "string",
-                    "description": "A League coupon used on this order. A coupon already used on another order still answers 200, with coupon.error: check and redeem it at checkout first"
+                    "description": "A League coupon of your brand (CRX- or WIN- code) used on this order. Only League codes: any other code (your own discount codes, game code-pool codes) makes the whole call 404 and the order line isn't recorded, so leave couponCode out for those. A League coupon already used on another order still answers 200, with coupon.error: check and redeem it at checkout first"
                   }
                 },
                 "required": [
@@ -488,7 +488,7 @@
     "/brand/shoppers/token": {
       "post": {
         "summary": "One-time sign-in link for a shopper your store already signed in",
-        "description": "Level 2, required for shopper sign-in (SSO). Call it from your server when the shopper clicks Play (the embed's data-play-url-endpoint), never at page load: the link works once and lasts 15 minutes, and the shopper taps \"Sign me in\" once. Optional client context externalId, vendorId, adminId (up to 80 of A-Z a-z 0-9 _ . : @ -; whole numbers are taken as text) and metadata is put on the shopper's wallet at your brand when they sign in: each field sent replaces the stored one, fields not sent are kept, metadata is replaced as a whole and {} clears it. It comes back as player.externalId and context on your events and webhooks, and nowhere else. playerId is returned when the shopper already plays at your brand.",
+        "description": "Level 2, required for shopper sign-in (SSO). Call it from your server when the shopper clicks Play (the embed's data-play-url-endpoint), never at page load: the link works once and lasts 15 minutes, and the shopper taps \"Sign me in\" once. Optional client context externalId, vendorId, adminId (up to 80 of A-Z a-z 0-9 _ . : @ -; whole numbers are taken as text) and metadata is put on the shopper's wallet at your brand when they sign in: each field sent replaces the stored one, fields not sent are kept, metadata is replaced as a whole and {} clears it. It comes back as player.externalId and context on your events and webhooks, and nowhere else. playerId is returned when the shopper already plays at your brand. Credexon staff and brand admins of any brand get 403. Sign-in needs a live key, and the first live key switches off tap-to-claim purchases and referrals: without Level 1 purchase reports, purchases and referrals stop earning points.",
         "requestBody": {
           "required": true,
           "content": {
@@ -599,7 +599,7 @@
             }
           },
           "403": {
-            "description": "Admin accounts can't be signed in this way",
+            "description": "Credexon staff and brand admin accounts (of any brand) can't be signed in this way: test with a non-admin shopper email",
             "content": {
               "application/json": {
                 "schema": {

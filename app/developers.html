@@ -64,14 +64,15 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <p>Base URL: <code>https://credexon-league.onrender.com/api/v1</code>. Requests and responses are JSON (UTF-8). Times are Unix milliseconds. Money is in your brand's currency (<code>GET /brand</code> → <code>currency</code>).</p>
 
 <h2 id="levels">Integration levels</h2>
-<p>You don't need all 10 endpoints. Pick the level you want; each one adds to the one before, and you can go live at any level. Most brands start at Level 0 and add Level 1 when they want purchase points.</p>
+<p>You don't need all 10 endpoints. Level 0 (the widget) is the base. Levels 1, 2 and 3 are separate add-ons on top of it: pick the ones you want, in any order, and go live with any mix. Most brands start at Level 0 and add Level 1 when they want purchase points. Adding Level 2 without Level 1 has a cost: see <a href="#level2-alone">below</a>.</p>
 <table><tr><th>Level</th><th>What your shoppers get</th><th>What you build</th></tr>
 <tr><td><span class="tag lvl">Level 0</span><br><b>Widget only</b></td><td>Your contests and leaderboards on your site; Play opens your League, where shoppers sign in with an email code. Reviews, quiz, streaks, ads and the Rewards Shop all work</td><td>No backend and no API key: paste the <a href="#embed">embed snippet</a> and run everything from the admin panel. Shoppers can tap to claim purchases and referrals in the League until you create a live key</td></tr>
 <tr><td><span class="tag lvl">Level 1</span><br><b>Purchases and coupons</b></td><td>Real orders earn contest points; League coupons work at your checkout</td><td>A catalog sync with <b>your own product ids</b>, purchase reports from your order system, and a coupon check and claim at checkout. <a href="#level1-why">Why all three</a></td></tr>
 <tr><td><span class="tag lvl">Level 2</span><br><b>Shopper sign-in and events</b></td><td>Shoppers already signed in to your store play with one tap, no email code</td><td>A small <a href="#play-url-endpoint">play-url endpoint</a> on your site that calls <code>POST /brand/shoppers/token</code>, plus a <a href="#webhooks">webhook receiver</a> or a daily <a href="#events">events poll</a></td></tr>
 <tr><td><span class="tag lvl">Level 3</span><br><b>Reporting</b></td><td>Nothing new for shoppers</td><td>Contests, leaderboards, events and stats in your own dashboards and invoices</td></tr></table>
 
-<h3 id="level-matrix">Which endpoints each level needs</h3>
+<h3 id="level-matrix">Which endpoints each level adds</h3>
+<p class="mut">Each column lists only what that add-on needs. "–" means that add-on doesn't use the endpoint; if you also run another level, you still need that level's endpoints.</p>
 <table><tr><th>Endpoint</th><th>Level&nbsp;0</th><th>Level&nbsp;1</th><th>Level&nbsp;2</th><th>Level&nbsp;3</th></tr>
 <tr><td><span class="ep GET">GET</span><a href="#brand">/brand</a></td><td>–</td><td><span class="tag opt">Optional</span></td><td><span class="tag opt">Optional</span></td><td><span class="tag opt">Optional</span></td></tr>
 <tr><td><span class="ep PUT">PUT</span><a href="#catalog">/brand/catalog</a></td><td>–</td><td><span class="tag req">Required</span></td><td>–</td><td>–</td></tr>
@@ -84,13 +85,14 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td><span class="ep GET">GET</span><a href="#contests">/brand/contests</a></td><td>–</td><td>–</td><td>–</td><td><span class="tag opt">Optional</span></td></tr>
 <tr><td><span class="ep GET">GET</span><a href="#leaderboard">/brand/leaderboard</a></td><td>–</td><td>–</td><td>–</td><td><span class="tag opt">Optional</span></td></tr>
 <tr><td><span class="ep GET">GET</span><a href="#stats">/brand/stats</a></td><td>–</td><td>–</td><td>–</td><td><span class="tag opt">Optional</span></td></tr></table>
-<p class="mut">Level 2 doesn't need Level 1: you can add shopper sign-in to a widget-only setup. Every endpoint's description in <a href="/openapi.json">/openapi.json</a> and the <a href="/postman.json">Postman collection</a> says the same.</p>
+<p class="mut">Every endpoint's description in <a href="/openapi.json">/openapi.json</a> and the <a href="/postman.json">Postman collection</a> names its level the same way.</p>
+<div class="note" id="level2-alone"><b>Level 2 without Level 1: purchases and referrals stop earning points.</b> Shopper sign-in needs a live key, and your brand's <b>first live key, even one used only for sign-in</b>, switches off the League's tap-to-claim purchases and referrals (only your store can prove them). After that, purchases earn points only through <code>POST /brand/purchases</code> (Level 1), and referrals can't be claimed at all: there is no API for them yet. So if you add Level 2 alone, your contests' purchase and referral points stop working; set those to 0 in your contests, or add Level 1 too.</div>
 
 <div class="note" id="level1-why"><b>Why Level 1 needs all three parts.</b>
 <ul style="margin:6px 0 0">
  <li><b>Catalog sync with your own ids.</b> A purchase names a product by id, and only products in the catalog count. Products added by hand in the admin panel get random ids (like <code>p3f9a1c</code>), so a purchase reported with your SKU answers <b>404</b> "productId isn't in your catalog" until you sync. Sync once, then again when products change.</li>
  <li><b>Purchase reports.</b> Only your store can prove an order, so points for buying come only from <code>POST /brand/purchases</code>.</li>
- <li><b>Coupon check and claim before the order is confirmed.</b> You can pass <code>couponCode</code> in the purchase call, but a coupon already used on another order still answers <b>200</b> there, with <code>coupon.error</code>: by then the discount is given. So check the code (<code>GET /brand/coupons</code>) when the shopper enters it, and claim it (<code>POST /brand/coupons/redeem</code> with your <code>orderId</code>) as the last step before confirming the order. See <a href="#checkout">Coupons at checkout</a>.</li>
+ <li><b>Coupon check and claim before the order is confirmed.</b> You can pass <code>couponCode</code> in the purchase call, but a League coupon already used on another order still answers <b>200</b> there, with <code>coupon.error</code>: by then the discount is given. (Only League <code>CRX-</code>/<code>WIN-</code> codes go in <code>couponCode</code>: any other code makes the whole purchase call fail, see <a href="#purchases">purchases</a>.) So check the code (<code>GET /brand/coupons</code>) when the shopper enters it, and claim it (<code>POST /brand/coupons/redeem</code> with your <code>orderId</code>) as the last step before confirming the order. See <a href="#checkout">Coupons at checkout</a>.</li>
 </ul></div>
 
 <h2 id="quickstart">Quickstart</h2>
@@ -105,10 +107,10 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
  <li>In <b>Admin → 🔌 Developers</b>, click <b>+ Test key</b>. Copy the key: it is shown once. Keep it on your server.</li>
  <li>Check it works:
 <pre><code>curl https://credexon-league.onrender.com/api/v1/brand -H "Authorization: Bearer $CREDEXON_KEY"</code></pre></li>
- <li><b>Level 1:</b> send your catalog with <code>PUT /brand/catalog</code> (your own product ids), wire <code>GET /brand/coupons</code> and <code>POST /brand/coupons/redeem</code> into checkout, and <code>POST /brand/purchases</code> into your order system. Test keys answer exactly like live keys but change nothing, and say <code>"test": true</code>.</li>
- <li><b>Level 2:</b> add the <a href="#play-url-endpoint">play-url endpoint</a> and <code>data-play-url-endpoint</code> on the embed; then set a webhook URL and click <b>Send a test event</b> (or poll <code>GET /brand/events</code>). Sign-in itself needs a live key: a test key returns your League page, not a sign-in link.</li>
+ <li><b>Level 1:</b> send your catalog with <code>PUT /brand/catalog</code> (your own product ids), wire <code>GET /brand/coupons</code> and <code>POST /brand/coupons/redeem</code> into checkout, and <code>POST /brand/purchases</code> into your order system (say who bought with <code>email</code>, unless you also run Level 2: see <a href="#purchases">purchases</a>). Test keys answer exactly like live keys but change nothing, and say <code>"test": true</code>.</li>
+ <li><b>Level 2:</b> add the <a href="#play-url-endpoint">play-url endpoint</a> and <code>data-play-url-endpoint</code> on the embed; then set a webhook URL and click <b>Send a test event</b> (or poll <code>GET /brand/events</code>). Sign-in itself needs a live key: a test key returns your League page, not a sign-in link. That live key switches off tap-to-claim purchases and referrals, so without Level 1 those stop earning points (<a href="#level2-alone">why</a>).</li>
  <li><b>Level 3:</b> read contests, leaderboards, events and stats wherever you report.</li>
- <li>Work through the <a href="#checklist">go-live checklist</a> for your level, then create a <b>live key</b>. Your first live key switches off tap-to-claim purchases in the League, so create it when purchase reporting is ready.</li>
+ <li>Work through the <a href="#checklist">go-live checklist</a> for your level, then create a <b>live key</b>. Your first live key, whatever you use it for, switches off tap-to-claim purchases and referrals in the League, so create it when purchase reporting is ready (or accept that purchases and referrals stop earning points: <a href="#level2-alone">Level 2 alone</a>).</li>
 </ol>
 <p class="mut">The <a href="#starter-kit">starter kit</a> (Postman collection, Node and Python clients) saves most of the typing.</p>
 
@@ -126,8 +128,8 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td>200</td><td>OK</td><td>–</td></tr>
 <tr><td>400</td><td>Something in the request is wrong; <code>error</code> says what</td><td>No, fix the request</td></tr>
 <tr><td>401</td><td>Missing, wrong or revoked API key</td><td>No</td></tr>
-<tr><td>403</td><td>Not allowed (for example signing in an admin account)</td><td>No</td></tr>
-<tr><td>404</td><td>The product, coupon or contest isn't in your brand</td><td>No</td></tr>
+<tr><td>403</td><td>Not allowed (for example signing in a Credexon staff or brand admin account, of any brand)</td><td>No</td></tr>
+<tr><td>404</td><td>The product, coupon or contest isn't in your brand (including a <code>couponCode</code> in a purchase that isn't one of your League coupons)</td><td>No</td></tr>
 <tr><td>409</td><td>Conflict: a coupon already used on another order, or an <code>externalId</code> another of your players has</td><td>No</td></tr>
 <tr><td>415</td><td>Send <code>Content-Type: application/json</code> with a body</td><td>No</td></tr>
 <tr><td>429</td><td>Over 120 calls a minute for your brand</td><td>Yes, after <code>Retry-After</code> seconds</td></tr>
@@ -165,19 +167,23 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <table><tr><th>Field</th><th>Type</th><th></th></tr>
 <tr><td><code>orderId</code></td><td>string</td><td>Required. Your order id. Counts once per <code>orderId</code> + <code>productId</code></td></tr>
 <tr><td><code>productId</code></td><td>string</td><td>Required. A product id from your <a href="#catalog">synced catalog</a> (404 otherwise)</td></tr>
-<tr><td><code>externalId</code></td><td>string</td><td>Your own user id for the shopper, as sent to <a href="#signin"><code>/brand/shoppers/token</code></a>. The best way to say who bought</td></tr>
-<tr><td><code>email</code></td><td>string</td><td>The shopper's email, verified by your store</td></tr>
+<tr><td><code>email</code></td><td>string</td><td>The shopper's email, verified by your store. The way to say who bought if you don't run <a href="#sso">Level 2 sign-in</a></td></tr>
+<tr><td><code>externalId</code></td><td>string</td><td>Your own user id for the shopper. It matches only shoppers who signed in through a <a href="#signin"><code>/brand/shoppers/token</code></a> link that carried it (Level 2); the best way to say who bought once you run Level 2</td></tr>
 <tr><td><code>playerId</code></td><td>string</td><td>A <code>plr_…</code> id from an event, a coupon or the <code>crx_pid</code> on a League link (<a href="#limits">editable by the shopper</a>, so prefer <code>externalId</code> or <code>email</code>)</td></tr>
 <tr><td><code>amount</code></td><td>number</td><td>Optional. The line's value after discounts, in your currency</td></tr>
-<tr><td><code>couponCode</code></td><td>string</td><td>Optional. A League coupon used on this order, to link it to the order. Claim it at checkout first (<a href="#checkout">why</a>)</td></tr></table>
-<p>Send one of <code>externalId</code>, <code>email</code> or <code>playerId</code> (checked in that order: <code>playerId</code>, then <code>externalId</code>, then <code>email</code>). Each is matched only among <b>your brand's</b> players.</p>
+<tr><td><code>couponCode</code></td><td>string</td><td>Optional. A League coupon of your brand (<code>CRX-</code> or <code>WIN-</code> code) used on this order, to link it to the order. Claim it at checkout first (<a href="#checkout">why</a>). <b>Only League codes:</b> any other code, such as your own discount codes or codes from a code pool you uploaded for games, makes the whole call answer <b>404</b> and the order line is not recorded and earns no points. Leave <code>couponCode</code> out for those</td></tr></table>
+<p><b>Who bought: send one identifier.</b> Only the first one present is used, in this order: <code>playerId</code>, else <code>externalId</code>, else <code>email</code>. There is no fallback: if you send <code>externalId</code> and <code>email</code> and the <code>externalId</code> matches no one, the email is never tried and the answer is <code>player: false</code> (no points). Each is matched only among <b>your brand's</b> players.</p>
+<ul>
+ <li><b>Level 1 only (no Level 2 sign-in):</b> send <code>email</code>. Your <code>externalId</code> is unknown to us until a shopper signs in through a <code>/brand/shoppers/token</code> link that carried it, so it would match no one.</li>
+ <li><b>With Level 2:</b> send <code>externalId</code> for shoppers who signed in that way; send <code>email</code> for everyone else.</li>
+</ul>
 <pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/purchases \
   -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
-  -d '{"orderId":"ORD-10045","productId":"echo-dot","externalId":"cust-8812","amount":39.99,"couponCode":"CRX-4A1F9C"}'</code></pre>
+  -d '{"orderId":"ORD-10045","productId":"echo-dot","email":"maya@example.com","amount":39.99,"couponCode":"CRX-4A1F9C"}'</code></pre>
 <pre><code>{ "ok": true, "duplicate": false, "player": true,
   "credited": [ { "contestId": "amazon-league", "points": 100 } ],
   "coupon": { "code": "CRX-4A1F9C", "status": "used", "orderId": "ORD-10045", "duplicate": true, … } }</code></pre>
-<p class="mut"><code>player: false</code>: none of your players matches; the order still counts in your stats. <code>duplicate: true</code>: this order line was already reported, nothing changed. <code>coupon.error</code> (still a 200): the coupon couldn't be redeemed, for example because it was used on another order.</p>
+<p class="mut"><code>player: false</code>: none of your players matches; the order still counts in your stats. <code>duplicate: true</code>: this order line was already reported, nothing changed. <code>coupon.error</code> (still a 200): a League coupon of your brand couldn't be redeemed, for example because it was used on another order. A <code>couponCode</code> that isn't one of your League coupons at all is a <b>404</b>, and nothing is recorded.</p>
 
 <h2 id="checkout">Coupons at checkout <span class="tag req">Level 1: required if you accept League coupons</span></h2>
 <p>Players get League coupons from the Rewards Shop (<code>CRX-</code> codes, paid with coins) and as contest prizes and instant-game wins (<code>WIN-</code> codes). The safe flow:</p>
@@ -186,10 +192,10 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
  <li>As the last step before confirming the order: <code>POST /brand/coupons/redeem</code> with the code, your <code>orderId</code> and the amount. 200 = yours; 409 = used on another order in the meantime, so remove the discount.</li>
  <li>Report the order lines with <code>POST /brand/purchases</code>. Sending the same <code>couponCode</code> and <code>orderId</code> there is a harmless duplicate.</li>
 </ol>
-<div class="note">Don't rely on <code>couponCode</code> in the purchase call alone: the purchase is reported after the order is placed, and a coupon used elsewhere answers 200 with <code>coupon.error</code>, too late to refuse the discount. There is no un-redeem yet: if an order is cancelled, handle it on your side.</div>
+<div class="note">Don't rely on <code>couponCode</code> in the purchase call alone: the purchase is reported after the order is placed, and a League coupon used elsewhere answers 200 with <code>coupon.error</code>, too late to refuse the discount. Pass only League <code>CRX-</code>/<code>WIN-</code> codes there: any other code (yours, or a code-pool code from a game) makes the purchase call a 404 and the order line isn't recorded. There is no un-redeem yet: if an order is cancelled, handle it on your side.</div>
 
 <h3 id="coupon-check"><span class="ep GET">GET</span>/brand/coupons?code=…</h3>
-<p>Only your brand's coupons are found; codes are not case-sensitive. <code>source</code> is <code>shop</code>, <code>prize</code> or <code>game</code>. A game coupon that uses a code pool you uploaded carries your own code instead, which you check in your store as usual.</p>
+<p>Only your brand's coupons are found; codes are not case-sensitive. <code>source</code> is <code>shop</code>, <code>prize</code> or <code>game</code>. A game coupon that uses a code pool you uploaded carries your own code instead, which you check in your store as usual (and leave out of <code>couponCode</code> when you report the purchase).</p>
 <pre><code>{ "code": "CRX-4A1F9C", "valid": true, "status": "issued", "source": "shop", "reward": "20% off coupon",
   "coins": 600, "issuedAt": 1765300000000, "usedAt": null, "orderId": null,
   "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812" } }</code></pre>
@@ -229,7 +235,7 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
 <h3 id="signin"><span class="ep POST">POST</span>/brand/shoppers/token</h3>
 <p>Server to server. Only ask for a link for a shopper your store has signed in and whose email you verified.</p>
 <table><tr><th>Field</th><th>Type</th><th></th></tr>
-<tr><td><code>email</code></td><td>string</td><td>Required. The shopper's verified email. Credexon admin accounts can't be signed in this way (403)</td></tr>
+<tr><td><code>email</code></td><td>string</td><td>Required. The shopper's verified email. Credexon staff accounts and brand admin accounts (of any brand, yours included) can't be signed in this way: 403. Test with a shopper email that isn't an admin anywhere</td></tr>
 <tr><td><code>externalId</code></td><td>string</td><td>Optional. Your own user id for the shopper. Then you can report <a href="#purchases">purchases</a> by <code>externalId</code>. Must be unique among your players (409 if another of your players has it)</td></tr>
 <tr><td><code>vendorId</code></td><td>string</td><td>Optional. Your id for the vendor or store the shopper came from</td></tr>
 <tr><td><code>adminId</code></td><td>string</td><td>Optional. Your id for the admin, seller or agent behind the shopper</td></tr>
@@ -335,7 +341,7 @@ const pid = new URLSearchParams(location.search).get("crx_pid");
 if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_pid", pid); // send it with the order to your server</code></pre>
 
 <h2 id="events"><span class="ep GET">GET</span>/brand/events?after=0&amp;limit=100 <span class="tag req">Level 2: this or webhooks</span></h2>
-<p>Every event for your brand, oldest first. Save <code>next</code> and pass it as <code>after</code> on your next call to get only new events; repeat while <code>hasMore</code> is true. Filter with <code>types=coupon.used,purchase.recorded</code>. This is the complete record: use it to back-fill or to catch anything a webhook missed.</p>
+<p>Every event for your brand, oldest first. Save <code>next</code> and pass it as <code>after</code> on your next call to get only new events; repeat while <code>hasMore</code> is true. Filter with <code>types=coupon.used,purchase.recorded</code>. This is the record of <b>recent</b> events (the newest 50,000 across all brands; older ones are gone from the API): use it to catch anything a webhook missed, and poll at least daily.</p>
 <pre><code>{ "events": [
     { "id": "evt_1042", "seq": 1042, "type": "coupon.used", "created": 1765300100000,
       "brandId": "amazon", "brandExternalId": "vendor-17",
@@ -572,7 +578,8 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
 <ol>
  <li>Catalog synced with your own product ids (and <code>url</code> for products you sell online), plus a job to re-sync when products change.</li>
  <li>Checkout checks League coupons and claims them with the <code>orderId</code> before the order is confirmed; a 409 removes the discount.</li>
- <li>Order system reports paid order lines with <code>amount</code> and <code>externalId</code> or <code>email</code> (or <code>playerId</code>); refunds and cancellations are handled on your side.</li>
+ <li>Order system reports paid order lines with <code>amount</code> and one identifier: <code>email</code> (Level 1 only), or <code>externalId</code> for shoppers who signed in through Level 2 (only the first identifier sent is used, with no fallback); refunds and cancellations are handled on your side.</li>
+ <li><code>couponCode</code> is sent only for League <code>CRX-</code>/<code>WIN-</code> codes; your own discount codes and game code-pool codes are left out (they make the call 404 and the line isn't recorded).</li>
  <li>Calls retry on 429 and 5xx with backoff.</li>
  <li>Tested end to end with a test key; live key stored as a secret; test key revoked if no longer needed. Your first live key switches off tap-to-claim purchases in the League.</li>
 </ol>
@@ -580,7 +587,8 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
 <ol>
  <li>Play-url endpoint on your own origin: uses your session (never the request body), refuses other origins and non-JSON, answers within 8 seconds with <code>Cache-Control: no-store</code>, and only for shoppers with a verified email.</li>
  <li><code>data-play-url-endpoint</code> (or <code>setPlayUrlProvider</code>) on the embed; no sign-in link rendered into a cached page.</li>
- <li>Tried with a live key: Play → "Sign me in" → the right contest, and your <code>externalId</code> shows up on the next event.</li>
+ <li>Tried with a live key and a shopper email that isn't a Credexon staff or brand admin account anywhere (those get 403): Play → "Sign me in" → the right contest, and your <code>externalId</code> shows up on the next event.</li>
+ <li>If you run Level 2 without Level 1: purchase and referral points set to 0 in your contests, since your live key switches off tap-to-claim (<a href="#level2-alone">why</a>).</li>
  <li>Webhook endpoint verifies signatures, answers fast and ignores repeats; or a job polls the events feed at least daily.</li>
 </ol>
 <h3>Level 3: reporting</h3>
@@ -593,8 +601,10 @@ ok = verify_webhook(os.environ["CREDEXON_WEBHOOK_SECRET"], raw_body, headers.get
 <tr><td>Rate limit</td><td>120 calls a minute per brand; 429 with <code>Retry-After</code> above that</td></tr>
 <tr><td>Catalog</td><td>100 products, because every product goes into the AI quiz prompt (cost and question quality). Orders for products outside the catalog answer 404 and aren't counted</td></tr>
 <tr><td>Events feed</td><td>Newest 50,000 events <b>across all brands</b>, not per brand: poll at least daily, and use webhooks for anything urgent</td></tr>
-<tr><td>Webhook retries</td><td>Kept in memory: a server restart drops pending retries (the events feed still has every event)</td></tr>
-<tr><td>First live key</td><td>Switches off tap-to-claim purchases and referrals in the League app for your brand, since only your store can prove them. Create it when purchase reporting is ready</td></tr>
+<tr><td>Webhook retries</td><td>Kept in memory: a server restart drops pending retries (the events feed still has the event while it is among the newest 50,000)</td></tr>
+<tr><td>First live key</td><td>Switches off tap-to-claim purchases and referrals in the League app for your brand, since only your store can prove them, even when the key is used only for sign-in. Purchases then earn points only through <code>POST /brand/purchases</code>, and referrals can't be claimed at all (no API for them yet). Create it when purchase reporting is ready</td></tr>
+<tr><td>Purchase identifier</td><td>Only the first of <code>playerId</code>, <code>externalId</code>, <code>email</code> is used, with no fallback; <code>externalId</code> matches only shoppers who signed in through a link that carried it</td></tr>
+<tr><td>Admin emails and sign-in</td><td><code>/brand/shoppers/token</code> answers 403 for Credexon staff and for brand admins of any brand, so a vendor's own admins can't be signed in as shoppers</td></tr>
 <tr><td><code>crx_pid</code></td><td>Comes from a URL, so a shopper can edit it and claim someone else's points. Prefer <code>email</code> or <code>externalId</code> from your own sign-in</td></tr>
 <tr><td>Coupons</td><td>No un-redeem: claim as the last step before confirming the order</td></tr>
 <tr><td>Test keys</td><td>Change nothing and send no events; the sign-in call returns your League page, not a sign-in link</td></tr>
