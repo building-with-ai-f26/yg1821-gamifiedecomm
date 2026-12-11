@@ -802,6 +802,33 @@ test("client API: a purchase by email finds only this brand's players, even on a
   assert.equal((await v1("POST", "/api/v1/brand/purchases", nikeKey, { orderId: "N-1", email, productId: nikeProduct })).data.player, true);
   assert.equal((await state(store)).me.stats.purchases, before.stats.purchases + 1);
 });
+test("a store session sees only its own brand's stats and done actions, never what the shopper did at other brands (review fix)", async () => {
+  const email = "twobrands@test.local";
+  const normal = await player(email); // the shopper's own sign-in: plays at Bonobos only
+  const bon = await state(normal, "bonobos");
+  const bonId = bon.contests.find((c) => c.status === "live" && c.entry.type === "free" && c.scoring.rating > 0).id;
+  const bonProduct = bon.products[0].id;
+  assert.equal((await call("/api/join", { contestId: bonId }, normal, "bonobos")).status, 200);
+  assert.equal((await call("/api/action", { type: "rating", productId: bonProduct, stars: 5 }, normal, "bonobos")).status, 200);
+  const atBonobos = (await state(normal, "bonobos")).me;
+  assert.equal(atBonobos.done[`rating:${bonProduct}`], 1, "Bonobos' own page still shows it");
+  assert.ok(atBonobos.stats.contestsJoined >= 1 && atBonobos.stats.ratings >= 1 && atBonobos.stats.pointsEarned > 0);
+  // Reformation mints a store sign-in link for the same email and opens it itself.
+  const opened = Date.now();
+  const store = await storeSession((await call("/api/admin/api/key/new", {}, admin, "reformation")).data.key, email);
+  const m = (await state(store)).me;
+  assert.deepEqual(m.done, {}, "no other brand's product keys");
+  assert.equal(m.stats.contestsJoined, 0); assert.equal(m.stats.ratings, 0); assert.equal(m.stats.pointsEarned, 0); assert.equal(m.stats.quizPlays, 0);
+  assert.equal(m.stats.coinsEarned, m.coins, "only this brand's welcome coins");
+  assert.ok(m.createdAt >= opened - 1000, "'playing since' is when this brand's wallet opened, not the account");
+  // The brand admin's player list shows this brand's numbers only, too.
+  const row = (await call("/api/admin/overview", null, admin, "reformation")).data.users.find((u) => u.email === email);
+  assert.equal(row.contests, 0); assert.equal(row.ratings, 0); assert.equal(row.contestsJoined, 0); assert.equal(row.pointsEarned, 0);
+  // Bonobos' page still shows everything done there.
+  const again = (await state(normal, "bonobos")).me;
+  assert.equal(again.stats.ratings, atBonobos.stats.ratings); assert.equal(again.stats.contestsJoined, atBonobos.stats.contestsJoined);
+  assert.equal(again.done[`rating:${bonProduct}`], 1);
+});
 test("client API: webhook URL must be public https; signatures verify", async () => {
   assert.equal((await call("/api/admin/api/webhook", { url: "http://example.com/hook" }, admin, "amazon")).status, 400);
   assert.equal((await call("/api/admin/api/webhook", { url: "https://10.0.0.5/hook" }, admin, "amazon")).status, 400);
@@ -952,6 +979,9 @@ test("super admin: plan, monthly usage and health counts; pausing a brand stops 
     assert.equal(st.data.brand.paused, true);
     for (const [path, body] of [["/api/join", { contestId: demoId }], ["/api/action", { action: "review", productId: "x" }], ["/api/quiz/start", { contestId: quizId }], ["/api/checkin", {}], ["/api/redeem", { itemId: "x" }], ["/api/games/play", { game: "spin" }]])
       assert.equal((await call(path, body, alice, "glowcart")).status, 423, path);
+    // Naming another brand in X-Brand doesn't get round the pause: join and quiz start check the contest's own brand (review fix).
+    for (const [path, body] of [["/api/join", { contestId: demoId }], ["/api/quiz/start", { contestId: quizId }]])
+      assert.equal((await call(path, body, alice, "apple")).status, 423, `${path} with X-Brand apple`);
     const other = await call("/api/state", null, alice, "apple");
     assert.equal(other.data.brand.paused, false, "other brands keep running");
     const row = (await call("/api/super/overview", null, admin)).data.brands.find((b) => b.id === "glowcart");

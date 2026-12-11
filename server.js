@@ -447,6 +447,7 @@ function scoreQuiz(u, qz, how = "finished") {
   const points = c.status === "live" ? correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0) : 0;
   if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`, "quiz");
   u.stats.quizCorrect += correct;
+  if (j) j.correct = (j.correct ?? j.bestQuiz ?? 0) + correct; // this contest's right answers (brand stats); before Dec 11 only the best play was kept
   if (j) j.bestQuiz = Math.max(j.bestQuiz ?? 0, correct);
   log("quiz_completed", { user: u.key, contestId: c.id, correct, total, points, ...(how !== "finished" ? { how } : {}) });
   return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - (j?.plays || 0) };
@@ -476,6 +477,11 @@ function checkScope(ctx, brandId) {
 }
 // Player routes look contests up through this (never bare contestById), so a store session can't reach another brand's contest.
 const playerContest = (ctx, id) => { const c = contestById(id); checkScope(ctx, c.brandId); return c; };
+// A paused brand refuses new play (PAUSED_BLOCKS checks the page's brand). Routes that take the brand from a contest id
+// check that contest's brand too, so X-Brand naming another brand can't get round the pause (Dec 11 review).
+function refusePaused(B) {
+  if (B?.paused) fail(423, `${B.name}'s League is paused for now. Your points and coins are safe.`);
+}
 // Two kinds of admin (Dec 10): Credexon staff (ADMIN_EMAILS, every brand) and brand admins, invited per brand by a
 // super admin and stored in db.brandAdmins (email -> { brands, passwordHash?, invitedAt, invitedBy }).
 const isStaff = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
@@ -513,7 +519,7 @@ function walletOf(u, B) {
   u.wallets ??= {};
   if (!u.wallets[B.id]) {
     markUser(u);
-    u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [] };
+    u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [], openedAt: Date.now() };
     indexUser(u);
     moveCoins(u, B, WELCOME_COINS, "welcome", "Welcome bonus");
     log("wallet_opened", { user: u.key, brandId: B.id, coins: WELCOME_COINS });
@@ -677,16 +683,39 @@ function credit(u, c, points, reason, kind) {
   u.stats.pointsEarned += points;
   log("points", { user: u.key, contestId: c.id, points, reason });
 }
+// What the player did at one brand, for that brand's page. A brand's store can open a session for any shopper email
+// (client API sign-in link), so the page must never show what the shopper did at other brands (Dec 11 review).
+// u.stats (all brands) stays for staff totals. A player whose activity is all at this brand gets u.stats as before;
+// otherwise each number comes from this brand's contests, products, coin history, store orders and ads.
+function playerAtBrand(u, B) {
+  const W = u.wallets?.[B.id] || { history: [] };
+  const ids = new Set(B.products.map((p) => p.id));
+  const done = Object.fromEntries(Object.entries(u.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
+  const joined = Object.entries(u.joined).filter(([id]) => db.contests.find((c) => c.id === id)?.brandId === B.id).map(([, j]) => j);
+  const onlyHere = Object.keys(u.wallets || {}).every((id) => id === B.id) && joined.length === Object.keys(u.joined).length
+    && Object.keys(done).length === Object.keys(u.done || {}).length;
+  if (onlyHere) return { stats: u.stats, done, since: u.createdAt };
+  const sum = (f) => joined.reduce((s, j) => s + (f(j) || 0), 0);
+  const times = (type) => Object.entries(done).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
+  const coins = W.history.map((h) => h.coins || 0);
+  const stats = {
+    quizPlays: sum((j) => j.plays), quizCorrect: sum((j) => j.correct ?? j.bestQuiz), // bestQuiz: plays from before j.correct was kept
+    reviews: times("review"), ratings: times("rating"), referrals: times("referral"), purchases: times("purchase") + (W.orders?.length || 0),
+    pointsEarned: sum((j) => j.points), contestsJoined: joined.length, adsWatched: W.adsWatched || 0,
+    coinsEarned: coins.filter((n) => n > 0).reduce((s, n) => s + n, 0), coinsSpent: -coins.filter((n) => n < 0).reduce((s, n) => s + n, 0),
+  };
+  return { stats, done, since: W.openedAt ?? W.history.at(-1)?.t ?? null };
+}
 function publicUser(u, B) {
   if (!u) return null;
-  const W = walletOf(u, B);
+  const W = walletOf(u, B), here = playerAtBrand(u, B);
   const joined = Object.fromEntries(Object.entries(u.joined).flatMap(([id, j]) => {
     const c = db.contests.find((x) => x.id === id);
     return c && c.brandId === B.id ? [[id, { ...j, rank: rankIn(c, u), ...(u.quizzes?.[id] ? { openQuiz: true } : {}) }]] : [];
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
   // The internal user key is never sent: the page uses the per-brand player id (pid), the same id the client API shows.
-  return { pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: u.createdAt, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: u.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: u.done, history: W.history.slice(0, 50) };
+  return { pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: here.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -1215,7 +1244,9 @@ const routes = {
   },
 
   "POST /api/join": (_, b, ctx) => {
-    const u = requireUser(ctx), c = playerContest(ctx, b.contestId), B = brandOf(c), W = walletOf(u, B);
+    const u = requireUser(ctx), c = playerContest(ctx, b.contestId), B = brandOf(c);
+    refusePaused(B); // the contest's brand, whatever brand the page named
+    const W = walletOf(u, B);
     if (c.status !== "live") fail(400, "This contest has ended");
     if (u.joined[c.id]) return publicUser(u, B);
     if (activeJoins(u, B).length >= MAX_ACTIVE_CONTESTS) fail(400, `You can be in at most ${MAX_ACTIVE_CONTESTS} live contests at a time`);
@@ -1282,6 +1313,7 @@ const routes = {
 
   "POST /api/quiz/start": async (_, b, ctx) => {
     const u = requireUser(ctx), c = playerContest(ctx, b.contestId);
+    refusePaused(brandOf(c)); // the contest's brand, whatever brand the page named
     closeOldQuizzes(u);
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
@@ -1402,6 +1434,7 @@ const routes = {
     v.done = true;
     W.ads.count++;
     u.stats.adsWatched = (u.stats.adsWatched || 0) + 1;
+    W.adsWatched = (W.adsWatched || 0) + 1; // this brand's count (brand stats)
     ad.stats.completions++;
     const credited = [];
     for (const id of activeJoins(u, B)) {
@@ -1861,7 +1894,8 @@ Object.assign(routes, {
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: ce.filter((e) => e.type === "quiz_started" && e.source === "pool").length },
         };
       }),
-      users: users.map((u) => ({ name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...u.stats, joinedAt: u.createdAt, lastSeen: lastSeen[u.key] || u.createdAt }))
+      // This brand's stats only: a brand admin never sees what the player did at other brands.
+      users: users.map((u) => { const here = playerAtBrand(u, B), since = here.since ?? u.createdAt; return { name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...here.stats, joinedAt: since, lastSeen: lastSeen[u.key] || since }; })
         .sort((a, b) => b.pointsEarned - a.pointsEarned),
       products: routes["GET /api/state"]({}, {}, { brand: B }).products,
       shop: B.shop,
@@ -2380,7 +2414,7 @@ const server = http.createServer(async (req, res) => {
         ctx.brand = B; ctx.apiKey = k.id; ctx.apiTest = Boolean(k.test);
         B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 };
       }
-      if (ctx.brand?.paused && PAUSED_BLOCKS.has(`${req.method} ${url.pathname}`)) fail(423, `${ctx.brand.name}'s League is paused for now. Your points and coins are safe.`);
+      if (PAUSED_BLOCKS.has(`${req.method} ${url.pathname}`)) refusePaused(ctx.brand);
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : {};
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
