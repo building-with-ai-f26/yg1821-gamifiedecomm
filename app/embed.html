@@ -2,19 +2,27 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Credexon League</title>
 <style>
-:root{--bg:transparent;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--acc:#7c5cff;--acc-txt:#fff;--btn:#ffc24b;--btn-txt:#241700;--font:system-ui,-apple-system,Segoe UI,sans-serif;--head:var(--font);--hcase:none;--r:14px;--btnr:10px}
-*{box-sizing:border-box}html,body{margin:0;background:transparent}
-body{color:var(--txt);font-family:var(--font);font-size:14px;padding:2px}
+:root{--bg:transparent;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--field:transparent;--acc:#7c5cff;--acc-txt:#fff;--btn:#ffc24b;--btn-txt:#241700;--font:system-ui,-apple-system,Segoe UI,sans-serif;--head:var(--font);--hcase:none;--r:14px;--btnr:10px}
+*{box-sizing:border-box}html{margin:0;background:transparent}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--font);font-size:14px;padding:2px}
+[data-boxed] body{padding:12px;border-radius:var(--r)}
 .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
 h2,h3{font-family:var(--head);text-transform:var(--hcase);margin:0}h2{font-size:18px}h3{font-size:16px}
 .mut{color:var(--mut)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;display:flex;flex-direction:column;gap:8px}
 .tag{display:inline-block;background:var(--acc);color:var(--acc-txt);border-radius:999px;padding:2px 9px;font-size:11px;font-weight:700;align-self:flex-start}
-table{width:100%;border-collapse:collapse;font-size:13px}td{padding:4px 2px;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-weight:700}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;background:var(--field);border-radius:calc(var(--r) / 2)}td{padding:4px 2px;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-weight:700}
+[data-field] td{padding:4px 8px}[data-field] tr:last-child td{border-bottom:0}
 .btn{display:block;text-align:center;text-decoration:none;background:var(--btn);color:var(--btn-txt);border-radius:var(--btnr);padding:10px 14px;font-weight:800;margin-top:auto}
 .foot{font-size:11px;margin-top:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.foot a{color:var(--mut)}
+.foot a{color:var(--mut)}#list p a{color:var(--txt)}
+/* data-layout="compact": the contest cards only (no title row, description or games card), tighter and smaller. */
+[data-layout=compact] .top,[data-layout=compact] .desc{display:none}
+[data-layout=compact] .grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}
+[data-layout=compact] .card{padding:10px;gap:5px}[data-layout=compact] h3{font-size:14px}
+[data-layout=compact] .card>.mut,[data-layout=compact] table{font-size:12px}[data-layout=compact] td{padding:2px 1px}
+[data-layout=compact] .btn{padding:7px 10px}
 </style></head><body>
 <div class="top"><h2 id="title">Play &amp; win</h2><span class="mut" id="sub"></span></div>
 <div class="grid" id="list"><p class="mut">Loading contests…</p></div>
@@ -30,6 +38,19 @@ const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || "").replace(/[^a-z0-9.-]/gi, "").slice(0, 80);
 const framed = parent !== window;
 const openMode = params.get("open") === "popup" ? "popup" : "tab"; // embed.js data-open; anything else is a tab
+// Look and layout (Batch 5c), from embed.js data-mode, data-layout, data-contest and data-rows. The host page writes this
+// address, so each value is checked against a fixed list or range here; anything else is ignored (the default is used).
+const opt = (() => {
+  const one = (k, ok) => (ok.includes(params.get(k)) ? params.get(k) : ok[0]);
+  const rows = params.get("rows") || "", contest = params.get("contest") || "";
+  return {
+    mode: one("mode", ["auto", "light", "dark"]), // auto: the brand's own look
+    layout: one("layout", ["full", "compact"]), // compact: the contest cards only, smaller
+    contest: /^[A-Za-z0-9_-]{1,64}$/.test(contest) ? contest : "", // only this contest
+    rows: /^\d{1,2}$/.test(rows) && +rows >= 3 && +rows <= 20 ? +rows : 3, // leaderboard rows per contest
+  };
+})();
+if (opt.layout === "compact") document.documentElement.dataset.layout = "compact";
 // The host page's origin. embed.js says it (?origin=); the browser's own view (ancestorOrigins, else the referrer) wins
 // when it has one, and a mismatch means "unknown". Messages that could lead to a sign-in go only to this exact origin
 // (the browser drops them if the parent is anyone else) and are accepted only from it.
@@ -128,14 +149,30 @@ function play(e, a) {
   pending.set(rid, done);
   parent.postMessage({ source: "credexon", type: "play_request", brand: slug, contestId, rid }, hostOrigin);
 }
+// Brand look (admin → Brand look; the server keeps only #rrggbb colours and listed choices, checked again here).
+// data-mode "auto" uses the brand's own colours: page background (--bg; the widget then gets padding and rounded
+// corners), cards, lines, text and the leaderboard panel (--field). "light" or "dark" keeps the brand's accent and button
+// colours, fonts and shapes but uses the built-in light or dark surfaces on a transparent background, to match the host page.
+const SURFACES = {
+  dark: { bg: "transparent", card: "#1b1e38", line: "#2b2f57", txt: "#f1f2fb", mut: "#9599c2", field: "transparent" },
+  light: { bg: "transparent", card: "#ffffff", line: "#e3e3e8", txt: "#1d1d1f", mut: "#6e6e73", field: "transparent" },
+};
 function theme(t = {}) {
-  const r = document.documentElement.style, F = { system: '-apple-system,system-ui,sans-serif', arial: "Arial,Helvetica,sans-serif", helvetica: '"Helvetica Neue",Helvetica,Arial,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: "Menlo,monospace" };
-  const map = { card: "--card", line: "--line", txt: "--txt", mut: "--mut", acc: "--acc", accTxt: "--acc-txt", btn: "--btn", btnTxt: "--btn-txt" };
-  for (const [k, v] of Object.entries(map)) if (t[k]) r.setProperty(v, t[k]);
-  if (t.mode === "light" && !t.card) { r.setProperty("--card", "#fff"); r.setProperty("--txt", "#1d1d1f"); r.setProperty("--line", "#e3e3e8"); r.setProperty("--mut", "#6e6e73"); }
-  if (F[t.font]) r.setProperty("--font", F[t.font]);
-  if (F[t.head]) r.setProperty("--head", F[t.head]);
-  if (t.hcase === "upper") r.setProperty("--hcase", "uppercase");
+  const root = document.documentElement, r = root.style, F = { system: '-apple-system,system-ui,sans-serif', arial: "Arial,Helvetica,sans-serif", helvetica: '"Helvetica Neue",Helvetica,Arial,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: "Menlo,monospace" };
+  const hex = (k) => (/^#[0-9a-f]{6}$/i.test(t[k] || "") ? t[k] : "");
+  const own = opt.mode === "auto", base = SURFACES[own ? (t.mode === "light" ? "light" : "dark") : opt.mode];
+  const surface = {};
+  for (const k of Object.keys(base)) surface[k] = (own && hex(k)) || base[k];
+  r.setProperty("--bg", surface.bg); r.setProperty("--card", surface.card); r.setProperty("--line", surface.line);
+  r.setProperty("--txt", surface.txt); r.setProperty("--mut", surface.mut); r.setProperty("--field", surface.field);
+  const boxed = surface.bg !== "transparent", field = surface.field !== "transparent";
+  boxed ? (root.dataset.boxed = "") : delete root.dataset.boxed;
+  field ? (root.dataset.field = "") : delete root.dataset.field;
+  const accents = { acc: "--acc", accTxt: "--acc-txt", btn: "--btn", btnTxt: "--btn-txt" };
+  for (const [k, v] of Object.entries(accents)) hex(k) ? r.setProperty(v, hex(k)) : r.removeProperty(v);
+  F[t.font] ? r.setProperty("--font", F[t.font]) : r.removeProperty("--font");
+  F[t.head] ? r.setProperty("--head", F[t.head]) : r.removeProperty("--head");
+  r.setProperty("--hcase", t.hcase === "upper" ? "uppercase" : "none");
   r.setProperty("--r", ({ sharp: "4px", soft: "14px", round: "20px" })[t.corners] || "14px");
   r.setProperty("--btnr", ({ square: "2px", rounded: "10px", pill: "999px" })[t.btnShape] || "10px");
 }
@@ -150,13 +187,16 @@ async function load() {
   $("sub").textContent = D.brand.tagline || "";
   $("note").textContent = D.brand.real ? `Demo: not affiliated with ${D.brand.name}.` : "";
   if (D.brand.paused) { $("list").innerHTML = '<p class="mut">This League is paused for now. Check back soon.</p>'; height(); return; }
-  const live = D.contests.filter((c) => c.status === "live");
+  // data-contest: only that contest (when it isn't live, a note and a link to the League instead).
+  const live = D.contests.filter((c) => c.status === "live" && (!opt.contest || c.id === opt.contest));
+  const none = opt.contest ? `<p class="mut">This contest isn't running right now. <a href="${esc(playUrl({ id: opt.contest }))}" target="_blank" rel="noopener">See the League</a></p>`
+    : '<p class="mut">No live contests right now. Check back soon.</p>';
   $("list").innerHTML = live.length ? live.map((c) => `<div class="card"><span class="tag">${esc(c.tag || "Live")}</span><h3>${esc(c.name)}</h3>
-    <span class="mut">${esc(c.desc || "")}</span><span class="mut">${left(c.endsAt - Date.now())} · ${c.players} playing${c.prizes?.[0]?.note ? ` · 🏆 ${esc(c.prizes[0].note)}` : ""}</span>
-    <table>${c.leaderboard.slice(0, 3).map((p) => `<tr><td>${p.rank ? "#" + p.rank : "·"} ${esc(p.name)}</td><td>${p.points} pts</td></tr>`).join("")}</table>
-    <a class="btn" href="${esc(playUrl(c))}" target="_blank" rel="noopener" data-c="${esc(c.id)}">Play now</a></div>`).join("") : '<p class="mut">No live contests right now. Check back soon.</p>';
-  // Instant games (Dec 10): one "Spin to win" card that opens the League's Games screen.
-  const games = D.games || [];
+    <span class="mut desc">${esc(c.desc || "")}</span><span class="mut">${left(c.endsAt - Date.now())} · ${c.players} playing${c.prizes?.[0]?.note ? ` · 🏆 ${esc(c.prizes[0].note)}` : ""}</span>
+    <table>${c.leaderboard.slice(0, opt.rows).map((p) => `<tr><td>${p.rank ? "#" + p.rank : "·"} ${esc(p.name)}</td><td>${p.points} pts</td></tr>`).join("")}</table>
+    <a class="btn" href="${esc(playUrl(c))}" target="_blank" rel="noopener" data-c="${esc(c.id)}">Play now</a></div>`).join("") : none;
+  // Instant games (Dec 10): one "Spin to win" card that opens the League's Games screen (full layout, all contests only).
+  const games = opt.layout === "full" && !opt.contest ? D.games || [] : [];
   if (games.length) $("list").insertAdjacentHTML(live.length ? "beforeend" : "afterbegin", `<div class="card"><span class="tag">Instant win</span><h3>${games.some((g) => g.id === "spin") ? "🎡 Spin to win" : "🎟️ Scratch to win"}</h3>
     <span class="mut">${games.map((g) => `${esc(g.name)}: ${g.cost} coins a play`).join(" · ")}. Win coins or a coupon, a few plays a day.</span>
     <a class="btn" href="${esc(playUrl({ id: "games" }) + "#games")}" target="_blank" rel="noopener" data-c="games">Play games</a></div>`);

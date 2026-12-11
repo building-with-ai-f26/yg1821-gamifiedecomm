@@ -1203,12 +1203,12 @@ test("embed.js: data-open=\"popup\" reaches the widget's address; anything else 
 
 // The widget page's own script (app/embed.html) with a fake browser: Play in tab and popup mode.
 const WIDGET_JS = fs.readFileSync(path.join(ROOT, "app", "embed.html"), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
-async function fakeWidget({ open = "", signIn = false, blocked = false, games = false, lostName = false } = {}) {
+async function fakeWidget({ open = "", signIn = false, blocked = false, games = false, lostName = false, params = {}, theme = {}, contests = null } = {}) {
   const HOST = "https://shop.test", posted = [], opened = [], timers = [], intervals = new Set(), winEv = {}, els = {};
   const el = (id) => (els[id] ||= { innerHTML: "", textContent: "", hidden: false, insertAdjacentHTML(_, h) { this.innerHTML += h; } });
   let anchors = [];
   const document = {
-    getElementById: el, referrer: "", documentElement: { scrollHeight: 300, style: { setProperty() {} } },
+    getElementById: el, referrer: "", documentElement: { scrollHeight: 300, dataset: {}, style: { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } } },
     querySelectorAll: () => (anchors = [...els.list.innerHTML.matchAll(/<a class="btn" href="([^"]*)"[^>]*data-c="([^"]*)"/g)].map(([, href, c]) => {
       const a = { href: href.replace(/&amp;/g, "&"), dataset: { c }, ev: {}, addEventListener(t, fn) { this.ev[t] = fn; } };
       a.click = () => { const e = { prevented: false, preventDefault() { this.prevented = true; } }; a.ev.click(e); return e; };
@@ -1228,10 +1228,10 @@ async function fakeWidget({ open = "", signIn = false, blocked = false, games = 
       opened.push(w); return w;
     },
   };
-  const q = new URLSearchParams({ ref: "shop.test", origin: HOST, ...(open ? { open } : {}) });
+  const q = new URLSearchParams({ ref: "shop.test", origin: HOST, ...(open ? { open } : {}), ...params });
   const location = { pathname: "/embed/nike", search: `?${q}`, origin: LEAGUE, ancestorOrigins: [HOST] };
-  const state = { brand: { id: "nike", name: "Nike", theme: {} }, games: games ? [{ id: "spin", name: "Spin Wheel", cost: 10 }] : [],
-    contests: [{ id: "c1", status: "live", name: "Cup", endsAt: Date.now() + 864e5, players: 3, leaderboard: [], prizes: [] }] };
+  const state = { brand: { id: "nike", name: "Nike", theme }, games: games ? [{ id: "spin", name: "Spin Wheel", cost: 10 }] : [],
+    contests: contests || [{ id: "c1", status: "live", name: "Cup", endsAt: Date.now() + 864e5, players: 3, leaderboard: [], prizes: [] }] };
   new Function("window", "document", "location", "parent", "addEventListener", "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", WIDGET_JS)(
     win, document, location, parent, (t, fn) => (winEv[t] ||= []).push(fn), async () => ({ json: async () => state }),
     (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, () => {},
@@ -1241,7 +1241,7 @@ async function fakeWidget({ open = "", signIn = false, blocked = false, games = 
   if (signIn) fromHost({ type: "config", signIn: true });
   const events = () => posted.map(([m]) => m).filter((m) => /^play_(click|open|close)$/.test(m.type)).map((m) => `${m.type}${m.mode ? ":" + m.mode : ""}`);
   const polls = () => [...intervals].filter((t) => t.ms === 1000);
-  return { HOST, posted, opened, anchors: () => anchors, fromHost, events, polls };
+  return { HOST, posted, opened, anchors: () => anchors, fromHost, events, polls, root: document.documentElement, list: () => els.list.innerHTML };
 }
 
 test("embed widget: popup mode opens a centred ~480x800 window, uses the sign-in handshake and says when it closes", async () => {
@@ -1334,6 +1334,100 @@ test("embed widget: popup without a link source, a blocked popup, and tab mode (
   [a] = w.anchors();
   assert.equal(a.click().prevented, false); assert.equal(w.opened.length, 0);
   assert.deepEqual(w.events(), ["play_click", "play_open:tab"]);
+});
+
+test("embed widget: brand background and field colours, data-mode light/dark, and bad theme values ignored", async () => {
+  const look = { mode: "light", bg: "#fbf8f3", card: "#ffffff", field: "#f5f5f7", txt: "#000000", mut: "#6b6b6b", line: "#e6e1d8", acc: "#111111", btn: "#222222", corners: "sharp" };
+  // auto (default): the brand's own surfaces, background included (the widget is then boxed), and its accents.
+  let w = await fakeWidget({ theme: look });
+  let p = w.root.style.props;
+  assert.equal(p["--bg"], "#fbf8f3"); assert.equal(p["--field"], "#f5f5f7"); assert.equal(p["--card"], "#ffffff"); assert.equal(p["--txt"], "#000000");
+  assert.equal(p["--acc"], "#111111"); assert.equal(p["--btn"], "#222222"); assert.equal(p["--r"], "4px");
+  assert.ok("boxed" in w.root.dataset && "field" in w.root.dataset);
+  // dark / light: built-in surfaces on a transparent background; the brand's accents, button and corners stay.
+  for (const [mode, card] of [["dark", "#1b1e38"], ["light", "#ffffff"]]) {
+    w = await fakeWidget({ theme: { ...look, card: "#abcdef" }, params: { mode } });
+    p = w.root.style.props;
+    assert.equal(p["--bg"], "transparent", mode); assert.equal(p["--field"], "transparent", mode); assert.equal(p["--card"], card, mode);
+    assert.equal(p["--acc"], "#111111", mode); assert.equal(p["--r"], "4px", mode);
+    assert.ok(!("boxed" in w.root.dataset) && !("field" in w.root.dataset), mode);
+  }
+  // A brand light mode with no colours set gets the light surfaces; a theme value that isn't #rrggbb is never used.
+  w = await fakeWidget({ theme: { mode: "light", bg: "red;background:url(x)", acc: "#12345", card: "expression(1)" } });
+  p = w.root.style.props;
+  assert.equal(p["--bg"], "transparent"); assert.equal(p["--card"], "#ffffff"); assert.equal(p["--acc"], undefined);
+  // Unknown mode values: the brand's look (auto).
+  for (const mode of ["Dark", "blue", "dark;x", ""]) {
+    w = await fakeWidget({ theme: look, params: { mode } });
+    assert.equal(w.root.style.props["--bg"], "#fbf8f3", mode);
+  }
+});
+
+test("embed widget: data-layout=compact, data-contest and data-rows; bad values fall back to the defaults", async () => {
+  const board = Array.from({ length: 21 }, (_, i) => ({ rank: i + 1, name: `P${i + 1}`, points: 100 - i }));
+  const contests = [
+    { id: "c1", status: "live", name: "Cup", endsAt: Date.now() + 864e5, players: 21, leaderboard: board, prizes: [] },
+    { id: "c-2_b", status: "live", name: "Sprint", endsAt: Date.now() + 864e5, players: 21, leaderboard: board, prizes: [] },
+    { id: "old", status: "ended", name: "Old cup", endsAt: Date.now() - 864e5, players: 2, leaderboard: board, prizes: [] },
+  ];
+  const rowsOf = (html) => (html.match(/<tr>/g) || []).length;
+  // Defaults: every live contest, 3 rows each, the games card, full layout.
+  let w = await fakeWidget({ contests, games: true });
+  assert.equal(w.anchors().length, 3); assert.equal(rowsOf(w.list()), 6); assert.equal(w.root.dataset.layout, undefined);
+  // compact: the layout flag for the CSS and no games card.
+  w = await fakeWidget({ contests, games: true, params: { layout: "compact" } });
+  assert.equal(w.root.dataset.layout, "compact"); assert.deepEqual(w.anchors().map((a) => a.dataset.c), ["c1", "c-2_b"]);
+  // contest: only that one (no games card); rows: 3..20.
+  w = await fakeWidget({ contests, games: true, params: { contest: "c-2_b", rows: "20" } });
+  assert.deepEqual(w.anchors().map((a) => a.dataset.c), ["c-2_b"]); assert.equal(rowsOf(w.list()), 20);
+  assert.match(w.list(), /Sprint/); assert.doesNotMatch(w.list(), /Cup/);
+  // A contest that isn't live: a note and a plain link to the League, no Play button.
+  w = await fakeWidget({ contests, params: { contest: "old" } });
+  assert.equal(w.anchors().length, 0); assert.match(w.list(), /isn't running right now/); assert.match(w.list(), /href="https:\/\/league\.test\/b\/nike\?/);
+  // Bad values are ignored: every contest, 3 rows, full layout.
+  for (const params of [{ rows: "2" }, { rows: "21" }, { rows: "5.5" }, { rows: "-4" }, { rows: "1e1" }, { layout: "tiny" }, { contest: "<b>x</b>" }, { contest: "a".repeat(65) }]) {
+    w = await fakeWidget({ contests, params });
+    assert.equal(w.anchors().length, 2, JSON.stringify(params)); assert.equal(rowsOf(w.list()), 6, JSON.stringify(params));
+    assert.equal(w.root.dataset.layout, undefined); assert.doesNotMatch(w.list(), /<b>/);
+  }
+  // The widget still reports its height.
+  assert.ok(w.posted.some(([m]) => m.type === "height" && m.height === 300));
+});
+
+test("embed.js: data-mode, data-layout, data-contest and data-rows reach the widget's address only when valid", () => {
+  const base = `${LEAGUE}/embed/nike?ref=shop.test&origin=https%3A%2F%2Fshop.test`;
+  let p = fakePage();
+  p.run({ "data-brand": "nike", "data-mode": " Dark ", "data-layout": "compact", "data-contest": "c-2_b", "data-rows": "10" });
+  assert.equal(p.frames()[0].src, `${base}&mode=dark&layout=compact&contest=c-2_b&rows=10`);
+  assert.equal(p.frames()[0].style.cssText.includes("min-height:140px"), true, "compact starts shorter");
+  assert.equal(p.warnings.length, 0);
+  // Defaults add nothing; bad values are dropped with a warning each.
+  p = fakePage();
+  p.run({ "data-brand": "nike", "data-mode": "auto", "data-layout": "full", "data-rows": "3" });
+  assert.equal(p.frames()[0].src, base); assert.equal(p.warnings.length, 0);
+  p = fakePage();
+  p.run({ "data-brand": "nike", "data-mode": "neon", "data-layout": "huge", "data-contest": "a&b=1", "data-rows": "50" });
+  assert.equal(p.frames()[0].src, base);
+  for (const a of ["data-mode", "data-layout", "data-contest", "data-rows"]) assert.ok(p.warnings.some((m) => m.includes(a)), a);
+  // mount() and update(): numbers work too; changing the look reloads the widget at its new address.
+  p = fakePage({ box: false }); p.run({});
+  const box = p.document.createElement("div"); p.body.appendChild(box);
+  const w = p.win.CredexonLeague.mount(box, { brand: "nike", mode: "light", rows: 5 });
+  const f = p.frames()[0];
+  assert.equal(f.src, `${base}&mode=light&rows=5`);
+  w.update({ layout: "compact", rows: 2 });
+  assert.equal(p.frames()[0], f); assert.equal(f.src, `${base}&mode=light&layout=compact`); assert.equal(f.style.minHeight, "140px");
+  w.destroy();
+});
+
+test("embed: the widget page is served the same whatever look/layout options its address has", async () => {
+  const plain = await fetch(`${BASE}/embed/nike`).then((r) => r.text());
+  const r = await fetch(`${BASE}/embed/nike?mode=%3Cscript%3E&layout=x&contest=%22%3E%3Cb%3E&rows=999`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-security-policy"), /frame-ancestors /);
+  const html = await r.text();
+  assert.equal(html, plain, "options are read by the page's own script, never written into it by the server");
+  assert.match(html, /Powered by Credexon League/); assert.match(html, /href="\/rules"/);
 });
 
 test("embed popup: League pages send no Cross-Origin-Opener-Policy (it would make the popup look closed at once)", async () => {

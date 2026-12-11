@@ -19,11 +19,22 @@
  *                            Play while the popup is open reuses that window by name (brought to the front, or sent to
  *                            the Games screen by "Play games"). The sign-in link reaches it the same way in both modes.
  *                            The League is never shown inside this page.
+ * Look and layout (each value is checked here and again inside the widget; anything else is ignored with a warning):
+ *   data-mode                "auto" (default: the brand's own look from admin → Brand look, background included),
+ *                            "light" or "dark" (built-in light or dark cards on a transparent background, keeping the
+ *                            brand's accent and button colours, fonts and shapes), to match your page.
+ *   data-layout              "full" (default) or "compact": the contest cards only (no title, description or games
+ *                            card), smaller and tighter, for sidebars and product pages.
+ *   data-contest             a contest id (letters, digits, - and _): show only that contest. When it isn't live the
+ *                            widget says so and links to the League.
+ *   data-rows                leaderboard rows per contest, a whole number from 3 to 20 (default 3).
+ *   The "Rules" and "Powered by Credexon League" links always show.
  * JS: window.CredexonLeague.setPlayUrlProvider(fn) — fn({brand, contestId}) returns the link (or {url}) or a Promise of
  *   it; it is used instead of the endpoint. Pass null to remove it.
  * Single-page apps (React, Vue, Next.js...): load this script WITHOUT data-brand (it then only sets up the API), and
  *   var w = CredexonLeague.mount(el, options)   el: an element or its id. options mirror the data- attributes:
  *       { brand: "nike", playUrlEndpoint: "/credexon/play-url", playUrl: "<older one-time link>", open: "popup",
+ *         mode: "dark", layout: "compact", contest: "<contest id>", rows: 5,
  *         getPlayUrl: function ({brand, contestId}) { return link or {url} or a Promise of it } }  (this widget only)
  *   var off = w.on("play_click", function (d) {...})   event types: ready, view, play_click, play_open, play_close, or
  *                                                       "*" for all; off() stops.
@@ -69,15 +80,17 @@
       CL._provider = typeof fn === "function" ? fn : null;
       for (var i = 0; i < CL._frames.length; i++) CL._frames[i]();
     };
-    // Options and the data- attribute each one comes from. Later options (layout, contest...) are added here,
-    // checked in clean() and, if the widget page needs them, put in frameUrl().
-    var ATTRS = { brand: "data-brand", playUrlEndpoint: "data-play-url-endpoint", playUrl: "data-play-url", open: "data-open" };
+    // Options and the data- attribute each one comes from. New options are added here, checked in clean() and, if the
+    // widget page needs them, put in frameUrl() (the widget checks them again: its address can be written by anyone).
+    var ATTRS = { brand: "data-brand", playUrlEndpoint: "data-play-url-endpoint", playUrl: "data-play-url", open: "data-open",
+      mode: "data-mode", layout: "data-layout", contest: "data-contest", rows: "data-rows" };
+    var CHOICES = { mode: ["auto", "light", "dark"], layout: ["full", "compact"] }; // the first one is the default
     var JS_ONLY = { getPlayUrl: 1 };
     function warn(m) { if (window.console) console.warn("Credexon League: " + m); }
     function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
     // Whitelist every option: anything unknown or of the wrong type is dropped.
     function clean(r) {
-      var o = { brand: "", playUrlEndpoint: "", playUrl: "", getPlayUrl: null, open: "tab" };
+      var o = { brand: "", playUrlEndpoint: "", playUrl: "", getPlayUrl: null, open: "tab", mode: "auto", layout: "full", contest: "", rows: 3 };
       if (typeof r.brand === "string" && /^[a-z0-9-]{1,80}$/.test(r.brand)) o.brand = r.brand;
       else warn("a brand id is needed (data-brand or options.brand), like \"nike\".");
       if (typeof r.playUrl === "string") o.playUrl = r.playUrl;
@@ -85,6 +98,17 @@
       var op = r.open == null ? "" : String(r.open).replace(/^\s+|\s+$/g, "").toLowerCase();
       if (op === "popup") o.open = "popup";
       else if (op && op !== "tab") warn("data-open (open) must be \"tab\" or \"popup\"; using \"tab\".");
+      for (var c in CHOICES) {
+        var v = r[c] == null ? "" : String(r[c]).replace(/^\s+|\s+$/g, "").toLowerCase();
+        if (CHOICES[c].indexOf(v) >= 0) o[c] = v;
+        else if (v) warn(ATTRS[c] + " (" + c + ") must be \"" + CHOICES[c].join("\", \"") + "\"; using \"" + CHOICES[c][0] + "\".");
+      }
+      var ct = r.contest == null ? "" : String(r.contest).replace(/^\s+|\s+$/g, "");
+      if (/^[A-Za-z0-9_-]{1,64}$/.test(ct)) o.contest = ct;
+      else if (ct) warn("data-contest (contest) must be a contest id (letters, digits, - and _); showing every contest.");
+      var rw = r.rows == null ? "" : String(r.rows).replace(/^\s+|\s+$/g, "");
+      if (/^\d{1,2}$/.test(rw) && +rw >= 3 && +rw <= 20) o.rows = +rw;
+      else if (rw) warn("data-rows (rows) must be a whole number from 3 to 20; using 3.");
       if (r.playUrlEndpoint) {
         try { var u = new URL(String(r.playUrlEndpoint), location.href); if (u.origin === location.origin) o.playUrlEndpoint = u.href; } catch (x) {}
         if (!o.playUrlEndpoint) warn("data-play-url-endpoint (playUrlEndpoint) must be on this site's own origin; ignored.");
@@ -112,22 +136,27 @@
       function hasSource() { return Boolean(o.getPlayUrl || CL._provider || o.playUrlEndpoint || legacy); }
       function tell() { post({ type: "config", signIn: hasSource() }); } // tells the widget whether Play can ask for a link
       // ref: the site's name for UTM tags; origin: where the widget may send its messages (it checks this itself too);
-      // open=popup only when asked (the widget treats anything else as a tab).
-      function frameUrl() { return origin + "/embed/" + encodeURIComponent(o.brand) + "?ref=" + encodeURIComponent(location.hostname) + "&origin=" + encodeURIComponent(location.origin) + (o.open === "popup" ? "&open=popup" : ""); }
+      // open=popup only when asked (the widget treats anything else as a tab); look and layout only when not the default.
+      function frameUrl() {
+        return origin + "/embed/" + encodeURIComponent(o.brand) + "?ref=" + encodeURIComponent(location.hostname) + "&origin=" + encodeURIComponent(location.origin) +
+          (o.open === "popup" ? "&open=popup" : "") + (o.mode !== "auto" ? "&mode=" + o.mode : "") + (o.layout !== "full" ? "&layout=" + o.layout : "") +
+          (o.contest ? "&contest=" + encodeURIComponent(o.contest) : "") + (o.rows !== 3 ? "&rows=" + o.rows : "");
+      }
       function render() {
         if (!o.brand) { drop(); return; }
         var want = frameUrl();
         if (f && want === src) { tell(); return; }
+        var minH = o.layout === "compact" ? "140px" : "280px"; // until the widget says its height
         if (!f) {
           f = document.createElement("iframe");
           f.title = "Credexon League";
           f.loading = "lazy";
           f.setAttribute("scrolling", "no");
-          f.style.cssText = "width:100%;border:0;display:block;min-height:280px;background:transparent";
+          f.style.cssText = "width:100%;border:0;display:block;min-height:" + minH + ";background:transparent";
           f.addEventListener("load", tell);
           f.src = src = want;
           el.appendChild(f);
-        } else f.src = src = want;
+        } else { f.style.minHeight = minH; f.src = src = want; }
       }
       function drop() { if (f && f.parentNode) f.parentNode.removeChild(f); f = null; src = ""; }
       function linkOf(v) { return typeof v === "string" ? v : v && typeof v.url === "string" ? v.url : ""; }
