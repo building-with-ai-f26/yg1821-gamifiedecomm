@@ -2529,8 +2529,9 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
 <body style="font-family:system-ui,sans-serif;background:#0d0f1e;color:#f1f2fb;display:grid;place-items:center;min-height:90vh;text-align:center">
 <div><h1>League not found</h1><p style="color:#9599c2">There's no League at this address. Check the link, or ask the store for it.</p><p><a href="/" style="color:#ffc24b">Credexon</a></p></div>`;
 // "/" is the Credexon website (Step 3b); the player app is at /play (default brand) and /b/<slug>.
+// /auth/wait: the "Getting you signed in" tab the embed widget opens on Play (never framed; it holds no token).
   // Old player links with ?brand= still open the player app.
-  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/developers": "/developers.html", "/super": "/super.html", "/terms": "/legal.html", "/privacy": "/legal.html", "/rules": "/legal.html" };
+  const pages = { "/": url.searchParams.has("brand") ? "/index.html" : "/site.html", "/play": "/index.html", "/admin": "/admin.html", "/auth/verify": "/verify.html", "/auth/wait": "/wait.html", "/developers": "/developers.html", "/super": "/super.html", "/terms": "/legal.html", "/privacy": "/legal.html", "/rules": "/legal.html" };
   // Branded player pages (Step 3): /b/apple shows only Apple's League, in Apple's colors. The page reads the brand from its path.
   // Embed widget (/embed.js puts it in an iframe on the brand's site): framing allowed only for this page, by the
   // websites the brand listed in admin → Developers (any https site while the list is empty; it is read-only).

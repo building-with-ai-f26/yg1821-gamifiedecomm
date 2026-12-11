@@ -16,25 +16,32 @@
  <button class="btn" id="go">Sign me in</button>
 </div>
 <script>
-// The token arrives in the link. We only use it when the person taps the button, so email
-// link-scanners that open links automatically can't use up the one-time link.
-const params = new URLSearchParams(location.search);
-const token = params.get("token");
+// The token arrives in the link (?token=, or #token= from the store widget so it never reaches a server log). We only
+// use it when the person taps the button, so email link-scanners that open links automatically can't use up the link.
+const params = new URLSearchParams(location.search), hash = new URLSearchParams(location.hash.slice(1));
+const token = hash.get("token") || params.get("token");
 const next = params.get("next") || "/";
+const brand = /^[a-z0-9-]{1,40}$/.test(hash.get("brand") || params.get("brand") || "") ? hash.get("brand") || params.get("brand") : "";
 history.replaceState(null, "", "/auth/verify"); // hide the token from the address bar and history
+// The brand's own League (from the link, else the last League page opened here), else /play.
+function home() {
+  if (brand) return `/b/${brand}`;
+  try { const h = localStorage.getItem("crx_home") || ""; if (/^\/(?![\/\\])/.test(h)) return h; } catch (e) {}
+  return "/play";
+}
+const back = () => (next === "/admin" ? "/admin" : home()); // "Back" after a failed or broken link
 const msg = document.getElementById("msg"), btn = document.getElementById("go");
-if (!token) { msg.textContent = "This link is missing its sign-in code. Request a new link."; btn.textContent = "Back to the app"; btn.onclick = () => (location.href = "/play"); }
+if (!token) { msg.textContent = "This link is missing its sign-in code. Request a new link."; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back()); }
 else btn.onclick = async () => {
   btn.disabled = true; msg.textContent = "Signing you in…";
   try {
     const res = await fetch("/api/auth/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, next }) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Sign-in failed");
-    let home = "/play"; try { home = localStorage.getItem("crx_home") || "/play"; } catch (e) {}
-    location.href = data.next && data.next !== "/" ? data.next : home; // back to the brand page the player came from
+    location.href = data.next && data.next !== "/" ? data.next : home(); // back to the brand page the player came from
   } catch (e) {
     msg.innerHTML = ""; const p = document.createElement("span"); p.className = "err"; p.textContent = e.message; msg.appendChild(p);
-    btn.disabled = false; btn.textContent = "Back to the app"; btn.onclick = () => (location.href = "/play");
+    btn.disabled = false; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back());
   }
 };
 </script>

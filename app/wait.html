@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Getting you signed in · Credexon League</title>
+<style>
+:root{--bg:#0d0f1e;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--gold:#ffc24b}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,sans-serif;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;max-width:380px;width:100%;text-align:center}
+.mut{color:var(--mut)}a{color:var(--gold)}
+</style>
+<link rel="icon" type="image/png" href="/media/credexon-icon.png">
+</head><body>
+<div class="card">
+ <h2 style="margin-top:0">Getting you signed in…</h2>
+ <p class="mut">This takes a second or two.</p>
+ <p class="mut" id="slow" hidden>Taking too long? <a id="go" href="/play">Open the League</a></p>
+</div>
+<script>
+// /auth/wait: the tab the store widget (/embed/<brand>) opens the moment a shopper clicks Play, so popup blockers allow
+// it. The widget then sends this tab to a fresh sign-in link from the store, or to the brand's League page. This page
+// reads nothing but the brand name and never signs anyone in. If the widget goes away, it moves on by itself.
+const brand = new URLSearchParams(location.search).get("brand") || "";
+const page = /^[a-z0-9-]{1,40}$/.test(brand) ? `/b/${brand}` : "/play";
+document.getElementById("go").href = page;
+setTimeout(() => { document.getElementById("slow").hidden = false; }, 4000);
+setTimeout(() => location.replace(page), 12000);
+</script>
+</body></html>

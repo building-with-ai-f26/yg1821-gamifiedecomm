@@ -928,9 +928,37 @@ test("embed: only the widget page can be framed, by the brand's listed websites"
   assert.equal(js.status, 200); assert.match(js.headers.get("content-type"), /javascript/);
 });
 
+test("embed: Play gets a fresh link through a wait page; no sign-in link in the widget's address", async () => {
+  const wait = await fetch(`${BASE}/auth/wait?brand=nike`);
+  assert.equal(wait.status, 200);
+  assert.match(wait.headers.get("content-security-policy"), /frame-ancestors 'none'/, "the wait page can't be framed");
+  assert.equal(wait.headers.get("x-frame-options"), "DENY");
+  const waitHtml = await wait.text();
+  assert.match(waitHtml, /Getting you signed in/);
+  assert.match(waitHtml, /\/b\/\$\{brand\}/, "the wait page falls back to the brand's League");
+  // The widget no longer reads a sign-in link from its address, and embed.js no longer puts one there.
+  const link = `${BASE}/auth/verify?token=SECRET-${"x".repeat(30)}`;
+  const w = await fetch(`${BASE}/embed/nike?ref=shop.example.com&origin=https%3A%2F%2Fshop.example.com&play=${encodeURIComponent(link)}`);
+  assert.equal(w.status, 200);
+  const html = await w.text();
+  assert.doesNotMatch(html, /SECRET-/, "the page never echoes a play param");
+  assert.doesNotMatch(html, /get\("play"\)/, "the widget ignores ?play=");
+  assert.doesNotMatch(html, /postMessage\([^)]*play_request[^)]*"\*"\)/, "a play request never goes to any origin");
+  assert.match(html, /play_request/); assert.match(html, /\/auth\/wait\?brand=/);
+  const js = await fetch(`${BASE}/embed.js`).then((r) => r.text());
+  assert.doesNotMatch(js, /[?&]play=/, "embed.js keeps the link out of the iframe address");
+  assert.match(js, /data-play-url-endpoint/); assert.match(js, /credentials: "same-origin"/);
+  assert.doesNotMatch(js, /postMessage\([^)]*"\*"\)/, "embed.js posts only to the widget's own origin");
+  // The sign-in page's "Back" goes to the brand's own League, not /play.
+  const v = await fetch(`${BASE}/auth/verify`).then((r) => r.text());
+  assert.match(v, /return `\/b\/\$\{brand\}`/);
+  assert.match(v, /hash\.get\("token"\)/, "the widget's link carries the token in the #fragment");
+  assert.doesNotMatch(v, /location\.href = "\/play"/);
+});
+
 test("pages: every inline script in the app's pages parses", () => {
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "app");
-  for (const f of ["index.html", "admin.html", "site.html", "embed.html", "developers.html", "verify.html", "super.html"]) {
+  for (const f of ["index.html", "admin.html", "site.html", "embed.html", "developers.html", "verify.html", "wait.html", "super.html"]) {
     const html = fs.readFileSync(path.join(dir, f), "utf8");
     for (const [, js] of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
       assert.doesNotThrow(() => new Function(js), `${f} has a script that doesn't parse`);

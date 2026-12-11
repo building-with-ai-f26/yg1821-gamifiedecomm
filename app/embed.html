@@ -27,15 +27,57 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const slug = location.pathname.split("/")[2] || "";
 const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || "").replace(/[^a-z0-9.-]/gi, "").slice(0, 80);
-// A sign-in link from the brand's server is used only if it points back to this League.
-const playParam = params.get("play") || "";
-const signIn = playParam.startsWith(location.origin + "/auth/verify?token=") ? playParam : "";
-const send = (type, extra = {}) => parent !== window && parent.postMessage({ source: "credexon", type, brand: slug, ...extra }, "*");
+const framed = parent !== window;
+// The host page's origin. embed.js says it (?origin=); the browser's own view (ancestorOrigins, else the referrer) wins
+// when it has one, and a mismatch means "unknown". Messages that could lead to a sign-in go only to this exact origin
+// (the browser drops them if the parent is anyone else) and are accepted only from it.
+const hostOrigin = (() => {
+  const clean = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) && u.origin === v ? v : ""; } catch { return ""; } };
+  const claimed = clean(params.get("origin") || "");
+  let seen = clean(location.ancestorOrigins?.[0] || "");
+  if (!seen && document.referrer) try { seen = clean(new URL(document.referrer).origin); } catch {}
+  if (!framed) return "";
+  return seen ? (!claimed || claimed === seen ? seen : "") : claimed;
+})();
+const send = (type, extra = {}) => framed && parent.postMessage({ source: "credexon", type, brand: slug, ...extra }, hostOrigin || "*");
 function playUrl(c) {
-  if (signIn) return signIn;
   const u = new URL(`/b/${slug}`, location.origin);
   Object.entries({ utm_source: ref || "embed", utm_medium: "embed", utm_campaign: `${slug}-league`, utm_content: c.id }).forEach(([k, v]) => u.searchParams.set(k, v));
   return u.href;
+}
+// Fresh sign-in link at click time (Batch 2). When the host page can make links (embed.js "config" message), Play opens
+// a League tab at once (so popup blockers allow it), asks the host page for a link, and sends the tab to it. Only a link
+// to this League's /auth/verify page is used, and the token goes in the #fragment so it never reaches a server log.
+// Anything else, or no answer in 8 s, sends the tab to the brand's League page to sign in there.
+let signInOn = false;
+const pending = new Map();
+addEventListener("message", (e) => {
+  const d = e.data;
+  if (!hostOrigin || e.origin !== hostOrigin || e.source !== parent || !d || d.source !== "credexon") return;
+  if (d.type === "config") signInOn = d.signIn === true;
+  else if (d.type === "play_url") pending.get(String(d.rid))?.(typeof d.url === "string" ? d.url : "");
+});
+function signInLink(url) {
+  let u; try { u = new URL(url); } catch { return ""; }
+  const t = u.searchParams.get("token") || "";
+  if (u.origin !== location.origin || u.pathname !== "/auth/verify" || !/^[A-Za-z0-9_-]{20,200}$/.test(t)) return "";
+  return `${location.origin}/auth/verify#token=${t}&brand=${encodeURIComponent(slug)}`;
+}
+function play(e, a) {
+  send("play_click", { contestId: a.dataset.c });
+  if (!signInOn || !hostOrigin) return; // a plain link to the League page
+  const w = window.open(`/auth/wait?brand=${encodeURIComponent(slug)}`, "_blank");
+  if (!w) return; // blocked: let the link open the League page itself
+  e.preventDefault();
+  const rid = crypto.randomUUID?.() || String(Math.random()).slice(2);
+  const done = (url) => {
+    if (!pending.delete(rid)) return;
+    clearTimeout(timer);
+    try { if (!w.closed) w.location.replace(signInLink(url) || a.href); } catch {}
+  };
+  const timer = setTimeout(() => done(""), 8000);
+  pending.set(rid, done);
+  parent.postMessage({ source: "credexon", type: "play_request", brand: slug, contestId: a.dataset.c, rid }, hostOrigin);
 }
 function theme(t = {}) {
   const r = document.documentElement.style, F = { system: '-apple-system,system-ui,sans-serif', arial: "Arial,Helvetica,sans-serif", helvetica: '"Helvetica Neue",Helvetica,Arial,sans-serif', serif: 'Georgia,"Times New Roman",serif', mono: "Menlo,monospace" };
@@ -68,8 +110,8 @@ async function load() {
   const games = D.games || [];
   if (games.length) $("list").insertAdjacentHTML(live.length ? "beforeend" : "afterbegin", `<div class="card"><span class="tag">Instant win</span><h3>${games.some((g) => g.id === "spin") ? "🎡 Spin to win" : "🎟️ Scratch to win"}</h3>
     <span class="mut">${games.map((g) => `${esc(g.name)}: ${g.cost} coins a play`).join(" · ")}. Win coins or a coupon, a few plays a day.</span>
-    <a class="btn" href="${esc(signIn || playUrl({ id: "games" }) + "#games")}" target="_blank" rel="noopener" data-c="games">Play games</a></div>`);
-  document.querySelectorAll("a.btn").forEach((a) => a.addEventListener("click", () => send("play_click", { contestId: a.dataset.c })));
+    <a class="btn" href="${esc(playUrl({ id: "games" }) + "#games")}" target="_blank" rel="noopener" data-c="games">Play games</a></div>`);
+  document.querySelectorAll("a.btn").forEach((a) => a.addEventListener("click", (e) => play(e, a)));
   height();
   return live.length;
 }

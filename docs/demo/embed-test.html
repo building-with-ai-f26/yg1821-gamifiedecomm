@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Embed test page · Credexon League</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#1d1d1f}
+code,pre{background:#f3f3f6;border-radius:6px}pre{padding:12px;overflow:auto;font-size:13px}
+#log{font:12px Menlo,monospace;background:#111;color:#cfe;padding:10px;border-radius:8px;min-height:60px;white-space:pre-wrap}
+</style>
+</head><body>
+<h1>Embed test page</h1>
+<p>Tries the widget's Play sign-in options. Address options:
+<code>?app=http://localhost:3000</code> (which League; default the live one), <code>?brand=nike</code>,
+<code>?mode=endpoint</code> (default), <code>provider</code>, <code>legacy</code> or <code>none</code>.</p>
+<p>On GitHub Pages there is no endpoint behind <code>/credexon/play-url</code>, so Play falls back to the brand's League page
+(sign in there). That fallback is part of what this page checks.</p>
+<!--
+  data-play-url-endpoint: a URL on YOUR site (same origin as this page). When a shopper clicks Play, the widget opens a
+  League tab straight away and embed.js POSTs JSON {"brand": "nike", "contestId": "..."} to it, with the shopper's cookies.
+  A fake endpoint, for example in Express:
+
+    app.post("/credexon/play-url", express.json(), async (req, res) => {
+      if (req.get("origin") && req.get("origin") !== "https://shop.example.com") return res.sendStatus(403);
+      const shopper = req.session.user;                       // your own sign-in, never the request body
+      if (!shopper) return res.status(401).json({});          // not signed in: the widget falls back to the League page
+      const r = await fetch("https://credexon-league.onrender.com/api/v1/brand/shoppers/token", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${process.env.CREDEXON_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: shopper.email, externalId: shopper.id }),
+      });
+      if (!r.ok) return res.status(502).json({});
+      const { url } = await r.json();
+      res.set("Cache-Control", "no-store").json({ url });     // a fresh one-time link, made at click time
+    });
+
+  Keep it same-origin (no Access-Control-Allow-Origin) and refuse other Origins, so another site can't ask for a link.
+-->
+<div id="credexon-league"></div>
+<h3>Widget events</h3>
+<div id="log"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const app = /^https?:\/\/[\w.:-]+$/.test(q.get("app") || "") ? q.get("app") : "https://credexon-league.onrender.com";
+const brand = /^[a-z0-9-]+$/.test(q.get("brand") || "") ? q.get("brand") : "nike";
+const mode = q.get("mode") || "endpoint";
+const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
+addEventListener("credexon:event", (e) => log(`${e.detail.type} ${e.detail.contestId || ""}`));
+const s = document.createElement("script");
+s.src = `${app}/embed.js`;
+s.setAttribute("data-brand", brand);
+if (mode === "endpoint") s.setAttribute("data-play-url-endpoint", "/credexon/play-url");
+// legacy: an old-style link baked into the page (made up here, so the League says it has expired).
+if (mode === "legacy") s.setAttribute("data-play-url", `${app}/auth/verify?token=made-up-token-for-the-test-page-only`);
+if (mode === "provider") s.onload = () => window.CredexonLeague.setPlayUrlProvider(async ({ contestId }) => {
+  log(`provider asked for a link (contest ${contestId})`);
+  const r = await fetch("/credexon/play-url", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  return r.ok ? r.json() : null; // null: the widget falls back to the League page
+});
+document.body.appendChild(s);
+log(`mode ${mode}, League ${app}, brand ${brand}`);
+</script>
+</body></html>
