@@ -1083,6 +1083,22 @@ test("docs embed test page loads embed.js only from a known League (?app= whitel
   }
 });
 
+test("docs agree on the Sign me in tap: once the first time, none while already signed in as that shopper", async () => {
+  const spec = await (await fetch(BASE + "/openapi.json")).json();
+  const tok = spec.paths["/brand/shoppers/token"].post;
+  const postman = await (await fetch(BASE + "/postman.json")).text();
+  const embed = await (await fetch(BASE + "/embed.js")).text();
+  const urlDesc = tok.responses[200].content["application/json"].schema.properties.url.description;
+  for (const [where, text] of [["token description", tok.description], ["url description", urlDesc], ["embed.js", embed]]) {
+    assert.match(text, /first time/, `${where} says the tap is only the first time`);
+    assert.match(text, /no tap/i, `${where} says there is no tap when already signed in`);
+  }
+  for (const [where, text] of [["openapi.json", JSON.stringify(spec)], ["postman.json", postman], ["embed.js", embed]]) {
+    assert.doesNotMatch(text, /taps \\?"Sign me in\\?" once\./, `${where} no longer says every sign-in needs a tap`);
+    assert.doesNotMatch(text, /still taps/, `${where} no longer says the shopper still taps`);
+  }
+});
+
 test("embed.js is served as JavaScript with a short public cache; pages stay no-cache", async () => {
   const js = await fetch(`${BASE}/embed.js`);
   assert.equal(js.status, 200);

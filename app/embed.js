@@ -55,7 +55,8 @@
  *   Full copy-paste examples and a test page: docs/demo/embed-spa.html.
  *   Mounting again into the same element replaces its widget; loading this script twice reuses the first copy.
  * The link is never put in the widget's address; it goes to the widget only by postMessage to its exact origin, and only
- * a link to this League's /auth/verify page is accepted. The shopper still taps "Sign me in" once.
+ * a link to this League's /auth/verify page is accepted. The shopper taps "Sign me in" once the first time; no tap
+ * while already signed in to that League as the same shopper.
  * The widget shows the brand's live contests and leaderboards; "Play" opens the League in a new tab (or popup).
  * Play on a contest opens the League on that contest (/b/<brand>#contest=<id>, also after "Sign me in" while the contest
  * is live; the League checks the id is one of the brand's); "Play games" opens its Games screen (#games).
