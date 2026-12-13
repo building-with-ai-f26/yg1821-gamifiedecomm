@@ -83,6 +83,8 @@ export interface Brand {
   /** true once the brand has a live key: the League then stops offering tap-to-claim purchases and referrals. */
   storeConnected: boolean;
   paused: boolean;
+  /** true: purchases are recorded but earn no points, contests are free to enter, and games of chance are off. */
+  pilotSafe: boolean;
   products: Product[];
   /** Number of contests. */
   contests: number;

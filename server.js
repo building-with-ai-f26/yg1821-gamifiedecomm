@@ -503,7 +503,19 @@ const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
 // footer; a client brand added from /super doesn't (Dec 9 QA, L-10).
 const DEMO_BRANDS = new Set(Object.keys(seedBrands()));
 const storeConnected = (B) => (B.api?.keys || []).some((k) => !k.test); // has a live client API key
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused) });
+// Pilot-safe brands (Dec 13, approved by the owner): a real brand's League leaves out what contest law makes risky. No
+// points for purchases, referrals or photo reviews (the last two are simulated), free entry only (no coin fee, no VIP
+// pass), no instant games, no simulated network ads. B.pilotSafe = { on, at, by, reason }: on for every new brand, off
+// for the demo brands; only a super admin changes it, with a reason to switch it off. The rules are applied when a
+// route runs, so an older contest that still has purchase points in its settings gives none.
+const PILOT_OFF = ["photo", "referral", "purchase"];
+const isPilotSafe = (B) => Boolean(B?.pilotSafe?.on);
+const actionsFor = (B) => isPilotSafe(B) ? Object.fromEntries(Object.entries(ACTIONS).filter(([k]) => !PILOT_OFF.includes(k))) : ACTIONS;
+const scoringFor = (B, scoring) => isPilotSafe(B) ? { ...scoring, ...Object.fromEntries(PILOT_OFF.map((k) => [k, 0])) } : scoring;
+const scoringOf = (c) => scoringFor(brandOf(c), c.scoring); // what the contest really scores now: use this, not c.scoring
+const adAllowed = (B, ad) => !(isPilotSafe(B) && ad.source === "network");
+const shopFor = (B) => isPilotSafe(B) ? B.shop.filter((i) => !i.grantsPass) : B.shop;
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -1046,7 +1058,7 @@ function brandShopper(B, b, order = ["playerId", "externalId", "email"]) {
   else { email = auth.normalizeEmail(b.email) || fail(400, "email must be a valid email address"); u = userByEmail(email); }
   return { u: u?.wallets?.[B.id] ? u : null, by, email };
 }
-const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: c.scoring, winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note })) : undefined });
+const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: scoringOf(c), winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note })) : undefined });
 const v1Routes = {
   // externalId: the client's own id for this brand (vendor id), set by Credexon staff in /super; null when not set.
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
@@ -1101,7 +1113,7 @@ const v1Routes = {
     const W = u?.wallets?.[B.id];
     if (B.api.orders.includes(line) || B.api.orders.includes(orderId) || W?.orders?.includes(line)) return { ok: true, duplicate: true, player: Boolean(u), credited: [] };
     const credited = [];
-    if (u && !B.paused) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = c.scoring.purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); } // paused brand: sales still tracked, no points
+    if (u && !B.paused) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = scoringOf(c).purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); } // paused brand: sales still tracked, no points
     if (ctx.apiTest) return { ok: true, duplicate: false, player: Boolean(u), credited, test: true };
     B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
     B.productStats[p.id].purchases++;
@@ -1224,18 +1236,18 @@ const routes = {
     closeOldQuizzes(me);
     return {
       brand: brandView(B),
-      actions: ACTIONS,
+      actions: actionsFor(B),
       topics: TOPICS,
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
       contests: brandContests(B).map((c) => ({
-        ...c, seedPlayers: undefined, tally: undefined, winners: c.winners?.map((w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
+        ...c, scoring: scoringOf(c), seedPlayers: undefined, tally: undefined, winners: c.winners?.map((w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: B.products.map((p) => {
         const s = B.productStats[p.id];
         return { ...p, reviews: s.reviews, avgRating: Math.round(avg(s.ratings) * 10) / 10, ratingCount: s.ratings.length, purchases: s.purchases };
       }),
-      shop: B.shop,
+      shop: shopFor(B),
       me: publicUser(me, B),
       games: publicGames(B, me),
       general: generalLeaderboard(me, B),
@@ -1400,6 +1412,7 @@ const routes = {
     const W = walletOf(u, B);
     if (c.status !== "live") fail(400, "This contest has ended");
     if (u.joined[c.id]) return publicUser(u, B);
+    if (isPilotSafe(B) && c.entry.type !== "free") fail(400, "This contest can't be joined: contests here are free to enter");
     if (activeJoins(u, B).length >= MAX_ACTIVE_CONTESTS) fail(400, `You can be in at most ${MAX_ACTIVE_CONTESTS} live contests at a time`);
     if (c.entry.type === "pass" && !W.hasVipPass) fail(400, "Needs a VIP Contest Entry Pass from the Rewards Shop");
     if (c.entry.type === "coins") {
@@ -1428,6 +1441,7 @@ const routes = {
     limit(`action:${u.key}`, 30, 60_000);
     const type = b.type;
     if (!["review", "photo", "rating", "referral", "purchase"].includes(type)) fail(400, "Unknown action");
+    if (isPilotSafe(B) && PILOT_OFF.includes(type)) fail(400, "This action doesn't earn points here");
     const p = B.products.find((x) => x.id === b.productId) || fail(404, "Product not found");
     const doneKey = `${type}:${p.id}`;
     // A brand whose store is connected (a live API key) sends real purchases with order ids, so tapping "I bought it"
@@ -1454,7 +1468,7 @@ const routes = {
     const credited = [];
     for (const id of activeJoins(u, B)) {
       const c = contestById(id);
-      const pts = c.scoring[type] || 0;
+      const pts = scoringOf(c)[type] || 0;
       if (pts > 0) { credit(u, c, pts, `${ACTIONS[type]}: ${p.name}`, type); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
     log("action", { user: u.key, brandId: B.id, action: type, productId: p.id, credited: credited.length });
@@ -1541,7 +1555,7 @@ const routes = {
     limit(`ads:${u.key}`, 30, 60_000);
     const today = dayIn(B.timeZone);
     if (W.ads?.day === today && W.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
-    const live = B.ads.filter((a) => a.status === "active");
+    const live = B.ads.filter((a) => a.status === "active" && adAllowed(B, a));
     if (!live.length) fail(404, "No ads right now. Check back later.");
     const ad = live[crypto.randomInt(live.length)];
     const viewId = crypto.randomBytes(12).toString("hex");
@@ -1578,6 +1592,7 @@ const routes = {
     if (v.done) fail(400, "Points for this ad were already added");
     const B = brandById(v.brandId), W = walletOf(u, B);
     const ad = B.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
+    if (!adAllowed(B, ad)) fail(400, "This ad doesn't earn points here"); // pilot-safe mode came on while it played
     if (!v.playedAt || Date.now() - v.playedAt < ad.seconds * 1000 - 500) fail(400, "Watch the ad to the end to earn points");
     const today = dayIn(B.timeZone);
     if (W.ads?.day !== today) W.ads = { day: today, count: 0 };
@@ -1628,6 +1643,7 @@ const routes = {
   "POST /api/redeem": (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B);
     const item = B.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
+    if (isPilotSafe(B) && item.grantsPass) fail(400, "Contest passes aren't available here: every contest is free to enter");
     if (item.stock <= 0) fail(400, "Out of stock");
     if (W.coins < item.cost) fail(400, `Need ${item.cost - W.coins} more coins`);
     const code = "CRX-" + crypto.randomBytes(3).toString("hex").toUpperCase();
@@ -1724,7 +1740,7 @@ function brandSummary(B, now = Date.now()) {
     trackedSales: Math.round(((t.couponSales || 0) + (t.purchaseValue || 0)) * 100) / 100,
     aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
     lastActivity: ev.filter((e) => e.user).at(-1)?.t ?? null,
-    paused: B.paused || null, health: healthOf(B.id, now), usage: usageOf(B, now),
+    paused: B.paused || null, pilotSafe: isPilotSafe(B), health: healthOf(B.id, now), usage: usageOf(B, now),
     trend: days.map((d) => ({ day: d, active: trend[d].active.size, quizPlays: trend[d].quizPlays, joins: trend[d].joins })),
   };
 }
@@ -1778,7 +1794,8 @@ function newBrandDraft(b) {
   return { id, slug: id, real: false, tagline: "", name, ...(externalId ? { externalId } : {}), industry: String(b.industry || "").trim().slice(0, 100) || "Retail",
     market: String(b.market || "").trim().slice(0, 40) || "the United States", currency, timeZone,
     theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
-    productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [] };
+    productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [],
+    pilotSafe: { on: true, at: Date.now(), by: null, reason: "New brand" } };
 }
 const IMPORT_MAX = 200;
 // Header cells are matched with case, spaces, _ and - ignored ("Time Zone", "time_zone", "External ID" all work); the
@@ -1939,6 +1956,23 @@ const superRoutes = {
     save();
     return { ok: true, paused: B.paused || null };
   },
+  // Pilot-safe mode on or off (see isPilotSafe). Off needs a reason, kept on the brand and in the events log. On is
+  // refused while a live contest has paid entry: players already spent coins on it, so end it or make it free first.
+  "POST /api/super/brand/pilot-safe": (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    if (typeof b.on !== "boolean") fail(400, "on must be true or false");
+    const reason = String(b.reason || "").trim().slice(0, 200);
+    if (!b.on && !reason) fail(400, "Give a reason for switching pilot-safe mode off");
+    if (b.on) {
+      const paid = brandContests(B).filter((c) => c.status === "live" && c.entry.type !== "free").map((c) => c.name);
+      if (paid.length) fail(400, `End these contests or make them free to enter first: ${paid.join(", ")}`);
+    }
+    B.pilotSafe = { on: b.on, at: Date.now(), by: ctx.user.key, reason };
+    log(b.on ? "pilot_safe_on" : "pilot_safe_off", { brandId: B.id, by: ctx.user.key, reason });
+    touchBrandBoards(B);
+    save();
+    return { ok: true, pilotSafe: isPilotSafe(B) };
+  },
   "GET /api/super/overview": () => {
     const now = Date.now(), dayStart = new Date(now).setUTCHours(0, 0, 0, 0);
     return {
@@ -1979,6 +2013,7 @@ const superRoutes = {
         failed30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY && !a.ok).length },
       games: { on: Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id]) => id), added: Object.keys(B.games || {}), stats: B.gameStats || {} },
       onboarding: onboardingChecklist(B),
+      pilotSafeInfo: B.pilotSafe ? { on: B.pilotSafe.on, at: B.pilotSafe.at, reason: B.pilotSafe.reason } : null,
     };
   },
 };
@@ -1987,6 +2022,7 @@ function onboardingChecklist(B) {
   const live = brandContests(B).filter((c) => c.status === "live"), quizLive = live.filter((c) => c.quiz?.enabled);
   const placeholder = B.products.length === 1 && B.products[0].name === "First product";
   return [
+    { id: "pilotsafe", label: "Pilot-safe mode on (no purchase points, paid entry or chance games)", done: isPilotSafe(B), warn: "Off: this brand can run purchase points, paid entry and chance games" },
     { id: "facts", label: "At least 3 brand facts (the quiz's brand questions use only these)", done: (B.facts || []).filter(Boolean).length >= 3 },
     { id: "catalog", label: "Real product catalog (not the placeholder product)", done: B.products.length > 0 && !placeholder },
     { id: "embed", label: "Websites allowed to embed the League", done: (B.api?.embedOrigins || []).length > 0, warn: "Empty: any https site can frame this brand's League" },
@@ -2005,6 +2041,7 @@ function onboardingChecklist(B) {
 // B.gameDay = { day, coins: { id: coins paid today } } (brand time zone), B.codePools[id] = { name, codes, given }.
 // Player data: the wallet's W.games = { day, <game id>: plays today }.
 function publicGames(B, u) {
+  if (isPilotSafe(B)) return [];
   const W = u?.wallets?.[B.id], today = dayIn(B.timeZone);
   return Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id, g]) => {
     const pct = odds(g);
@@ -2023,10 +2060,11 @@ function adminGames(B) {
   };
 }
 const slugOf = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
+const NO_GAMES = "Games of chance are off for this brand (pilot-safe mode)";
 function superGames() {
   return {
     library: Object.entries(GAMES).map(([id, name]) => ({ id, name, ...GAME_INFO[id] })),
-    brands: Object.values(db.brands).map((B) => ({ id: B.id, name: B.name, paused: Boolean(B.paused),
+    brands: Object.values(db.brands).map((B) => ({ id: B.id, name: B.name, paused: Boolean(B.paused), pilotSafe: isPilotSafe(B),
       games: Object.fromEntries(Object.entries(B.games || {}).map(([id, g]) => [id, g.on ? "on" : "off"])), stats: B.gameStats || {} })),
   };
 }
@@ -2035,7 +2073,7 @@ Object.assign(routes, {
   "POST /api/games/play": (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand, id = String(b.game || "");
     const g = Object.hasOwn(GAMES, id) ? B.games?.[id] : null;
-    if (!g?.on) fail(404, "This game isn't available here");
+    if (!g?.on || isPilotSafe(B)) fail(404, "This game isn't available here");
     limit(`game:${u.key}`, 30, 60_000);
     const W = walletOf(u, B), today = dayIn(B.timeZone);
     if (W.games?.day !== today) W.games = { day: today };
@@ -2076,6 +2114,7 @@ Object.assign(routes, {
   "POST /api/admin/games": (_, b, ctx) => {
     const B = ctx.brand, id = String(b.game || "");
     if (!Object.hasOwn(GAMES, id) || !B.games?.[id]) fail(404, "This game isn't in your brand's game library yet. Ask Credexon to add it.");
+    if (isPilotSafe(B)) fail(400, NO_GAMES);
     const { config, error } = validateGameConfig(b.config);
     if (error) fail(400, error);
     for (const s of config.segments) if (s.pool && !Object.hasOwn(B.codePools || {}, s.pool)) fail(400, `There's no code pool "${s.pool}". Add its codes first.`);
@@ -2108,6 +2147,7 @@ Object.assign(routes, {
     const B = Object.hasOwn(db.brands, String(b.brandId)) ? db.brands[b.brandId] : fail(404, "No such brand");
     const id = String(b.game || "");
     if (!Object.hasOwn(GAMES, id)) fail(404, "No such game");
+    if (b.add && isPilotSafe(B)) fail(400, NO_GAMES);
     B.games ??= {};
     if (b.add) B.games[id] ??= defaultGames(false)[id];
     else delete B.games[id];
@@ -2158,7 +2198,7 @@ Object.assign(routes, {
         const lb = standings(c);
         const firstReal = lb.find((p) => p.user);
         return {
-          ...c, seedPlayers: undefined,
+          ...c, scoring: scoringOf(c), seedPlayers: undefined,
           realPlayers: users.filter((u) => u.joined[c.id]).length,
           quizPlays: ce.filter((e) => e.type === "quiz_started").length,
           pointsAwarded: ce.filter((e) => e.type === "points").reduce((s, e) => s + e.points, 0),
@@ -2184,8 +2224,9 @@ Object.assign(routes, {
         avgMs: db.aiTotals.ok ? Math.round(db.aiTotals.okMs / db.aiTotals.ok) : null,
         recent: ai.slice(-10).reverse(),
       },
-      recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
-      topics: TOPICS, difficulties: DIFFICULTIES, actions: ACTIONS, currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
+      // Why pilot-safe mode changed is for Credexon staff only.
+      recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, ...(e.type.startsWith("pilot_safe") ? { reason: undefined, by: undefined } : {}), user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
+      topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
       canSetPassword: !ctx.staff,
@@ -2200,9 +2241,10 @@ Object.assign(routes, {
     const topic = TOPICS[b.quiz?.topic] ? b.quiz.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
+    if (isPilotSafe(ctx.brand) && entryType !== "free") fail(400, "Contests for this brand are free to enter (pilot-safe mode)");
     const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: prizeNote(p.note).slice(0, 60) }))
       .filter((p) => p.coins > 0 || p.note).sort((a, x) => a.upTo - x.upTo);
-    const scoring = Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])]));
+    const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])])));
     const days = Math.min(90, Math.max(1, num(b.days, 7)));
     const fields = {
       name, desc: String(b.desc || "").slice(0, 200),
@@ -2388,6 +2430,7 @@ Object.assign(routes, {
     const B = ctx.brand;
     const name = String(b.name || "").trim() || fail(400, "Item needs a name");
     const fields = { name, category: String(b.category || "Products").slice(0, 20), emoji: String(b.emoji || "🎁").slice(0, 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
+    if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
     if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
     else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
     log(b.id ? "shop_item_updated" : "shop_item_added", { item: name });
@@ -2425,6 +2468,7 @@ Object.assign(routes, {
     const https = (v, what) => { const x = String(v || "").trim(); if (!x) return ""; try { const u = new URL(x); if (u.protocol !== "https:") throw 0; return u.href; } catch { fail(400, `${what} must be an https:// link`); } };
     const name = String(b.name || "").trim().slice(0, 60) || fail(400, "Campaign needs a name");
     const source = b.source === "network" ? "network" : "own";
+    if (!adAllowed(B, { source })) fail(400, "Ad network campaigns are off for this brand (pilot-safe mode). Run your own ad instead.");
     const c = b.creative || {};
     const type = ["card", "image", "video"].includes(c.type) ? c.type : "card";
     const creative = {
@@ -2442,6 +2486,7 @@ Object.assign(routes, {
   },
   "POST /api/admin/ad/status": (_, b, ctx) => {
     const ad = ctx.brand.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found");
+    if (b.status !== "paused" && !adAllowed(ctx.brand, ad)) fail(400, "Ad network campaigns are off for this brand (pilot-safe mode)");
     ad.status = b.status === "paused" ? "paused" : "active";
     log("ad_" + ad.status, { name: ad.name });
     save();

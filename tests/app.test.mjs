@@ -2854,6 +2854,96 @@ test("bulk vendor import in /super: dry run, per-row checks, clashes reported, s
   assert.deepEqual(lines.map((l) => [l.rows, l.ok, l.refused, l.testKeys]), [[15, 3, 12, true], [15, 0, 15, false]]);
   assert.ok(!(await call("/api/super/admins", null, admin)).data.admins.some((a) => a.brands.some((id) => id.startsWith("import-"))), "the import invites no one");
 });
+// ---------- Pilot-safe brands (Dec 13): what contest law makes risky is off, checked on the routes themselves ----------
+test("pilot-safe brand: no purchase, referral or photo points, free entry only, no passes, games or network ads, even when the routes are called directly", async () => {
+  const B = (await call("/api/super/brand/new", { name: "Pilot Safe Co" }, admin)).data.id;
+  const st = (await state(alice, B));
+  assert.equal(st.brand.pilotSafe, true, "on for every new brand");
+  for (const k of ["purchase", "referral", "photo"]) assert.ok(!(k in st.actions), k);
+  for (const k of ["review", "rating", "streak", "quiz_correct", "ad"]) assert.ok(k in st.actions, k);
+  const contest = (x) => call("/api/admin/contest", { name: "Safe League", days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 50 }], scoring: { purchase: 50, referral: 20, photo: 15, rating: 3 }, quiz: { enabled: false }, ...x }, admin, B);
+  for (const type of ["coins", "pass"]) { const r = await contest({ name: "Paid", entry: { type, fee: 50 } }); assert.equal(r.status, 400, type); assert.match(r.data.error, /free to enter/); }
+  assert.equal((await contest({})).status, 200);
+  const c = (await state(alice, B)).contests.find((x) => x.name === "Safe League");
+  assert.deepEqual([c.scoring.purchase, c.scoring.referral, c.scoring.photo, c.scoring.rating], [0, 0, 0, 3]);
+  assert.equal((await contest({ id: c.id, entry: { type: "coins", fee: 10 } })).status, 400, "an edit can't add an entry fee");
+  assert.equal((await call("/api/join", { contestId: c.id }, alice, B)).status, 200);
+  for (const type of ["purchase", "referral", "photo"]) assert.equal((await call("/api/action", { type, productId: "p1" }, alice, B)).status, 400, type);
+  assert.equal((await call("/api/action", { type: "rating", productId: "p1", stars: 1 }, alice, B)).data.credited[0].points, 3, "honest low ratings score too");
+  // A real order: recorded and counted as a sale, no points.
+  const key = (await call("/api/admin/api/key/new", {}, admin, B)).data.key;
+  const buy = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "PS-1", email: "alice@test.local", productId: "p1", amount: 20 });
+  assert.equal(buy.status, 200, JSON.stringify(buy.data)); assert.equal(buy.data.player, true); assert.deepEqual(buy.data.credited, []);
+  assert.equal((await v1("GET", "/api/v1/brand/stats", key)).data.purchaseValue, 20);
+  assert.equal((await v1("GET", "/api/v1/brand", key)).data.pilotSafe, true);
+  assert.equal((await state(alice, B)).me.joined[c.id].points, 3);
+  // Passes, games and the simulated ad network.
+  assert.equal((await call("/api/admin/shop", { name: "Pass", cost: 1, stock: 5, grantsPass: true }, admin, B)).status, 400);
+  assert.equal((await call("/api/admin/shop", { name: "Mug", cost: 1, stock: 5 }, admin, B)).status, 200);
+  assert.equal((await call("/api/super/games", { brandId: B, game: "spin", add: true }, admin)).status, 400);
+  assert.equal((await call("/api/admin/ad", { name: "Net", source: "network" }, admin, B)).status, 400);
+  assert.equal((await call("/api/admin/ad", { name: "Own", source: "own" }, admin, B)).status, 200);
+  assert.equal((await call("/api/ads/start", {}, alice, B)).data.ad.source, "own", "the brand's own ads still run");
+  // New brands from the CSV import are pilot-safe too.
+  assert.equal((await call("/api/super/brands/import", { csv: "name,industry\nPilot Import,Retail", dryRun: false }, admin)).data.ok, 1);
+  assert.equal((await state(alice, "pilot-import")).brand.pilotSafe, true);
+});
+test("pilot-safe switch: super admins only, off needs a reason, on is refused over live paid entry, and it covers what was set up before", async () => {
+  const B = (await call("/api/super/brand/new", { name: "Switch Co" }, admin)).data.id;
+  const set = (body, who = admin) => call("/api/super/brand/pilot-safe", { id: B, ...body }, who);
+  const BA = "switch-admin@test.local";
+  assert.equal((await call("/api/super/admins/invite", { email: BA, brandId: B }, admin)).status, 200);
+  const ba = await player(BA);
+  for (const [name, who] of [["player", alice], ["brand's own admin", ba], ["staff, not super", brandAdmin], ["super list, not staff", notAdminSuper]])
+    assert.equal((await set({ on: false, reason: "let me" }, who)).status, 403, name);
+  assert.equal((await set({ on: false, reason: "x" }, "")).status, 401);
+  assert.match((await set({ on: false })).data.error, /reason/);
+  assert.equal((await set({ on: "no", reason: "x" })).status, 400);
+  assert.equal((await state(alice, B)).brand.pilotSafe, true, "nothing above changed it");
+  assert.deepEqual((await set({ on: false, reason: "Lawyer cleared it" })).data, { ok: true, pilotSafe: false });
+  // With it off, set up everything it forbids.
+  const contest = (x) => call("/api/admin/contest", { days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 50 }], scoring: { purchase: 50 }, quiz: { enabled: false }, ...x }, admin, B);
+  assert.equal((await contest({ name: "Old rules" })).status, 200);
+  assert.equal((await contest({ name: "Paid one", entry: { type: "coins", fee: 10 } })).status, 200);
+  assert.equal((await call("/api/admin/shop", { name: "Old pass", cost: 1, stock: 5, grantsPass: true }, admin, B)).status, 200);
+  assert.equal((await call("/api/super/games", { brandId: B, game: "spin", add: true }, admin)).status, 200);
+  const cfg = (await call("/api/admin/games", null, admin, B)).data.games.spin;
+  assert.equal((await call("/api/admin/games", { game: "spin", config: { ...cfg, on: true } }, admin, B)).status, 200);
+  assert.equal((await call("/api/admin/ad", { name: "Net", source: "network" }, admin, B)).status, 200);
+  const s0 = await state(alice, B), find = (n) => s0.contests.find((c) => c.name === n).id;
+  assert.equal(s0.games.length, 1);
+  assert.equal((await call("/api/join", { contestId: find("Old rules") }, alice, B)).status, 200);
+  const passId = s0.shop.find((i) => i.name === "Old pass").id;
+  // Back on: refused while the paid contest is live, then everything above stops at once.
+  const no = await set({ on: true });
+  assert.equal(no.status, 400); assert.match(no.data.error, /Paid one/);
+  assert.equal((await call("/api/admin/contest/end", { id: find("Paid one") }, admin, B)).status, 200);
+  assert.equal((await set({ on: true })).data.pilotSafe, true);
+  const s1 = await state(alice, B);
+  assert.equal(s1.contests.find((c) => c.name === "Old rules").scoring.purchase, 0, "an older contest stops scoring purchases");
+  assert.deepEqual(s1.games, []); assert.ok(!s1.shop.some((i) => i.id === passId));
+  const key = (await call("/api/admin/api/key/new", {}, admin, B)).data.key;
+  assert.deepEqual((await v1("POST", "/api/v1/brand/purchases", key, { orderId: "SW-1", email: "alice@test.local", productId: "p1", amount: 5 })).data.credited, []);
+  assert.equal((await call("/api/redeem", { itemId: passId }, alice, B)).status, 400);
+  assert.equal((await call("/api/games/play", { game: "spin" }, alice, B)).status, 404);
+  assert.equal((await call("/api/admin/games", { game: "spin", config: { ...cfg, on: true } }, admin, B)).status, 400);
+  const net = (await call("/api/admin/overview", null, admin, B)).data.ads.find((a) => a.name === "Net").id;
+  assert.equal((await call("/api/ads/start", {}, alice, B)).status, 404, "no network ad is served");
+  assert.equal((await call("/api/admin/ad/status", { id: net, status: "paused" }, admin, B)).status, 200);
+  assert.equal((await call("/api/admin/ad/status", { id: net, status: "active" }, admin, B)).status, 400);
+  // Staff see the reason; the brand's own admin doesn't.
+  const seen = (await call(`/api/super/brand?id=${B}`, null, admin)).data;
+  assert.equal(seen.pilotSafeInfo.on, true); assert.equal(seen.onboarding.find((x) => x.id === "pilotsafe").done, true);
+  const ov = await call("/api/admin/overview", null, ba, B);
+  assert.equal(ov.status, 200); assert.ok(!JSON.stringify(ov.data).includes("Lawyer cleared it"));
+});
+test("pilot-safe: the demo brands are unchanged", async () => {
+  for (const b of (await call("/api/super/overview", null, admin)).data.brands.filter((b) => ["glowcart", "apple", "bonobos", "reformation", "nike", "amazon"].includes(b.id))) assert.equal(b.pilotSafe, false, b.id);
+  const glow = await state(alice, "glowcart");
+  for (const k of ["purchase", "referral", "photo"]) assert.ok(k in glow.actions, k);
+  assert.ok(glow.shop.some((i) => i.grantsPass)); assert.ok(glow.contests.some((c) => c.entry.type === "pass"));
+  assert.deepEqual((await gamesOf(alice, "apple")).map((g) => g.id), ["spin", "scratch"]);
+});
 // Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));

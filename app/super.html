@@ -93,6 +93,7 @@ function wireChart(id, rows, key) {
 
 const COLS = [
   ["Brand", (b) => `<b>${esc(b.name)}</b>${b.paused ? ' <span class="tag paused">paused</span>' : ""}`, (b) => b.name],
+  ["Pilot-safe", (b) => b.pilotSafe ? '<span class="tag live">on</span>' : '<span class="mut">off</span>', null],
   ["Plan", (b) => esc(b.usage.planLabel), null],
   ["Live / contests", (b) => `${b.liveContests} / ${b.contests}`, (b) => `${b.liveContests}/${b.contests}`, "n"],
   ["Players", (b) => num(b.players), (b) => b.players, "n"],
@@ -122,7 +123,7 @@ function render() {
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
-    Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, and pausing a brand.</p>
+    Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, switching pilot-safe mode, and pausing a brand.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -154,9 +155,12 @@ async function openBrand(id) {
   <div class="printonly"><h1>${esc(d.name)} · Credexon League client report</h1><p class="mut">Prepared ${new Date().toLocaleDateString("en-US", { dateStyle: "long" })} by Credexon. Player names only; no emails.</p></div>
   <div class="card"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h2 style="margin:0">${esc(d.name)}</h2>
       ${d.paused ? `<span class="tag paused">paused since ${new Date(d.paused.at).toLocaleDateString()}${d.paused.reason ? ": " + esc(d.paused.reason) : ""}</span>` : '<span class="tag live">active</span>'}
+      <span class="noprint">${d.pilotSafe ? '<span class="tag live">pilot-safe</span>' : '<span class="tag">pilot-safe off</span>'}</span>
       <span class="sp"></span>
       <button class="btn ghost noprint" onclick="window.print()">Client report (PDF)</button>
+      <button class="btn ghost noprint" onclick="togglePilotSafe('${esc(d.id)}', ${!d.pilotSafe})">${d.pilotSafe ? "Switch pilot-safe off" : "Switch pilot-safe on"}</button>
       <button class="btn ${d.paused ? "" : "warn"} noprint" onclick="togglePause('${esc(d.id)}', ${!d.paused})">${d.paused ? "Resume League" : "Pause League"}</button></div>
+    ${d.pilotSafeInfo ? `<p class="mut noprint" style="margin:8px 0 0">Pilot-safe mode ${d.pilotSafe ? "on" : "off"} since ${new Date(d.pilotSafeInfo.at).toLocaleDateString()}${d.pilotSafeInfo.reason ? ": " + esc(d.pilotSafeInfo.reason) : ""}</p>` : ""}
     <div class="kpis">
       <div class="kpi"><small>Plan</small><b>${esc(u.planLabel)}</b></div>
       <div class="kpi"><small>Active players, ${esc(month)}</small><b>${num(u.activePlayers)}</b></div>
@@ -223,7 +227,7 @@ function gameLibrary() {
   return `<div class="card noprint"><h2>Game library</h2>
     <p class="mut" style="margin-top:-4px">${G.library.map((g) => `<b>${esc(g.icon)} ${esc(g.name)}</b>: ${esc(g.desc)}`).join("<br>")}<br>Instant games pay coins and coupons only, never contest points. Add a game to a brand here; the brand's admin sets the prizes and switches it on.</p>
     <table><thead><tr><th>Brand</th>${G.library.map((g) => `<th>${esc(g.name)}</th>`).join("")}<th class="n">Plays</th></tr></thead><tbody>
-    ${G.brands.map((b) => `<tr><td>${esc(b.name)}${b.paused ? ' <span class="tag">paused</span>' : ""}</td>${G.library.map((g) => { const st = b.games[g.id];
+    ${G.brands.map((b) => `<tr><td>${esc(b.name)}${b.paused ? ' <span class="tag">paused</span>' : ""}</td>${b.pilotSafe ? `<td colspan="${G.library.length}" class="mut">Off: pilot-safe mode</td>` : G.library.map((g) => { const st = b.games[g.id];
       return `<td>${st ? `${st === "on" ? '<span class="tag live">on</span>' : '<span class="tag">off</span>'} <button class="btn ghost" onclick="setGame('${esc(b.id)}','${g.id}',false)">Remove</button>` : `<button class="btn ghost" onclick="setGame('${esc(b.id)}','${g.id}',true)">+ Add</button>`}</td>`; }).join("")}
       <td class="n">${num(Object.values(b.stats).reduce((n, x) => n + (x.plays || 0), 0))}</td></tr>`).join("")}</tbody></table></div>`;
 }
@@ -303,13 +307,27 @@ async function togglePause(id, pause) {
   catch (e) { alert(e.message); }
 }
 
+// Pilot-safe mode (see isPilotSafe in server.js): on for every new brand; switching it off needs a reason.
+async function togglePilotSafe(id, on) {
+  const name = O.brands.find((b) => b.id === id)?.name || id;
+  let reason = "";
+  if (on) {
+    if (!confirm(`Switch pilot-safe mode on for ${name}?\n\nPurchases, referrals and photo reviews stop scoring, contests are free to enter, and games, contest passes and ad network campaigns are off. Points and coins players already have stay.`)) return;
+  } else {
+    reason = prompt(`Switch pilot-safe mode OFF for ${name}?\n\nThis allows purchase points, paid entry and games of chance, which carry contest-law risk for a real brand.\n\nReason (required, kept in the log):`, "");
+    if (reason === null) return;
+  }
+  try { await api("/api/super/brand/pilot-safe", { id, on, reason }); await load(); }
+  catch (e) { alert(e.message); }
+}
+
 // CSV: one plain value per column (no "a / b" pairs, which spreadsheets read as dates).
 const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Client's vendor id", "externalId"], ["Live contests", "liveContests"], ["Contests", "contests"], ["Players", "players"], ["New players 7d", "newPlayers7d"],
   ["Active players 7d", "active7d"], ["Active players prior 7d", "activePrev7d"], ["Joins", "joins"], ["Quiz plays", "quizPlays"], ["Avg quiz score %", "avgQuizScore"],
   ["Earn actions", "earnActions"], ["Coupons issued", "couponsIssued"], ["Coupons used", "couponsUsed"], ["Tracked sales", "trackedSales"], ["Currency", "currency"],
   ["AI calls", "aiCalls"], ["AI cost USD", "aiCostUSD"],
   ["Plan", (b) => b.usage.plan], ["Month", (b) => b.usage.month], ["Active players this month", (b) => b.usage.activePlayers], ["Quiz plays this month", (b) => b.usage.quizPlays],
-  ["AI cost USD this month", (b) => b.usage.aiCostUSD], ["Errors 7d", (b) => b.health.errors7d], ["Rate-limited 7d", (b) => b.health.rateLimited7d], ["Paused", (b) => b.paused ? "yes" : "no"],
+  ["AI cost USD this month", (b) => b.usage.aiCostUSD], ["Errors 7d", (b) => b.health.errors7d], ["Rate-limited 7d", (b) => b.health.rateLimited7d], ["Paused", (b) => b.paused ? "yes" : "no"], ["Pilot-safe", (b) => b.pilotSafe ? "yes" : "no"],
   ["Last activity (UTC)", (b) => b.lastActivity ? new Date(b.lastActivity).toISOString() : ""]];
 // One CSV cell. Text that starts with = + - @, a tab or a carriage return gets a leading ' so Excel and Sheets show it
 // as text instead of running it as a formula (brand names come from client vendor lists). Numbers are left as they are.

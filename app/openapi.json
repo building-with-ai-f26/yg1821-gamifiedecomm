@@ -181,7 +181,7 @@
     "/brand/purchases": {
       "post": {
         "summary": "Report an order line (once per orderId + productId)",
-        "description": "Level 1, required for purchase points. One call per paid order line. The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context, so for anyone else send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, game code-pool codes) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
+        "description": "Level 1, required for purchase points. One call per paid order line. In pilot-safe mode (pilotSafe in GET /brand) it is recorded but earns no points (credited is empty). The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context, so for anyone else send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, game code-pool codes) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1498,6 +1498,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "pilotSafe": {
+            "type": "boolean",
+            "description": "true in pilot-safe mode (every new brand): purchases are recorded but earn no points, contests are free to enter, and games of chance are off. Only Credexon changes it"
           },
           "products": {
             "type": "array",

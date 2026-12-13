@@ -82,6 +82,12 @@ The five checks from class, the two extra ones, and what fits this app:
 | **Brand coupon codes** (`POST /api/admin/codes`) | Admin routes only, scoped to the admin's own brand; codes are never sent back (counts only); each code is given to one winner | `npm test` code-pool test |
 | **Game library** (`/api/super/games`) | Super admins only; a brand admin edits only games in their own brand's library (403 for another brand, 404 for a game not added) | `npm test` game-library test |
 
+## Pilot-safe mode (Dec 13)
+
+| Change | Security decision | Proof |
+| --- | --- | --- |
+| **Pilot-safe brands** (`POST /api/super/brand/pilot-safe`) | Super admins only (a brand's own admin gets 403). The limits (no purchase, referral or photo points, free entry, no passes, games or network ads) are checked on the server in each route, so calling a route directly doesn't get round them. Switching it off needs a reason, kept in the events log; a brand's own admin sees that it changed but not the reason | `npm test` pilot-safe tests |
+
 ## What is left
 
 - **Sender address:** move sign-in emails from my NYU address to a sender Brevo can send as directly (Gmail now; `league@credexon.com` after verifying the domain) so they stop landing in spam.
