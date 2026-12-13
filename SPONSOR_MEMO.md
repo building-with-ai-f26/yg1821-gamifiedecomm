@@ -39,6 +39,6 @@ League (brand points contests with an AI quiz, live leaderboards and coin reward
 ## 6. Risks & Next 30 Days
 **Operational:** free server sleeps (~50 s wake); one instance, manual deploys, one maintainer. **Security:** emails may hit spam until DNS is set; no admin second factor; clients need a privacy policy and DPA. **Cost:** AI is capped; free tiers limit us (Brevo 300 emails/day caps sign-ins at a launch).
 
-**30-day plan:** Week 1: DNS, paid Render ($7/month), backups. Week 2: brand-only admin logins. Week 3: a home-page "Play now" path, admin review of AI questions, per-brand quiz evals. Week 4: a pilot with one friendly brand via the embed widget and API.
+**30-day plan:** Week 1: DNS, paid Render ($7/month), backups. Week 2: first pilot brand set-up. Week 3: a home-page "Play now" path, admin review of AI questions, per-brand quiz evals. Week 4: a pilot with one friendly brand via the embed widget and API.
 
 **Success measures:** 70% of sign-ins finish a quiz, 80% quiz completion, 2+ plays per player, under $0.01 AI per completed quiz. If the pilot brand doesn't continue after 60 days, League stays a sales demo (maintain).
