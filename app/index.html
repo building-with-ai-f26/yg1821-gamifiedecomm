@@ -115,6 +115,8 @@ tr.demo td{opacity:.6}
     posthog.init('phc_vKDL4PoNgj9FzDe9bBEiaUeBFnPtgeJvpPrHBBcvzRqf', {
         api_host: 'https://us.i.posthog.com',
         defaults: '2026-05-30',
+        mask_all_text: true,
+        session_recording: { maskTextSelector: '*', maskAllInputs: true },
         person_profiles: 'identified_only', // or 'always' to create profiles for anonymous users as well
     })
 </script>
@@ -287,7 +289,7 @@ async function refresh() {
   D.contests.sort((a, b) => (a.status === "live") !== (b.status === "live") ? (a.status === "live" ? -1 : 1)
     : a.status === "live" ? a.endsAt - b.endsAt : b.endsAt - a.endsAt);
   ME = D.me ? D.me.pid : null;
-  if (ME && identified !== ME) { try { posthog.identify(ME, { name: D.me.name }); } catch (e) {} identified = ME; }
+  if (ME && identified !== ME) { try { posthog.identify(ME); } catch (e) {} identified = ME; }
   render();
   if (ME && checkedIn !== ME) { checkedIn = ME; checkIn(); }
 }
@@ -908,7 +910,7 @@ function renderHelp() {
       <div class="wopt">A. Option</div><div class="wopt ok">✓ B. Right answer</div><div class="wopt">C. Option</div><div class="wopt">D. Option</div>
       <div class="wb" style="font-size:10px">Why: a one-line explanation</div>
       <div class="wtoast">Correct! +${q0 ? q0.scoring.quiz_correct || 0 : 10} pts</div></div>
-      <figcaption><span class="n">4</span><b>Play the AI trivia quiz</b>5 questions: brand, industry and general knowledge. No timer.</figcaption></figure>
+      <figcaption><span class="n">4</span><b>Play the AI trivia quiz</b>5 questions on the brand, industry and general knowledge. You get 20 seconds per question.</figcaption></figure>
 
     <figure><div class="phone"><div class="bar"><b>📊 Leaderboard</b><span style="color:var(--ok)">● Live</span></div>
       <div class="wrow"><span>🥇 Priya</span><span>140</span></div><div class="wrow"><span>🥈 Arjun</span><span>125</span></div>
@@ -936,12 +938,12 @@ function renderHelp() {
     <li><b>Open a contest with a quiz</b> and tap <b>Play quiz</b>${quizC.length ? ` (${quizC.map((c) => esc(c.name)).join(", ")})` : ""}.</li>
     <li><b>Answer ${quizC[0]?.quiz.questions || 5} multiple-choice questions</b>, one at a time. Each has 4 options and exactly one right answer.</li>
     <li><b>A good mix:</b> in most contests 3 questions are about ${brand}, 1 about the beauty and e-commerce industry, and 1 is general knowledge. The label on each question tells you which.</li>
-    <li><b>See the answer straight away</b>, with a short explanation, then move to the next question. No timer: take your time.</li>
+    <li><b>You have 20 seconds per question.</b> When time runs out, the answer counts as incorrect. Read the short explanation before moving to the next question.</li>
     <li><b>Score:</b> points for every correct answer, plus a bonus for a perfect score. ${quizC.map((c) => `${esc(c.name)}: +${c.scoring.quiz_correct || 0} each, +${c.scoring.quiz_perfect || 0} perfect bonus, ${c.quiz.maxPlays} plays`).join("; ")}.</li>
     <li><b>Fair play:</b> you won't see the same question twice in a contest, the answers are checked on the server, and quiz points count only in the contest you played in.</li>
   </ol><p class="note">Questions are written by AI (Claude) using only the facts ${brand} provides about itself and its products, plus well-known industry and general facts.</p></div>
 
-  <div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. Days follow India time. Joined a contest later in the day? It still gets today's bonus.</p></div>
+  <div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. A new day starts at midnight in the brand's time zone (${esc(D.brand.timeZone)}). Joined a contest later in the day? It still gets today's bonus.</p></div>
 
   <div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand} or its ad partners; tapping the ad's link is optional.</p></div>
 
@@ -989,14 +991,22 @@ function renderHelp() {
     <div class="step"><b>🔜 Coming next</b><p>More game types are on the roadmap. Not live yet.</p></div>
    </div></div>`;
 
+  const demo = D.brand.demo;
+  let leagueInfo = `Open a contest at <b>${brand}</b> to see how to earn points and what you can win.`;
+  if (demo) {
+    const description = D.brand.real ? "a real brand used as a demo (not affiliated with or endorsed by it)" : "a fictional brand";
+    leagueInfo = `<b>${brand}</b> is ${description} to show how Credexon League works inside a store. Products, purchases and referrals are simulated. No payment is ever taken.`;
+  } else if (safe) {
+    leagueInfo = `Every contest at <b>${brand}</b>'s League is free to join. Buying something never adds contest points.`;
+  }
   $("aboutbody").innerHTML = `
   <div class="hero"><h1 style="margin:0 0 6px">Shopping, made into a game</h1><p style="margin:0;opacity:.92">Credexon League is a loyalty game a brand adds to its own online store. Shoppers join points contests, play an AI trivia quiz about the brand, climb leaderboards and win coins they spend on the brand's rewards.</p></div>
   <div class="two" style="margin-top:12px">
     <div class="card"><h2 style="margin-top:0">For shoppers</h2><p class="mut" style="margin:0">A reason to come back: learn about products through a quick quiz, get rewarded for honest reviews${safe ? "" : " and referrals"}, and win real rewards. Free to play; no password.</p></div>
     <div class="card"><h2 style="margin-top:0">For brands</h2><p class="mut" style="margin:0">A plug-in for the store: launch contests from an admin panel, choose the scoring, prizes, length and quiz topics, and see who's engaging. Quiz questions are written from the brand's own facts and catalog.</p></div>
   </div>
-  <div class="card"><h2 style="margin-top:0">${safe ? "About this League" : "About this demo"}</h2><p class="mut" style="margin-top:0">${safe ? `Every contest at <b>${brand}</b>'s League is free to join. Buying something never adds contest points.` : `<b>${brand}</b> is ${D.brand.real ? "a real brand used as a demo (not affiliated with or endorsed by it)" : "a fictional brand"} to show how Credexon League works inside a store. Products, purchases and referrals are simulated; no payment is ever taken.`} "Demo" players on leaderboards are sample scores.</p>
-    <p class="mut">Built as a class project (Building with AI, Fall 2026). Quiz questions are written by Claude (Anthropic). The app uses PostHog analytics (page views, clicks and session recordings) to improve the game; your email is never shown to other players.</p>
+  <div class="card"><h2 style="margin-top:0">${demo ? "About this demo" : "About this League"}</h2><p class="mut" style="margin-top:0">${leagueInfo} "Demo" players on leaderboards are sample scores.</p>
+    <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). The app uses PostHog analytics (page views, clicks and session recordings) to improve the game; your email is never shown to other players.</p>
     <p><a href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/" target="_blank" rel="noopener" style="color:var(--gold)">Product page and build log →</a></p>
     <p class="mut" style="font-size:13px"><a href="/rules" target="_blank" rel="noopener" style="color:var(--gold)">Contest rules</a> · <a href="/terms" target="_blank" rel="noopener" style="color:var(--gold)">Terms</a> · <a href="/privacy" target="_blank" rel="noopener" style="color:var(--gold)">Privacy</a> (drafts). Coins have no cash value; no purchase necessary.</p></div>`;
 }

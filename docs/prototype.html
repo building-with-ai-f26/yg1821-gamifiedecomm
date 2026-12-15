@@ -49,6 +49,8 @@ tr.you td{color:var(--gold);font-weight:700}
     posthog.init('phc_vKDL4PoNgj9FzDe9bBEiaUeBFnPtgeJvpPrHBBcvzRqf', {
         api_host: 'https://us.i.posthog.com',
         defaults: '2026-05-30',
+        mask_all_text: true,
+        session_recording: { maskTextSelector: '*', maskAllInputs: true },
         person_profiles: 'identified_only', // or 'always' to create profiles for anonymous users as well
     })
 </script>
