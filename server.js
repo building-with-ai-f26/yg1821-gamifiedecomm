@@ -157,6 +157,7 @@ function seed() {
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
+    reviews: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
     loginCodes: {}, // email -> { hash: sha256(email:code), exp, tries } (one live code per email)
     sessions: {}, // sha256(session) -> { user, exp }
@@ -168,8 +169,8 @@ function seed() {
 
 // ---------- Storage ----------
 // Postgres (Neon) when DATABASE_URL is set, otherwise the local data/db.json file. See lib/store.js.
-// Rows (Dec 2026): a save writes only the rows that changed. Players and sessions must be marked when they change
-// (markUser / setSession / dropSession); the tests set STORE_VERIFY=1, which fails on any unmarked change.
+// Rows (Dec 2026): a save writes only the rows that changed. Mark changed players, sessions and reviews.
+// The tests set STORE_VERIFY=1, which fails on any unmarked change.
 const STORE_VERIFY = process.env.STORE_VERIFY === "1";
 const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABASE_URL, verify: STORE_VERIFY });
 let db;
@@ -194,6 +195,7 @@ async function load() {
   db.loginTokens ??= {};
   db.loginCodes ??= {};
   db.sessions ??= {};
+  db.reviews ??= {};
   db.pools ??= {}; // contestId -> ready-made quiz sets (see "Question pools")
   // v5 (Build 4): login streaks. Existing contests score the streak (5 = sheet values), except quiz-only contests.
   if ((db.version || 0) < 5) {
@@ -351,6 +353,7 @@ function save() { changes++; store.save(db); notifyLive(); }
 function markUser(u) { if (u) store.mark("user", u.key); }
 function setSession(hash, s) { db.sessions[hash] = s; store.mark("session", hash); }
 function dropSession(hash) { delete db.sessions[hash]; store.mark("session", hash); }
+function dropReview(id) { delete db.reviews[id]; store.mark("review", id); }
 // Production: compare every row every 10 minutes, so a change that was never marked is still saved (and logged).
 if (IS_PROD) setInterval(() => store.checkAll(), 10 * 60_000).unref();
 
@@ -395,7 +398,7 @@ store.listen((rows) => {
       const c = db.contests.find((x) => x.id === id);
       if (data === null) { if (c) db.contests.splice(db.contests.indexOf(c), 1); } else if (c) replaceInPlace(c, data); else db.contests.push(data);
     } else {
-      const m = db[{ user: "users", session: "sessions", brand: "brands", pool: "pools" }[kind]];
+      const m = db[{ user: "users", session: "sessions", review: "reviews", brand: "brands", pool: "pools" }[kind]];
       if (!m) continue;
       if (data === null) delete m[id]; else if (m[id]) replaceInPlace(m[id], data); else m[id] = data;
     }
@@ -1451,9 +1454,17 @@ const routes = {
     // Every Earn action counts once per product per player (purchases and referrals too: repeating them used to farm
     // contest points). Real store purchases come in through POST /api/v1/brand/purchases, de-duplicated by order id.
     if (u.done[doneKey]) fail(400, "Already done for this product");
+    let reviewText;
     if (type === "review") {
-      const words = String(b.text || "").trim().split(/\s+/).filter(Boolean).length;
+      // JSONB rejects NUL and unpaired surrogates. Keep ordinary Unicode and line breaks intact.
+      reviewText = typeof b.text === "string" ? b.text.trim().toWellFormed().replaceAll("\0", "\uFFFD") : "";
+      const words = reviewText.split(/\s+/).filter(Boolean).length;
       if (words < 30) fail(400, `Reviews need 30+ words (you wrote ${words})`);
+      // A shopper may have pasted their sign-in address into the review itself.
+      if (u.email) {
+        const address = u.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        reviewText = reviewText.replace(new RegExp(address, "gi"), "[email removed]");
+      }
       B.productStats[p.id].reviews++; u.stats.reviews++;
     }
     if (type === "rating") {
@@ -1470,6 +1481,13 @@ const routes = {
       const c = contestById(id);
       const pts = scoringOf(c)[type] || 0;
       if (pts > 0) { credit(u, c, pts, `${ACTIONS[type]}: ${p.name}`, type); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
+    }
+    // One private review per submission even when several contests give points. Keep the product name at that time.
+    if (type === "review") {
+      const id = crypto.randomUUID();
+      db.reviews[id] = { id, brandId: B.id, productId: p.id, productName: p.name,
+        text: reviewText, createdAt: Date.now(), earnedPoints: credited.length > 0 };
+      store.mark("review", id);
     }
     log("action", { user: u.key, brandId: B.id, action: type, productId: p.id, credited: credited.length });
     save();
@@ -2419,6 +2437,9 @@ Object.assign(routes, {
     if (i < 0) fail(404, "Product not found");
     if (B.products.length <= 1) fail(400, "Keep at least one product");
     log("product_removed", { brandId: B.id, item: B.products[i].name });
+    for (const review of Object.values(db.reviews)) {
+      if (review.brandId === B.id && review.productId === b.id) dropReview(review.id);
+    }
     delete B.productStats[B.products[i].id];
     B.products.splice(i, 1);
     clearPools(B);
@@ -2489,6 +2510,24 @@ Object.assign(routes, {
     if (b.status !== "paused" && !adAllowed(ctx.brand, ad)) fail(400, "Ad network campaigns are off for this brand (pilot-safe mode)");
     ad.status = b.status === "paused" ? "paused" : "active";
     log("ad_" + ad.status, { name: ad.name });
+    save();
+    return { ok: true };
+  },
+
+  "GET /api/admin/reviews": (_, b, ctx) => {
+    const reviews = Object.values(db.reviews)
+      .filter((r) => r.brandId === ctx.brand.id)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(({ id, productId, productName, text, createdAt, earnedPoints }) =>
+        ({ id, productId, productName, text, createdAt, earnedPoints }));
+    return { reviews };
+  },
+
+  "POST /api/admin/reviews/delete": (_, b, ctx) => {
+    const review = typeof b.id === "string" && db.reviews[b.id];
+    if (!review || review.brandId !== ctx.brand.id) fail(404, "Review not found");
+    // Removing the text never reverses points, counts or the once-per-product limit.
+    dropReview(review.id);
     save();
     return { ok: true };
   },

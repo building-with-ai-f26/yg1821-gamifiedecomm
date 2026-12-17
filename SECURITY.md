@@ -88,6 +88,14 @@ The five checks from class, the two extra ones, and what fits this app:
 | --- | --- | --- |
 | **Pilot-safe brands** (`POST /api/super/brand/pilot-safe`) | Super admins only (a brand's own admin gets 403). The limits (no purchase, referral or photo points, free entry, no passes, games or network ads) are checked on the server in each route, so calling a route directly doesn't get round them. Switching it off needs a reason, kept in the events log; a brand's own admin sees that it changed but not the reason | `npm test` pilot-safe tests |
 
+## Product reviews
+
+- The server awards points under the existing contest rules and uses the actual credits to set the incentive disclosure. A client-supplied flag has no effect. Deleting a review never lets the shopper earn again for the same product.
+- Review rows omit the author's account identifiers and email. The server also redacts the shopper's sign-in email if it appears in the submitted text. Free text may still contain other personal details. Treat downloads as private brand data.
+- The admin guard protects both routes. Listing and deletion use `ctx.brand` and reject cross-brand access. An ID belonging to another brand gets the same 404 as a missing ID. Shopper responses and activity logs omit review text.
+- The admin page escapes review text and product names. CSV fields are quoted, embedded quotes doubled and potential spreadsheet formulas prefixed with an apostrophe. Review controls and text are marked for analytics masking.
+- Tests in `tests/app.test.mjs` cover both points outcomes, persistence, brand isolation, deletion, escaped HTML and CSV output. Local file storage appends a deletion record. Older row versions can remain on disk until compaction.
+
 ## What is left
 
 - **Sender address:** move sign-in emails from my NYU address to a sender Brevo can send as directly (Gmail now; `league@credexon.com` after verifying the domain) so they stop landing in spam.

@@ -23,6 +23,9 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1p
 .pill.live{background:#0f3d2c;color:var(--ok)}.pill.ended{background:#3d1717;color:var(--red)}.pill.bad{background:#3d1717;color:var(--red)}
 .screen{display:none}.screen.on{display:block}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+#reviewlist article{overflow-wrap:anywhere}
+#reviewlist h2{margin:0}
+.review-text{white-space:pre-wrap;line-height:1.55;margin:12px 0}
 form .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
 label{display:block;font-size:12px;color:var(--mut)}
 input,select,textarea{width:100%;margin-top:4px;background:#11132a;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px;font:inherit}
@@ -60,6 +63,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
   <button data-s="ads" onclick="go('ads')">📺 Ads</button>
   <button data-s="reports" onclick="go('reports')">📈 Reports</button>
   <button data-s="players" onclick="go('players')">👥 Players</button>
+  <button data-s="reviews" onclick="go('reviews')">✍️ Reviews</button>
   <button data-s="products" onclick="go('products')">🛍️ Brand & products</button>
   <button data-s="ai" onclick="go('ai')">🧠 AI quiz & cost</button>
   <button data-s="dev" onclick="go('dev')">🔌 Developers</button>
@@ -115,6 +119,12 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 <section class="screen" id="s-players">
  <h1>👥 Players</h1><p class="mut">Registered shoppers and what they've done.</p>
  <div class="card" id="playertable"></div>
+</section>
+
+<section class="screen" id="s-reviews">
+ <div class="row"><h1>✍️ Product reviews</h1><button class="btn" id="reviewexport" disabled>Export CSV</button></div>
+ <p class="mut" id="reviewstatus" role="status">Loading reviews…</p>
+ <div id="reviewlist" class="ph-no-capture ph-mask"></div>
 </section>
 
 <section class="screen" id="s-products">
@@ -306,6 +316,7 @@ async function refresh() {
     tried(false);
     if ($("s-reports").classList.contains("on")) R = await api("/api/admin/reports");
     render();
+    if ($("s-reviews").classList.contains("on")) await loadReviews();
   }
   catch (e) {
     // A brand remembered in this browser that this admin doesn't manage: forget it and open their own brand.
@@ -406,6 +417,54 @@ const EVENT_TEXT = {
   coupon_used: (e) => `Coupon ${e.code} marked used`, coupon_issued: (e) => `Coupon ${e.code} set back to issued`,
 };
 const cname = (id) => (O.contests.find((c) => c.id === id) || {}).name || id;
+
+// ---------- Product reviews ----------
+function renderReviews(reviews, timeZone) {
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone });
+  return reviews.map((r) => `<article class="card">
+    <div class="row"><h2>${esc(r.productName)}</h2><time class="mut" datetime="${new Date(r.createdAt).toISOString()}">${date.format(r.createdAt)}</time></div>
+    <p class="review-text ph-mask" dir="auto">${esc(r.text)}</p>
+    <div class="row">${r.earnedPoints ? '<span class="pill live">Reviewer received contest points</span>' : ""}
+      <button class="btn danger" style="margin-left:auto" data-id="${esc(r.id)}" onclick="deleteReview(this.dataset.id)" aria-label="Delete review of ${esc(r.productName)}">Delete</button></div>
+  </article>`).join("");
+}
+let reviewRequest = 0;
+async function loadReviews() {
+  const request = ++reviewRequest, list = $("reviewlist"), status = $("reviewstatus"), button = $("reviewexport");
+  list.textContent = ""; status.textContent = "Loading reviews…";
+  button.disabled = true; button.onclick = null;
+  try {
+    const { reviews } = await api("/api/admin/reviews");
+    if (request !== reviewRequest) return;
+    if (!reviews.length) { status.textContent = "No reviews yet for this brand."; return; }
+    list.innerHTML = renderReviews(reviews, O.brand.timeZone);
+    status.textContent = `${fmt(reviews.length)} review${reviews.length === 1 ? "" : "s"} · Newest first · ${O.brand.timeZone}`;
+    button.onclick = () => exportReviews(reviews);
+    button.disabled = false;
+  } catch (e) {
+    if (request === reviewRequest) status.textContent = `Could not load reviews. ${e.message}`;
+  }
+}
+async function deleteReview(id) {
+  if (!confirm("Permanently delete this review? The reviewer keeps any points earned.")) return;
+  try { await api("/api/admin/reviews/delete", { id }); toast("Review deleted"); await refresh(); }
+  catch (e) { toast(e.message, true); }
+}
+function reviewsCsv(reviews) {
+  // Quote multiline fields and keep spreadsheet apps from interpreting user text as a formula.
+  const cell = (s) => `"${(/^[\s\x00-\x1f]*[=+\-@\t\r\n]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`;
+  const rows = [["Product", "Review", "Date (UTC)", "Reviewer received contest points"],
+    ...reviews.map((r) => [r.productName, r.text, new Date(r.createdAt).toISOString(), r.earnedPoints ? "Yes" : "No"])];
+  return rows.map((row) => row.map(cell).join(",")).join("\r\n");
+}
+function exportReviews(reviews) {
+  const link = document.createElement("a");
+  // The UTF-8 marker keeps multilingual reviews readable when opened directly in Excel.
+  link.href = URL.createObjectURL(new Blob(["\uFEFF", reviewsCsv(reviews)], { type: "text/csv;charset=utf-8" }));
+  link.download = `reviews-${O.brand.id}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
 
 const KIND_LABEL = { quiz: "🧠 Quiz", streak: "🔥 Login streak", review: "✍️ Text review", photo: "📷 Photo review", rating: "⭐ Star rating", referral: "👥 Referral", purchase: "🛒 Coupon purchase", ad: "📺 Ad watched", other: "Other" };
 function renderReports() {
