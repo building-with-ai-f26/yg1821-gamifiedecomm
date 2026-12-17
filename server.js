@@ -153,7 +153,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 16,
+    version: 17,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -289,11 +289,42 @@ async function load() {
     withSeedGames(db.brands);
     db.version = 16;
   }
+  if (db.version < 17) {
+    migrateProductActions();
+    db.version = 17;
+  }
   save();
   // Migrations may have changed any row: compare them all once (expected, not "unmarked") and save, before the server
   // takes requests (with 100,000 players this takes about a second; done later it would stall players).
   store.checkAll(true);
   await store.sync();
+}
+// v17: different brands can both sell a product called p1. Prefer the recorded action's
+// brand. When old logs have expired, only move a count if one wallet's catalog matches.
+function migrateProductActions() {
+  function move(u, brandId, key) {
+    const wallet = u?.wallets?.[brandId];
+    if (!wallet || !u.done?.[key]) return;
+    (wallet.done ??= {})[key] = u.done[key];
+    delete u.done[key];
+    markUser(u);
+  }
+  for (const e of db.track) if (e.type === "action.done" && e.data) move(db.users[e.user], e.brandId, `${e.data.action}:${e.data.productId}`);
+  for (const e of db.events) if (e.type === "action") move(db.users[e.user], e.brandId, `${e.action}:${e.productId}`);
+  for (const u of Object.values(db.users)) {
+    for (const key of Object.keys(u.done || {})) {
+      const productId = key.slice(key.indexOf(":") + 1);
+      const matches = Object.keys(u.wallets || {}).filter((id) => db.brands[id]?.products.some((p) => p.id === productId));
+      if (matches.length === 1) move(u, matches[0], key);
+      else {
+        // No reliable attribution. Keep the count private and guard only the possible original brands.
+        // A future brand with the same product id must still accept the player's first review.
+        (u.unassignedActions ??= {})[key] = { count: u.done[key], brands: matches };
+        delete u.done[key];
+        markUser(u);
+      }
+    }
+  }
 }
 // v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
 // db.brands[<its id>]; GlowCart is rebuilt from its seed data if it isn't that brand; every contest gets a brandId;
@@ -347,7 +378,7 @@ function keepLog(kind, row) {
 }
 // `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
 let changes = 0;
-function save() { changes++; store.save(db); notifyLive(); }
+function save(options) { changes++; const pending = store.save(db, options); notifyLive(); return pending; }
 // A player changed: their row is written with the next save (see lib/store.js). Anything that changes a player who isn't
 // the signed-in caller (ctx.user, marked after every request) must call this.
 function markUser(u) { if (u) store.mark("user", u.key); }
@@ -618,7 +649,7 @@ function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = defaultName(key);
   db.users[key] = {
-    key, email, name, joined: {}, done: {}, seen: {}, wallets: {}, // wallets: one per brand, opened on first visit (walletOf)
+    key, email, name, joined: {}, seen: {}, wallets: {}, // wallets: one per brand, opened on first visit (walletOf)
     stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: 0, coinsSpent: 0, contestsJoined: 0 },
     createdAt: Date.now(),
   };
@@ -711,10 +742,10 @@ function credit(u, c, points, reason, kind) {
 function playerAtBrand(u, B) {
   const W = u.wallets?.[B.id] || { history: [] };
   const ids = new Set(B.products.map((p) => p.id));
-  const done = Object.fromEntries(Object.entries(u.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
+  const done = Object.fromEntries(Object.entries(W.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
   const joined = Object.entries(u.joined).filter(([id]) => db.contests.find((c) => c.id === id)?.brandId === B.id).map(([, j]) => j);
   const onlyHere = Object.keys(u.wallets || {}).every((id) => id === B.id) && joined.length === Object.keys(u.joined).length
-    && Object.keys(done).length === Object.keys(u.done || {}).length;
+    && !u.unassignedActions && Object.keys(done).length === Object.keys(W.done || {}).length;
   if (onlyHere) return { stats: u.stats, done, since: u.createdAt };
   const sum = (f) => joined.reduce((s, j) => s + (f(j) || 0), 0);
   const times = (type) => Object.entries(done).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
@@ -1439,7 +1470,7 @@ const routes = {
   },
 
   // Rewards Shop "Earn" actions: points go to every joined live contest that scores this action.
-  "POST /api/action": (_, b, ctx) => {
+  "POST /api/action": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
     limit(`action:${u.key}`, 30, 60_000);
     const type = b.type;
@@ -1453,7 +1484,7 @@ const routes = {
       fail(400, type === "purchase" ? "Purchases at this store count automatically when you check out." : "Referrals aren't counted at this store yet.");
     // Every Earn action counts once per product per player (purchases and referrals too: repeating them used to farm
     // contest points). Real store purchases come in through POST /api/v1/brand/purchases, de-duplicated by order id.
-    if (u.done[doneKey]) fail(400, "Already done for this product");
+    if (u.wallets?.[B.id]?.done?.[doneKey] || u.unassignedActions?.[doneKey]?.brands.includes(B.id)) fail(400, "Already done for this product");
     let reviewText;
     if (type === "review") {
       // JSONB rejects NUL and unpaired surrogates. Keep ordinary Unicode and line breaks intact.
@@ -1474,7 +1505,8 @@ const routes = {
     }
     if (type === "referral") u.stats.referrals++;
     if (type === "purchase") { B.productStats[p.id].purchases++; u.stats.purchases++; }
-    u.done[doneKey] = (u.done[doneKey] || 0) + 1;
+    const wallet = walletOf(u, B);
+    (wallet.done ??= {})[doneKey] = 1;
 
     const credited = [];
     for (const id of activeJoins(u, B)) {
@@ -1490,7 +1522,11 @@ const routes = {
       store.mark("review", id);
     }
     log("action", { user: u.key, brandId: B.id, action: type, productId: p.id, credited: credited.length });
-    save();
+    if (type === "review") {
+      // Even a zero-point review changes the player. The normal end-of-request mark would come too late.
+      markUser(u);
+      await save({ waitForWrite: true });
+    } else save();
     return { me: publicUser(u, B), credited };
   },
 
@@ -2442,7 +2478,7 @@ Object.assign(routes, {
     return { ok: true };
   },
 
-  "POST /api/admin/product/delete": (_, b, ctx) => {
+  "POST /api/admin/product/delete": async (_, b, ctx) => {
     const B = ctx.brand;
     const i = B.products.findIndex((x) => x.id === b.id);
     if (i < 0) fail(404, "Product not found");
@@ -2454,7 +2490,7 @@ Object.assign(routes, {
     delete B.productStats[B.products[i].id];
     B.products.splice(i, 1);
     clearPools(B);
-    save();
+    await save({ waitForWrite: true });
     return { ok: true };
   },
 
@@ -2534,12 +2570,12 @@ Object.assign(routes, {
     return { reviews };
   },
 
-  "POST /api/admin/reviews/delete": (_, b, ctx) => {
+  "POST /api/admin/reviews/delete": async (_, b, ctx) => {
     const review = typeof b.id === "string" && db.reviews[b.id];
     if (!review || review.brandId !== ctx.brand.id) fail(404, "Review not found");
     // Removing the text never reverses points, counts or the once-per-product limit.
     dropReview(review.id);
-    save();
+    await save({ waitForWrite: true });
     return { ok: true };
   },
 
@@ -2553,8 +2589,13 @@ Object.assign(routes, {
     const kindOf = (h) => h.what === "Welcome bonus" ? "welcome" : h.what.startsWith("Prize") ? "prizes"
       : h.what.startsWith("Redeemed") ? "shop" : h.what.startsWith("Entry fee") ? "entryFees" : h.coins > 0 ? "otherIn" : "otherOut";
     const coins = { welcome: 0, prizes: 0, otherIn: 0, shop: 0, entryFees: 0, otherOut: 0, inWallets: 0 };
+    const submissions = { review: 0, rating: 0, photo: 0 };
     const days = {};
     for (const u of users) {
+      for (const [key, count] of Object.entries(W(u).done || {})) {
+        const action = key.slice(0, key.indexOf(":"));
+        if (Object.hasOwn(submissions, action)) submissions[action] += count;
+      }
       coins.inWallets += W(u).coins;
       for (const h of W(u).history || []) {
         const k = kindOf(h);
@@ -2577,9 +2618,9 @@ Object.assign(routes, {
       couponTotals: { issued: coupons.length, used: coupons.filter((k) => k.status === "used").length },
       kinds, earn,
       actions: {
-        reviews: users.reduce((s, u) => s + (u.stats.reviews || 0), 0),
-        ratings: users.reduce((s, u) => s + (u.stats.ratings || 0), 0),
-        photos: users.reduce((s, u) => s + Object.keys(u.done || {}).filter((k) => k.startsWith("photo:")).length, 0),
+        reviews: submissions.review,
+        ratings: submissions.rating,
+        photos: submissions.photo,
         referrals: users.reduce((s, u) => s + (u.stats.referrals || 0), 0),
         purchases: users.reduce((s, u) => s + (u.stats.purchases || 0), 0),
         quizPlays: users.reduce((s, u) => s + (u.stats.quizPlays || 0), 0),
@@ -2709,6 +2750,7 @@ function sessionUser(req, cookie = auth.SESSION_COOKIE) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = "";
+    req.setEncoding("utf8"); // A Hindi character or emoji can span multiple network chunks.
     req.on("data", (ch) => { data += ch; if (data.length > 100_000) { reject(new HttpError(413, "Request too large")); req.destroy(); } });
     req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new HttpError(400, "Invalid JSON")); } });
     req.on("error", reject);

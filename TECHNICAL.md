@@ -136,6 +136,10 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 
 Each row in `db.reviews` contains the fields above plus `brandId`. The UUID identifies the review. The server records the product name at submission and `createdAt` in Unix milliseconds. An explicit product removal in the admin panel also removes its saved reviews. Older review counts have no recoverable text. Only new submissions appear in the list.
 
+The request reader decodes UTF-8 across network chunks. Review submission marks the player even when the award is zero. Submission, deletion and product removal await the shared storage batch before returning success. This covers a process restart after a successful response. If a write fails, waiting requests receive an error and the store queues the changes for retry. Refresh the list or the player's completion status before resubmitting.
+
+Version 17 moves product actions into `u.wallets[brandId].done`. Each brand can use the same product IDs. Players still receive `me.done` keyed by `type:productId` for the current brand. Reports count text reviews, demo photos and ratings from that brand's wallets. The migration first checks recorded actions, then looks for a single matching catalog among the player's wallets. If the brand is uncertain, `u.unassignedActions` retains the original count privately and guards against repeat awards only at the possible original brands. Those counts stay out of brand reports.
+
 Rewards Shop previews points from joined live contests before each action. A zero-point preview explains why and links to eligible contests when the player can join one. Unsent review text stays in the current tab while the player joins a contest. It clears on submission or account change. The server determines the actual credits when the action is submitted. Later joins and scoring edits leave earlier awards and labels unchanged.
 
 **Instant games admin and library (Dec 10)**
