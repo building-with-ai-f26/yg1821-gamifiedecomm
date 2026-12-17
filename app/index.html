@@ -44,6 +44,9 @@ tr.demo td{opacity:.6}
 .modal>.card{width:560px;max-width:100%;max-height:90vh;overflow:auto}
 .screen{display:none}.screen.on{display:block}
 .act{border:1px solid var(--line);border-radius:calc(10px*var(--rs));padding:10px;margin-bottom:8px}
+.review-offer{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 7px;font-size:12px;color:var(--mut);margin-top:6px;overflow-wrap:anywhere}
+.review-offer strong{font-size:13px;white-space:nowrap}
+.review-offer button{background:none;border:0;color:var(--txt);padding:0;font:inherit;cursor:pointer;text-decoration:underline;text-align:left;overflow-wrap:anywhere}
 .act textarea{width:100%;margin-top:6px;background:var(--field);border:1px solid var(--line);color:var(--txt);border-radius:calc(8px*var(--rs));padding:8px;font:inherit}
 .stars span{font-size:22px;cursor:pointer;color:var(--line)}.stars span.on{color:var(--gold)}
 .sm{padding:7px 12px;font-size:13px;margin-top:8px}.done{color:var(--ok);font-size:13px;margin-top:6px}
@@ -233,7 +236,7 @@ let D = null;                 // latest /api/state payload
 let ME = null;                // signed-in player's per-brand id (pid; the server knows who you are from your sign-in cookie)
 let identified = null;        // PostHog: identify by player id, never by email
 let activeId = null, detailTab = "prizes", shopTab = "earn", shopCat = "All";
-const PS = {};                // per-product UI state (open panel, stars picked)
+let PS = {};                  // per-product UI state for this tab (open panel, stars, unsent review)
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString();
@@ -286,7 +289,9 @@ async function refresh() {
   // Live contests first (soonest-ending first); ended ones after, most recently ended first.
   D.contests.sort((a, b) => (a.status === "live") !== (b.status === "live") ? (a.status === "live" ? -1 : 1)
     : a.status === "live" ? a.endsAt - b.endsAt : b.endsAt - a.endsAt);
-  ME = D.me ? D.me.pid : null;
+  const nextPlayer = D.me?.pid ?? null;
+  if (ME !== nextPlayer) PS = {}; // never carry a draft across accounts
+  ME = nextPlayer;
   if (ME && identified !== ME) { try { posthog.identify(ME, { name: D.me.name }); } catch (e) {} identified = ME; }
   render();
   if (ME && checkedIn !== ME) { checkedIn = ME; checkIn(); }
@@ -423,9 +428,10 @@ async function earnAction(pid, type) {
   if (type === "referral") { try { navigator.clipboard.writeText(`https://glowcart.example/p/${pid}?ref=${encodeURIComponent(ME)}`); } catch (e) {} }
   await act(async () => {
     const r = await api("/api/action", body);
+    if (type === "review" && PS[pid]) delete PS[pid].draft;
     const total = r.credited.reduce((s, x) => s + x.points, 0);
     track("earn_action", { action: type, product_id: pid, contests_credited: r.credited.length, points: total });
-    toast(r.credited.length ? `+${total} points across ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : "Saved. None of your joined contests score this action.", !r.credited.length);
+    toast(r.credited.length ? `+${total} points across ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : "Saved · 0 points. No joined contest awarded points for this action.");
     await refresh();
   });
 }
@@ -544,6 +550,25 @@ function scoringRows(c) {
     + `<div class="row" style="padding:8px 0"><span class="mut">Live contests you can join at once</span><span class="price">${D.maxActiveContests} max</span></div>`;
 }
 
+// Preview the current offer only. The server decides the actual award at submission time.
+function reviewOffer(type, live, me, paused, atLimit) {
+  const offers = live.filter((c) => c.scoring[type] > 0);
+  const joined = offers.filter((c) => me?.joined[c.id]);
+  const points = paused ? 0 : joined.reduce((sum, c) => sum + c.scoring[type], 0);
+  let detail;
+  if (paused) detail = "Earning is paused.";
+  else if (!live.length) detail = "No live contest.";
+  else if (!offers.length) detail = "No live contest scores this action.";
+  else if (joined.length) {
+    detail = joined.map((c) => esc(c.name) + (joined.length > 1 ? ` +${fmt(c.scoring[type])}` : "")).join(" · ");
+  } else if (atLimit) detail = "Contest limit reached. Your joined contests do not score this action.";
+  else {
+    const links = offers.map((c) => `<button type="button" data-id="${esc(c.id)}" onclick="openC(this.dataset.id,'scoring')">${esc(c.name)} (+${fmt(c.scoring[type])} pts)</button>`);
+    detail = `${me ? "Join before submitting" : "Sign in and join before submitting"} ${links.join(" · ")}`;
+  }
+  return `<div class="review-offer"><strong class="${points ? "up" : ""}">${points ? "+" + fmt(points) : "0"} pts</strong>${detail}</div>`;
+}
+
 function render() {
   if (!D) return;
   $("pausednote").innerHTML = D.brand.paused ? `<div class="banner">⏸️ <b>${esc(D.brand.name)}'s League is paused for now.</b> You can look around; joining, quizzes and earning are off until it's back. Your points and coins are safe.</div>` : "";
@@ -636,21 +661,31 @@ function render() {
   // Rewards shop
   $("shoptabs").innerHTML = [["earn", "⭐ Earn points"], ["redeem", "🪙 Redeem coins"]].map(([k, l]) => `<button class="${shopTab === k ? "on" : ""}" onclick="shopTab='${k}';render()">${l}</button>`).join("");
   if (shopTab === "earn") {
-    const joinedLive = me ? Object.keys(me.joined).filter((id) => C(id) && C(id).status === "live") : [];
-    const ptsFor = (type) => { const hits = joinedLive.map((id) => C(id).scoring[type] || 0).filter((x) => x > 0); return hits.length ? `+${hits.reduce((s, x) => s + x, 0)} pts · ${hits.length} contest${hits.length > 1 ? "s" : ""}` : "no joined contest scores this"; };
+    const live = D.contests.filter((c) => c.status === "live");
+    const joinedLive = live.filter((c) => me?.joined[c.id]);
+    const ptsFor = (type) => { const hits = joinedLive.map((c) => c.scoring[type] || 0).filter((x) => x > 0); return hits.length ? `+${hits.reduce((s, x) => s + x, 0)} pts · ${hits.length} contest${hits.length > 1 ? "s" : ""}` : "no joined contest scores this"; };
     const done = (t, pid) => me && me.done[`${t}:${pid}`];
-    $("shopbody").innerHTML = (!me ? `<div class="card">Sign in and join a contest to earn points. <button class="btn sm" onclick="signIn()">Sign in</button></div>` : !joinedLive.length ? `<div class="card">Join a contest first; points only count in contests you've joined. <button class="btn sm" onclick="go('contests')">Browse contests</button></div>` : "")
+    const offer = (type) => reviewOffer(type, live, me, D.brand.paused, joinedLive.length >= D.maxActiveContests);
+    const signInButton = '<button class="btn sm" onclick="signIn()">Sign in</button>';
+    let prompt = "";
+    if (!D.brand.paused) {
+      if (!live.length) prompt = `<b>No live contests</b><div class="note">Reviews earn 0 points right now. Joining later won't add points for earlier submissions.</div>${me ? "" : signInButton}`;
+      else if (!me) prompt = `Sign in and join a contest to earn points. ${signInButton}`;
+      else if (!joinedLive.length) prompt = `Join a contest before you submit. Earlier submissions won't earn points. <button class="btn sm" onclick="go('contests')">Browse contests</button>`;
+    }
+    $("shopbody").innerHTML = (prompt ? `<div class="card">${prompt}</div>` : "")
       + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
       + `<div class="grid">${D.products.map((p) => { PS[p.id] ??= { open: false, stars: 0 }; const s = PS[p.id];
         return `<div class="card prod"><div class="img">${p.emoji}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
          ${p.url ? `<a class="mut" style="font-size:13px" href="${esc(shopLink(p))}" target="_blank" rel="noopener">Shop at ${esc(D.brand.name)} ↗</a>` : ""}
          <button class="btn acc" style="width:100%;margin-top:8px" onclick="PS['${p.id}'].open=!PS['${p.id}'].open;render()">${s.open ? "▲ Hide" : "▼ Earn points on this product"}</button>
          ${s.open ? `<div style="margin-top:10px">
-          <div class="act"><b>✍️ Write a review</b><div class="note">${ptsFor("review")}</div>${done("review", p.id) ? '<div class="done">✓ Review posted</div>' : `
+          <div class="act"><b>✍️ Write a review</b>${done("review", p.id) ? '<div class="done">✓ Review posted</div>' : `${offer("review")}
             <div class="note" id="review-note-${p.id}">You get contest points for any honest review, good or bad.</div>
-            <textarea id="t-${p.id}" class="ph-no-capture ph-mask" aria-label="Review of ${esc(p.name)}" aria-describedby="review-note-${p.id}" rows="3" placeholder="30+ words about this product"></textarea><button class="btn sm" onclick="earnAction('${p.id}','review')">Post review</button>`}</div>
-          ${D.brand.pilotSafe ? "" : `<div class="act"><b>📸 Photo review</b><div class="note">${ptsFor("photo")}</div>${done("photo", p.id) ? '<div class="done">✓ Photo added</div>' : `<button class="btn ghost sm" onclick="earnAction('${p.id}','photo')">Upload photo (demo)</button>`}</div>`}
-          <div class="act"><b>⭐ Star rating</b><div class="note">${ptsFor("rating")}</div>${done("rating", p.id) ? '<div class="done">✓ Rated</div>' : `<div class="stars">${[1, 2, 3, 4, 5].map((n) => `<span class="${n <= s.stars ? "on" : ""}" onclick="PS['${p.id}'].stars=${n};render()">★</span>`).join("")}</div><button class="btn ghost sm" onclick="earnAction('${p.id}','rating')">Submit rating</button>`}</div>
+            <textarea id="t-${p.id}" class="ph-no-capture ph-mask" aria-label="Review of ${esc(p.name)}" aria-describedby="review-note-${p.id}" rows="3" placeholder="30+ words about this product"
+              data-product="${esc(p.id)}" oninput="PS[this.dataset.product].draft=this.value">${esc(s.draft)}</textarea><button class="btn sm" onclick="earnAction('${p.id}','review')">Post review</button>`}</div>
+          ${D.brand.pilotSafe ? "" : `<div class="act"><b>📸 Photo review</b>${done("photo", p.id) ? '<div class="done">✓ Photo added</div>' : `${offer("photo")}<button class="btn ghost sm" onclick="earnAction('${p.id}','photo')">Upload photo (demo)</button>`}</div>`}
+          <div class="act"><b>⭐ Star rating</b>${done("rating", p.id) ? '<div class="done">✓ Rated</div>' : `${offer("rating")}<div class="stars">${[1, 2, 3, 4, 5].map((n) => `<span class="${n <= s.stars ? "on" : ""}" onclick="PS['${p.id}'].stars=${n};render()">★</span>`).join("")}</div><button class="btn ghost sm" onclick="earnAction('${p.id}','rating')">Submit rating</button>`}</div>
           ${D.brand.pilotSafe ? "" : D.brand.storeConnected ? `<div class="act"><b>🛒 Shop at ${esc(D.brand.name)}</b><div class="note">${ptsFor("purchase")} · counted automatically when you check out signed in with this email</div></div>` : `<div class="act"><b>👥 Refer a friend</b><div class="note">${ptsFor("referral")} · demo simulates the friend signing up</div>${done("referral", p.id) ? '<div class="done">✓ Friend referred</div>' : `<button class="btn ghost sm" onclick="earnAction('${p.id}','referral')">Copy referral link</button>`}</div>
           <div class="act"><b>🛒 Buy with coupon GLOWLEAGUE</b><div class="note">${ptsFor("purchase")} · demo purchase, no payment</div>${done("purchase", p.id) ? '<div class="done">✓ Bought</div>' : `<button class="btn sm" onclick="earnAction('${p.id}','purchase')">Buy now (demo)</button>`}</div>`}
          </div>` : ""}</div>`; }).join("")}</div>`;

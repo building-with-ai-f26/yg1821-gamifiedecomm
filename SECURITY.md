@@ -93,6 +93,8 @@ The five checks from class, the two extra ones, and what fits this app:
 - The server awards points under the existing contest rules and uses the actual credits to set the incentive disclosure. A client-supplied flag has no effect. Deleting a review never lets the shopper earn again for the same product.
 - Review rows omit the author's account identifiers and email. The server also redacts the shopper's sign-in email if it appears in the submitted text. Free text may still contain other personal details. Treat downloads as private brand data.
 - The admin guard protects both routes. Listing and deletion use `ctx.brand` and reject cross-brand access. An ID belonging to another brand gets the same 404 as a missing ID. Shopper responses and activity logs omit review text.
+- Opening Reviews also loads Overview. The server selects display fields for leaders and winners in Overview, Reports and contest payouts. Recent activity omits staff keys and uses a generic name when the player account is missing. The server retains the original keys for ranking, payment and event processing.
+- Review drafts stay in memory in the current browser tab and clear on submission or account change. Points previews use the brand's effective scoring. The server checks eligibility again on submission.
 - The admin page escapes review text and product names. CSV fields are quoted, embedded quotes doubled and potential spreadsheet formulas prefixed with an apostrophe. Review controls and text are marked for analytics masking.
 - Tests in `tests/app.test.mjs` cover both points outcomes, persistence, brand isolation, deletion, escaped HTML and CSV output. Local file storage appends a deletion record. Older row versions can remain on disk until compaction.
 

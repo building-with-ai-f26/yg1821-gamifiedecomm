@@ -26,6 +26,12 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1p
 #reviewlist article{overflow-wrap:anywhere}
 #reviewlist h2{margin:0}
 .review-text{white-space:pre-wrap;line-height:1.55;margin:12px 0}
+#reviewpoints{margin:16px 0 20px}
+#reviewpoints h2{margin:0}
+#reviewpoints p{margin:8px 0 0;line-height:1.5}
+.review-rule{display:grid;grid-template-columns:minmax(130px,2fr) repeat(3,minmax(90px,1fr)) auto;gap:12px;align-items:center;border-top:1px solid var(--line);padding-top:12px;margin-top:12px;overflow-wrap:anywhere}
+.review-rule small{display:block;color:var(--mut);margin-bottom:3px}
+@media(max-width:960px){.review-rule{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.review-rule>b{grid-column:1/-1}.review-rule button{grid-column:1/-1;justify-self:start}}
 form .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
 label{display:block;font-size:12px;color:var(--mut)}
 input,select,textarea{width:100%;margin-top:4px;background:#11132a;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px;font:inherit}
@@ -123,6 +129,10 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 
 <section class="screen" id="s-reviews">
  <div class="row"><h1>✍️ Product reviews</h1><button class="btn" id="reviewexport" disabled>Export CSV</button></div>
+ <div class="card" id="reviewpoints">
+  <div class="row"><h2>Review points</h2><button class="btn ghost" onclick="openReviewContest()">+ New review contest</button></div>
+  <div id="reviewrules"></div>
+ </div>
  <p class="mut" id="reviewstatus" role="status">Loading reviews…</p>
  <div id="reviewlist" class="ph-no-capture ph-mask"></div>
 </section>
@@ -397,7 +407,15 @@ async function saveEmbed() {
 async function testHook() {
   try { const r = await api("/api/admin/api/webhook/test", {}); toast(r.sent ? `Sent: your server answered ${r.status}` : `Couldn't reach it (${r.error || "no answer"})`, !r.sent || r.status >= 300); } catch (e) { toast(e.message, true); }
 }
-function go(s) { document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on"); document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s)); if (s !== "dev") newKey = ""; refresh().then(() => { if (s === "dev") renderDev(); if (s === "games") loadGames(); }); }
+async function go(s) {
+  document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on"));
+  $("s-" + s).classList.add("on");
+  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s));
+  if (s !== "dev") newKey = "";
+  await refresh();
+  if (s === "dev") renderDev();
+  if (s === "games") loadGames();
+}
 
 const EVENT_TEXT = {
   registered: (e) => `${e.user} registered`, joined: (e) => `${e.user} joined ${cname(e.contestId)}${e.fee ? ` (paid ${e.fee} coins)` : ""}`,
@@ -419,6 +437,35 @@ const EVENT_TEXT = {
 const cname = (id) => (O.contests.find((c) => c.id === id) || {}).name || id;
 
 // ---------- Product reviews ----------
+const REVIEW_ACTIONS = { review: "Text review", photo: "Photo (demo)", rating: "Star rating" };
+function reviewRules(contests, brand) {
+  const live = contests.filter((c) => c.status === "live");
+  const note = brand.paused ? "This brand is paused. Players cannot earn points until it resumes."
+    : live.length ? "Players must join before submitting. Each action scores once per product in each joined contest."
+    : "No live contests. Players can still submit reviews, but they earn 0 points. Launch a contest to offer points on future submissions.";
+  return `<p class="mut">${note}</p>` + live.map((c) => `<div class="review-rule">
+    <b>${esc(c.name)}</b>
+    ${Object.entries(REVIEW_ACTIONS).map(([key, label]) => {
+      const pts = c.scoring[key] || 0;
+      const off = key === "photo" && brand.pilotSafe;
+      return `<div><small>${label}</small><strong class="${!off && pts ? "price" : "mut"}">${off ? "Off · pilot-safe" : pts ? `+${fmt(pts)} pts` : "0 pts"}</strong></div>`;
+    }).join("")}
+    <button class="btn ghost" data-id="${esc(c.id)}" onclick="openReviewContest(this.dataset.id)" aria-label="Edit points for ${esc(c.name)}">Edit points</button>
+  </div>`).join("");
+}
+// Reuse the contest editor so entry rules, prizes and the other scoring options stay visible.
+async function openReviewContest(id) {
+  await go("contests");
+  if (!$("s-contests")?.classList.contains("on")) return;
+  if (id && !O.contests.some((c) => c.id === id && c.status === "live")) return toast("This contest has ended.", true);
+  if (id) editContest(id);
+  else useTemplate("reviews");
+  editingContest.fromReviews = true;
+  const field = $(id ? "f-s-review" : "f-name");
+  field.focus({ preventScroll: true });
+  field.scrollIntoView({ block: "center" });
+}
+
 function renderReviews(reviews, timeZone) {
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone });
   return reviews.map((r) => `<article class="card">
@@ -430,6 +477,7 @@ function renderReviews(reviews, timeZone) {
 }
 let reviewRequest = 0;
 async function loadReviews() {
+  $("reviewrules").innerHTML = reviewRules(O.contests, O.brand);
   const request = ++reviewRequest, list = $("reviewlist"), status = $("reviewstatus"), button = $("reviewexport");
   list.textContent = ""; status.textContent = "Loading reviews…";
   button.disabled = true; button.onclick = null;
@@ -561,7 +609,8 @@ const TEMPLATES = {
 };
 function useTemplate(k) {
   const T = TEMPLATES[k];
-  editingContest = { name: "", desc: "", entry: { type: "free", fee: 0 }, prizes: [{ upTo: 1, coins: 1000, note: "" }, { upTo: 3, coins: 500, note: "" }, { upTo: 10, coins: 200, note: "" }], ...T.make(O.brand.name), template: k, days: T.days };
+  editingContest = { name: "", desc: "", entry: { type: "free", fee: 0 }, prizes: [{ upTo: 1, coins: 1000, note: "" }, { upTo: 3, coins: 500, note: "" }, { upTo: 10, coins: 200, note: "" }],
+    ...T.make(O.brand.name), template: k, days: T.days, fromReviews: editingContest?.fromReviews };
   render(); window.scrollTo(0, 0);
 }
 function editContest(id) {
@@ -570,6 +619,8 @@ function editContest(id) {
 }
 function contestForm(c) {
   const isNew = !c.id;
+  const pointFields = (reviews) => Object.entries(O.actions).filter(([k]) => Object.hasOwn(REVIEW_ACTIONS, k) === reviews)
+    .map(([k, label]) => `<label>${k === "photo" ? "Photo review (demo)" : esc(label)}<input id="f-s-${k}" type="number" min="0" value="${c.scoring[k] || 0}"></label>`).join("");
   const prizes = [...c.prizes, ...Array(Math.max(0, 5 - c.prizes.length)).fill({ upTo: "", coins: "", note: "" })].slice(0, 5);
   return `<div class="card"><form onsubmit="saveContest(event)">
    <h2 style="margin-top:0">${isNew ? "Launch a new contest" : "Edit " + esc(c.name)}</h2>
@@ -583,8 +634,11 @@ function contestForm(c) {
    </div>
    ${O.brand.pilotSafe ? `<p class="note">${SAFE_NOTE}</p>` : ""}
    <label style="margin-top:10px">Description<input id="f-desc" value="${esc(c.desc)}" placeholder="What players do and win"></label>
-   <fieldset><legend>Points: which actions count in this contest (0 = off)</legend><div class="grid">
-    ${Object.entries(O.actions).map(([k, l]) => `<label>${esc(l)}<input id="f-s-${k}" type="number" min="0" value="${c.scoring[k] || 0}"></label>`).join("")}</div></fieldset>
+   <fieldset><legend>Review points</legend>
+    <div class="grid">${pointFields(true)}</div>
+    <p class="mut" style="margin:10px 0 0">Set points per action. Enter 0 to turn off points. Changes apply to future submissions only.${O.brand.pilotSafe ? " Photo reviews are off in pilot-safe mode." : ""}</p>
+   </fieldset>
+   <fieldset><legend>Other points (0 = off)</legend><div class="grid">${pointFields(false)}</div></fieldset>
    <fieldset><legend>AI quiz</legend><div class="grid">
     <label><input id="f-q-on" type="checkbox" ${c.quiz.enabled ? "checked" : ""}>Quiz enabled</label>
     <label>Topic<select id="f-q-topic">${Object.entries(O.topics).map(([k, v]) => `<option value="${k}" ${c.quiz.topic === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
@@ -594,8 +648,15 @@ function contestForm(c) {
    <fieldset><legend>Prizes (coins, paid by rank when the contest ends)</legend>
     ${prizes.map((p, i) => `<div class="grid"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Extra (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" placeholder="e.g. + Hamper"></label></div>`).join("")}
    </fieldset>
-   <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn">${isNew ? "Launch contest" : "Save changes"}</button><button type="button" class="btn ghost" onclick="editingContest=null;render()">Cancel</button></div>
+   <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn">${isNew ? "Launch contest" : "Save changes"}</button><button type="button" class="btn ghost" onclick="closeContestForm()">Cancel</button></div>
   </form></div>`;
+}
+function closeContestForm(saved = false) {
+  const fromReviews = editingContest?.fromReviews;
+  editingContest = null;
+  if (fromReviews) { go("reviews"); window.scrollTo(0, 0); }
+  else if (saved) refresh();
+  else render();
 }
 async function saveContest(ev) {
   ev.preventDefault();
@@ -607,7 +668,7 @@ async function saveContest(ev) {
     quiz: { enabled: $("f-q-on").checked, topic: v("f-q-topic"), difficulty: v("f-q-diff"), questions: v("f-q-n"), maxPlays: v("f-q-plays") },
     prizes: [0, 1, 2, 3, 4].map((i) => ({ upTo: v("f-p-up-" + i), coins: v("f-p-c-" + i), note: v("f-p-n-" + i) })).filter((p) => p.upTo),
   };
-  try { await api("/api/admin/contest", body); toast(body.id ? "Contest updated" : "Contest launched — it's live in the player app"); editingContest = null; refresh(); } catch (e) { toast(e.message, true); }
+  try { await api("/api/admin/contest", body); toast(body.id ? "Contest updated" : "Contest launched — it's live in the player app"); closeContestForm(true); } catch (e) { toast(e.message, true); }
 }
 async function endContest(id) {
   if (!confirm(`End "${cname(id)}" now and pay coin prizes to real players by rank? This can't be undone.`)) return;

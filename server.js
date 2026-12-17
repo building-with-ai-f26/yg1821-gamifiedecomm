@@ -2183,6 +2183,18 @@ function brandAiTotals(ai) {
 }
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
+// The Reviews screen loads Overview too. Keep account keys in the server's standings,
+// payout records and audit log, and return only the display fields to brand admins.
+const adminStanding = (p) => p && ({ name: p.name, rank: p.rank, points: p.points, prize: p.prize, demo: p.demo });
+const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, code: w.code });
+function adminEvent({ user, by, reason, ...event }) {
+  if (user) event.user = db.users[user] ? publicName(db.users[user]) : "Player";
+  // Coupon events use a source label. Other events can carry a staff key in this field.
+  if (by === "api" || by === "admin") event.by = by;
+  if (!event.type.startsWith("pilot_safe") && reason !== undefined) event.reason = reason;
+  return event;
+}
+
 Object.assign(routes, {
   // Admin pages show one brand: the X-Brand header (Step 2 adds a brand picker), else the default brand.
   "GET /api/admin/overview": (q, b, ctx) => {
@@ -2216,12 +2228,12 @@ Object.assign(routes, {
         const lb = standings(c);
         const firstReal = lb.find((p) => p.user);
         return {
-          ...c, scoring: scoringOf(c), seedPlayers: undefined,
+          ...c, scoring: scoringOf(c), seedPlayers: undefined, winners: c.winners?.map(adminWinner),
           realPlayers: users.filter((u) => u.joined[c.id]).length,
           quizPlays: ce.filter((e) => e.type === "quiz_started").length,
           pointsAwarded: ce.filter((e) => e.type === "points").reduce((s, e) => s + e.points, 0),
           coinsPaid: ce.filter((e) => e.type === "prize_paid").reduce((s, e) => s + e.coins, 0),
-          leader: lb[0], bestRealPlayer: firstReal || null,
+          leader: adminStanding(lb[0]), bestRealPlayer: adminStanding(firstReal) || null,
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: ce.filter((e) => e.type === "quiz_started" && e.source === "pool").length },
         };
       }),
@@ -2242,8 +2254,7 @@ Object.assign(routes, {
         avgMs: db.aiTotals.ok ? Math.round(db.aiTotals.okMs / db.aiTotals.ok) : null,
         recent: ai.slice(-10).reverse(),
       },
-      // Why pilot-safe mode changed is for Credexon staff only.
-      recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, ...(e.type.startsWith("pilot_safe") ? { reason: undefined, by: undefined } : {}), user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
+      recentEvents: ev.slice(-25).reverse().map(adminEvent),
       topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
@@ -2290,7 +2301,7 @@ Object.assign(routes, {
   "POST /api/admin/contest/end": (_, b, ctx) => {
     const c = brandContest(b.id, ctx.brand);
     if (c.status !== "live") fail(400, "Already ended");
-    return { paid: endContest(c, "manual") };
+    return { paid: endContest(c, "manual").map(adminWinner) };
   },
 
   // Demo players for a contest, so a brand-new board isn't empty in a live demo. They show with a "Demo" tag, have no rank
@@ -2575,7 +2586,7 @@ Object.assign(routes, {
         adsWatched: users.reduce((s, u) => s + (u.stats.adsWatched || 0), 0),
         playersWithStreak: users.filter((u) => W(u).streak?.last).length,
       },
-      winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: c.winners || [] })),
+      winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: (c.winners || []).map(adminWinner) })),
     };
   },
 

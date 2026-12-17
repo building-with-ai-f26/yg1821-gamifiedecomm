@@ -128,10 +128,15 @@ All POSTs must be JSON (`Content-Type: application/json`) from the app's own ori
 
 | Route | What it does |
 | --- | --- |
+| `GET /api/admin/overview` | Supplies the Reviews screen with this brand's live contests and effective scoring. Standings and winners omit internal player keys. Recent activity uses display names and omits staff keys. |
+| `POST /api/admin/contest` | The Reviews screen opens the existing contest editor to launch or edit a contest. Text review, demo photo and star rating points are independent. Zero disables points for an action. Pilot-safe brands cannot award photo points. |
+| `POST /api/admin/contest/end` and `GET /api/admin/reports` | Admin payout and winner rows contain display names, ranks, coins, reward notes and any prize codes. The internal account key stays on the server. |
 | `GET /api/admin/reviews` | Returns `{ reviews: [{ id, productId, productName, text, createdAt, earnedPoints }] }` for `ctx.brand`, newest first. The admin page shows the brand's local date and exports these rows as CSV with UTC dates. |
 | `POST /api/admin/reviews/delete` | Takes `{ id }` and deletes a review belonging to `ctx.brand`. Returns `{ ok: true }` or 404 for a missing or out-of-brand ID. Earn counts, awarded points and duplicate prevention stay intact. |
 
 Each row in `db.reviews` contains the fields above plus `brandId`. The UUID identifies the review. The server records the product name at submission and `createdAt` in Unix milliseconds. An explicit product removal in the admin panel also removes its saved reviews. Older review counts have no recoverable text. Only new submissions appear in the list.
+
+Rewards Shop previews points from joined live contests before each action. A zero-point preview explains why and links to eligible contests when the player can join one. Unsent review text stays in the current tab while the player joins a contest. It clears on submission or account change. The server determines the actual credits when the action is submitted. Later joins and scoring edits leave earlier awards and labels unchanged.
 
 **Instant games admin and library (Dec 10)**
 
