@@ -74,11 +74,12 @@ async function player(email) {
 }
 const me = async (cookie) => (await call("/api/state", null, cookie)).data.me;
 // The page never gets the internal user key (Batch 0c), so tests that need it read it from the saved database.
-async function userKey(email) {
+async function savedUser(email) {
   await new Promise((r) => setTimeout(r, 200)); // saves are written in batches
   const users = PG ? (await pgQuery("select data from app_row where kind = 'user'")).rows.map((r) => r.data) : Object.values(readFileDb(DB_FILE).users);
-  return users.find((u) => u.email === email)?.key || assert.fail(`no saved user ${email}`);
+  return users.find((u) => u.email === email) || assert.fail(`no saved user ${email}`);
 }
+const userKey = async (email) => (await savedUser(email)).key;
 // A contest launched by the admin for one test (no demo players, so ranks are predictable).
 async function launch(admin, name, extra = {}) {
   const r = await call("/api/admin/contest", { name, days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 300 }, { upTo: 2, coins: 100 }], scoring: { review: 10, rating: 3 }, quiz: { enabled: false }, ...extra }, admin);
@@ -1959,6 +1960,416 @@ test("storage: restart keeps every player, coin and session", async () => {
   assert.equal(again.coins, st.coins); assert.deepEqual(again.joined[bigId], st.joined[bigId]);
   assert.equal((await me(bigCookies[3])).name, "Big 3", "sessions made before the restart still sign in");
 });
+
+// ----- Product reviews -----
+test("reviews: fresh and previously created v17 accounts keep a done map for the previous server version", async () => {
+  const email = "review-rollback@test.local";
+  await player(email);
+  const u = await savedUser(email);
+  assert.deepEqual(u.done, {}, "the previous action handler reads u.done[doneKey] on a fresh account");
+  await stop();
+  await editDb((db) => {
+    db.version = 17;
+    delete db.users[u.key].done; // accounts created by the previous review branch
+  });
+  await start();
+  assert.deepEqual((await savedUser(email)).done, {}, "the startup migration also repairs existing v17 accounts");
+});
+
+test("reviews: only submissions of at most 2,000 characters can earn points or change review counts", async () => {
+  const shopper = bigCookies[21];
+  const brand = (await call("/api/super/brand/new", { name: "Review Length" }, admin)).data.id;
+  const contest = { name: "Review length", scoring: { review: 9 }, days: 7 };
+  assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
+  const { products: [product], contests: [{ id }] } = await state(shopper, brand);
+  assert.equal((await call("/api/join", { contestId: id }, shopper, brand)).status, 200);
+  const submit = (text) => call("/api/action", { type: "review", productId: product.id, text }, shopper, brand);
+  const list = async () => (await call("/api/admin/reviews", null, admin, brand)).data.reviews;
+  const limit = "word ".repeat(30).padEnd(1998, "a") + "🌟";
+  for (const tooLong of [limit + "a", limit.padEnd(96_000, "a")]) {
+    const r = await submit(tooLong);
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /2,?000 characters/i);
+  }
+  assert.deepEqual(await list(), []);
+  const before = await state(shopper, brand);
+  assert.equal(before.me.stats.reviews, 0);
+  assert.equal(before.me.joined[id].points, 0);
+  const accepted = await submit(limit);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.data.credited.map((c) => c.points), [9]);
+  assert.deepEqual((await list()).map((r) => r.text), [limit]);
+});
+
+test("reviews: failed batch rejects all waiting saves and retries marked rows", async (t) => {
+  const file = path.join(DIR, "review-retry.json");
+  const store = await createStore({ file });
+  const db = { reviews: {} };
+  t.mock.method(fs, "appendFileSync", () => { throw new Error("simulated write failure"); }, { times: 1 });
+  t.mock.method(console, "error", () => {}, { times: 1 });
+  const results = await Promise.allSettled(["a", "b"].map((id) => {
+    db.reviews[id] = { id, text: "example ".repeat(30) };
+    store.mark("review", id);
+    return store.save(db, { waitForWrite: true });
+  }));
+  assert.deepEqual(results.map((r) => r.reason?.message), ["simulated write failure", "simulated write failure"]);
+  assert.equal(store.stats.failed, 1);
+  await store.close();
+  assert.deepEqual(readFileDb(file).reviews, db.reviews);
+});
+
+test("reviews: split UTF-8 and acknowledged saves and deletes survive an immediate forced restart", async (t) => {
+  // Only this disposable child is killed. Disable verification so unmarked rows cannot be rescued.
+  const file = path.join(DIR, "review-crash.json"), port = PORT + 200, base = `http://127.0.0.1:${port}`;
+  const env = { ...process.env, PORT: String(port), HOST: "127.0.0.1", APP_URL: base, NODE_ENV: "test",
+    DB_FILE: file, DATABASE_URL: "", STORE_VERIFY: "0", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: ADMIN };
+  let child;
+  const boot = async () => {
+    child = spawn(process.execPath, ["server.js"], { cwd: ROOT, env, stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise((resolve, reject) => {
+      child.stdout.on("data", (d) => { if (String(d).includes("running")) resolve(); });
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`review test server exited (${code})`)));
+    });
+    assert.equal((await call("/api/health", null, null, null, base)).data.storage, "file");
+  };
+  const crash = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise((resolve) => { child.once("exit", resolve); child.kill("SIGKILL"); });
+  };
+  t.after(crash);
+  await boot();
+  const api = (route, body, cookie) => call(route, body, cookie, "glowcart", base);
+  const code = (await api("/api/auth/request", { email: ADMIN })).data.devCode;
+  const { cookie } = await api("/api/auth/code", { email: ADMIN, code });
+  const name = "Restart test";
+  assert.equal((await api("/api/admin/contest", { name, scoring: { review: 17 } }, cookie)).status, 200);
+  const { contests, products } = (await api("/api/state", null, cookie)).data;
+  const contestId = contests.find((c) => c.name === name).id;
+  assert.equal((await api("/api/join", { contestId }, cookie)).status, 200);
+
+  const text = "बेहतरीन 🌟 " + "product ".repeat(28).trim();
+  assert.equal(text.split(/\s+/).length, 30);
+  const action = { type: "review", productId: products[0].id, text };
+  const bytes = Buffer.from(JSON.stringify(action));
+  // Force HTTP chunk boundaries inside a Hindi letter and a four-byte emoji.
+  async function* chunks() {
+    const a = bytes.indexOf("ब") + 1, b = bytes.indexOf("🌟") + 2;
+    yield bytes.subarray(0, a);
+    await new Promise((r) => setTimeout(r, 25));
+    yield bytes.subarray(a, b);
+    await new Promise((r) => setTimeout(r, 25));
+    yield bytes.subarray(b);
+  }
+  const res = await fetch(base + "/api/action", { method: "POST", duplex: "half", body: chunks(),
+    headers: { "Content-Type": "application/json", Cookie: cookie, "X-Brand": "glowcart" } });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).credited.map((c) => c.points), [17]);
+  await crash();
+  const saved = readFileDb(file);
+  const rows = Object.values(saved.reviews || {});
+  assert.equal(rows.length, 1, "the acknowledged review must already be on disk");
+  assert.equal(rows[0].text, text, "split UTF-8 must reach disk intact");
+  assert.ok(rows[0].earnedPoints && rows[0].createdAt > 0);
+  const points = (db) => Object.values(db.users).find((u) => u.email === ADMIN)?.joined[contestId]?.points;
+  assert.equal(points(saved), 17, "points must persist with the review");
+  await boot();
+  const list = async () => (await api("/api/admin/reviews", null, cookie)).data.reviews;
+  const [review] = await list();
+  assert.equal(review?.text, text);
+  assert.equal(review.earnedPoints, true);
+  assert.equal((await api("/api/admin/reviews/delete", { id: review.id }, cookie)).status, 200);
+  await crash();
+  const removed = readFileDb(file);
+  assert.equal(removed.reviews?.[review.id], undefined, "the acknowledged deletion must already be on disk");
+  assert.equal(points(removed), 17, "deleting the review must leave points intact");
+  await boot();
+  assert.deepEqual(await list(), []);
+  assert.equal((await api("/api/state", null, cookie)).data.me.joined[contestId].points, 17);
+  assert.equal((await api("/api/action", action, cookie)).status, 400, "the same product cannot earn again");
+});
+
+test("reviews: one durable private row per submission, labelled by actual contest credits", async () => {
+  const brand = (await call("/api/super/brand/new", { name: "Review Shop" }, admin)).data.id;
+  const email = "reviewer+shop@test.local", shopper = await player(email);
+  const list = async () => {
+    const r = await call("/api/admin/reviews", null, admin, brand);
+    assert.equal(r.status, 200);
+    return r.data.reviews;
+  };
+  const submit = (who, text, earnedPoints) => call("/api/action", { type: "review", productId: "p1", text, earnedPoints, user: "untrusted-client-key" }, who, brand);
+  const short = "honest ".repeat(29).trim(), text = "<b>Disappointed</b>\n" + short;
+  assert.equal((await submit(shopper, short, true)).status, 400);
+  assert.deepEqual(await list(), [], "29 words are refused and never saved");
+  const unpaid = "Unrewarded " + short;
+  assert.deepEqual((await submit(bob, unpaid, true)).data.credited, [], "no contests joined");
+  for (const name of ["First", "Second"]) {
+    const contest = { name, days: 7, scoring: { review: 5 }, quiz: { enabled: false } };
+    assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
+  }
+  const { contests, products } = await state(shopper, brand);
+  for (const c of contests) assert.equal((await call("/api/join", { contestId: c.id }, shopper, brand)).status, 200);
+  const result = await submit(shopper, text, false);
+  assert.equal(result.data.credited.length, 2, "both contests award points for the same review");
+  assert.equal((await submit(shopper, text, false)).status, 400, "duplicate rejected");
+  const reviews = await list();
+  assert.deepEqual(reviews.map((r) => [r.text, r.earnedPoints]), [[text, true], [unpaid, false]]);
+  const [paid] = reviews;
+  assert.ok(paid.id && paid.createdAt > 0);
+  assert.equal(paid.productId, "p1");
+  assert.equal(paid.productName, products[0].name);
+  assert.ok(!JSON.stringify(await state(alice, brand)).includes("Disappointed"), "other shoppers cannot see reviews");
+
+  const key = await userKey(email); // also waits for the save batch
+  const row = PG ? (await pgQuery("select data from app_row where kind='review' and id=$1", [paid.id])).rows[0].data
+    : readFileDb(DB_FILE).reviews[paid.id];
+  assert.equal(row.text, text);
+  assert.equal(row.brandId, brand);
+  assert.equal(row.user, key, "a privacy deletion request can find this review by its author's internal key");
+  assert.ok(!JSON.stringify(row).includes(email), "no reviewer email in storage");
+  assert.ok(!JSON.stringify(reviews).includes(email), "no reviewer email in admin response");
+  assert.ok(!JSON.stringify(reviews).includes(key), "no internal player key in admin response");
+  assert.ok(!JSON.stringify(result.data).includes(key), "no internal player key in submission response");
+  assert.equal((await call("/api/health")).data.unmarked, 0);
+  await stop(); await start();
+  assert.deepEqual(await list(), reviews, "including line breaks and both points flags after restart");
+  assert.equal((await call("/api/admin/reviews/delete", { id: paid.id }, admin, brand)).status, 200);
+  assert.deepEqual(await list(), [reviews[1]]);
+  const after = await state(shopper, brand);
+  for (const c of contests) assert.equal(after.me.joined[c.id].points, 5);
+  assert.equal((await submit(shopper, text, false)).status, 400, "deletion cannot earn a second reward");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await call("/api/health")).data.unmarked, 0);
+  await stop(); await start();
+  assert.deepEqual(await list(), [reviews[1]], "deleted review stays deleted after restart");
+  assert.equal((await call("/api/admin/product", { name: "Replacement" }, admin, brand)).status, 200);
+  assert.equal((await call("/api/admin/product/delete", { id: "p1" }, admin, brand)).status, 200);
+  assert.deepEqual(await list(), [], "removing the product removes its remaining reviews");
+});
+
+test("reviews: only admins of the selected brand can list or delete a review", async () => {
+  const owner = "review-admin@test.local", brand = "apple", other = "nike";
+  await call("/api/super/admins/invite", { email: owner, brandId: brand, sendEmail: false }, admin);
+  const email = "another+reviewer@test.local";
+  const manager = await player(owner), shopper = await player(email);
+  const productId = (await state(shopper, other)).products[0].id;
+  const text = "private ".repeat(30).trim();
+  const body = { type: "review", productId, text: text + " " + email.toUpperCase() };
+  assert.equal((await call("/api/action", body, shopper, other)).status, 200);
+  const list = (who, b) => call("/api/admin/reviews", null, who, b);
+  const listed = await list(admin, other);
+  assert.equal(listed.status, 200);
+  const review = listed.data.reviews.find((r) => r.text.startsWith(text));
+  assert.equal(review.text, text + " [email removed]", "even an address pasted into the review is private");
+  const { id } = review;
+  const remove = (who, b) => call("/api/admin/reviews/delete", { id, brandId: other }, who, b);
+  for (const [who, expected] of [[null, 401], [shopper, 403], [manager, 403]]) {
+    assert.equal((await list(who, other)).status, expected);
+    assert.equal((await remove(who, other)).status, expected);
+  }
+  assert.ok(!(await list(manager, brand)).data.reviews.some((r) => r.id === id));
+  assert.equal((await remove(manager, brand)).status, 404, "another brand's review id is not found");
+  assert.equal((await remove(admin, brand)).status, 404, "even for staff viewing a different brand");
+  assert.ok((await list(admin, other)).data.reviews.some((r) => r.id === id), "unauthorized attempts left the row intact");
+  assert.equal((await remove(admin, other)).status, 200);
+});
+
+test("reviews: identical product ids keep completion, counts and points separate by brand", async () => {
+  const shopper = bigCookies[17];
+  const shop = async (name, review) => {
+    const brand = (await call("/api/super/brand/new", { name }, admin)).data.id;
+    const contest = { name, scoring: { review, rating: 3 }, days: 7 };
+    assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
+    const { products, contests } = await state(shopper, brand);
+    assert.equal(products[0].id, "p1");
+    assert.equal((await call("/api/join", { contestId: contests[0].id }, shopper, brand)).status, 200);
+    return brand;
+  };
+  const earn = (brand, type, productId = "p1") => call("/api/action", { type, productId, stars: 4, text: "useful ".repeat(30) }, shopper, brand);
+  const check = async (brand, reviews, ratings, points) => {
+    const { me, contests } = await state(shopper, brand);
+    assert.deepEqual([me.done["review:p1"] || 0, me.done["rating:p1"] || 0], [Number(reviews > 0), ratings]);
+    assert.deepEqual([me.stats.reviews, me.stats.ratings, me.joined[contests[0].id].points], [reviews, ratings, points]);
+    const { actions } = (await call("/api/admin/reports", null, admin, brand)).data;
+    assert.deepEqual([actions.reviews, actions.ratings], [reviews, ratings]);
+  };
+  const a = await shop("Review North", 10);
+  for (const type of ["review", "rating"]) assert.equal((await earn(a, type)).status, 200);
+  const b = await shop("Review South", 30);
+  await check(b, 0, 0, 0);
+  await check(a, 1, 1, 13);
+  for (const type of ["review", "rating"]) assert.equal((await earn(b, type)).status, 200);
+  assert.equal((await call("/api/admin/product", { name: "North only" }, admin, a)).status, 200);
+  const extra = (await state(shopper, a)).products.find((p) => p.name === "North only");
+  assert.equal((await earn(a, "review", extra.id)).status, 200);
+  await check(a, 2, 1, 23);
+  await check(b, 1, 1, 33);
+  const [review] = (await call("/api/admin/reviews", null, admin, b)).data.reviews;
+  assert.equal((await call("/api/admin/reviews/delete", { id: review.id }, admin, b)).status, 200);
+  await stop(); await start();
+  for (const brand of [a, b]) {
+    for (const type of ["review", "rating"]) assert.equal((await earn(brand, type)).status, 400);
+  }
+  await check(a, 2, 1, 23);
+  await check(b, 1, 1, 33);
+});
+
+test("reviews: legacy product actions use the original brand and never block a future brand", async () => {
+  const shopper = bigCookies[20];
+  const create = async (name) => (await call("/api/super/brand/new", { name }, admin)).data.id;
+  const a = await create("Legacy East"), b = await create("Legacy West");
+  await state(shopper, a);
+  await state(shopper, b);
+  const earn = (brand, type, productId = "p1") => call("/api/action", { type, productId, stars: 4, text: "helpful ".repeat(30) }, shopper, brand);
+  assert.equal((await earn(a, "review")).status, 200);
+  assert.equal((await call("/api/admin/product", { name: "Only East" }, admin, a)).status, 200);
+  const extra = (await state(shopper, a)).products.find((p) => p.name === "Only East").id;
+  await stop();
+  await editDb((db) => {
+    db.version = 16;
+    const u = Object.values(db.users).find((x) => x.email === "big20@test.local");
+    // The review of p1 has a recorded event. The other two old actions have no surviving logs.
+    u.done = { ...u.wallets[a].done, [`review:${extra}`]: 1, "rating:p1": 1 };
+    delete u.wallets[a].done;
+  });
+  await start();
+  const check = async () => {
+    const east = (await state(shopper, a)).me, west = (await state(shopper, b)).me;
+    assert.deepEqual(east.done, { "review:p1": 1, [`review:${extra}`]: 1 });
+    assert.deepEqual(west.done, {});
+    assert.deepEqual([east.stats.reviews, west.stats.reviews, east.stats.ratings, west.stats.ratings], [2, 0, 0, 0]);
+    assert.equal((await earn(a, "review")).status, 400);
+    assert.equal((await earn(a, "review", extra)).status, 400);
+    for (const brand of [a, b]) assert.equal((await earn(brand, "rating")).status, 400);
+  };
+  await check();
+  await stop(); await start();
+  await check();
+  assert.equal((await earn(b, "review")).status, 200);
+  const c = await create("Legacy South");
+  await state(shopper, c);
+  assert.equal((await earn(c, "rating")).status, 200);
+});
+
+test("reviews: admin responses keep player keys private before and after payout", async () => {
+  const brand = (await call("/api/super/brand/new", { name: "Review Privacy" }, admin)).data.id;
+  const shopper = bigCookies[19], text = "helpful ".repeat(30).trim();
+  const contest = { name: "Private reviews", scoring: { review: 12 }, prizes: [{ upTo: 1, coins: 75, note: "Gift" }] };
+  assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
+  const { contests: [{ id }], products, me } = await state(shopper, brand);
+  assert.equal((await call("/api/join", { contestId: id }, shopper, brand)).status, 200);
+  assert.equal((await call("/api/action", { type: "review", productId: products[0].id, text }, shopper, brand)).status, 200);
+  const invite = { email: "review-observer@test.local", brandId: brand, sendEmail: false };
+  assert.equal((await call("/api/super/admins/invite", invite, admin)).status, 200);
+
+  // Opening Reviews fetches Overview as well. Check the complete responses, including event actors.
+  const [playerKey, staffKey] = await Promise.all([userKey("big19@test.local"), userKey(ADMIN)]);
+  const read = async (route, body = null) => {
+    const { status, data } = await call("/api/admin/" + route, body, admin, brand);
+    assert.equal(status, 200);
+    const json = JSON.stringify(data);
+    assert.ok(!json.includes(playerKey), route + " exposed the reviewer's key");
+    assert.ok(!json.includes(staffKey), route + " exposed the staff key");
+    return data;
+  };
+  const live = await read("overview");
+  assert.ok(live.recentEvents.some((event) => event.type === "brand_admin_invited"));
+  for (const row of [live.contests[0].leader, live.contests[0].bestRealPlayer]) {
+    assert.deepEqual([row.name, row.rank, row.points], [me.name, 1, 12]);
+  }
+  const [review] = (await read("reviews")).reviews;
+  assert.deepEqual([review.productId, review.text, review.earnedPoints], [products[0].id, text, true]);
+  const { paid } = await read("contest/end", { id });
+  const ended = await read("overview"), reports = await read("reports");
+  for (const rows of [paid, ended.contests[0].winners, reports.winners[0].winners]) {
+    assert.deepEqual(rows.map((w) => [w.name, w.rank, w.coins, w.note]), [[me.name, 1, 75, "Gift"]]);
+  }
+  assert.equal((await state(shopper, brand)).me.coins, me.coins + 75);
+});
+
+test("reviews: honest review notice, plain text display, reward label and safe CSV", () => {
+  const page = fs.readFileSync(path.join(ROOT, "app/index.html"), "utf8");
+  assert.match(page, /You get contest points for any honest review, good or bad\.<\/div>\s*<textarea\b/);
+  const textarea = page.match(/<textarea\b[^>]*\bid="t-\$\{p\.id\}"[^>]*>/)[0];
+  assert.match(textarea, /\bmaxlength="2000"/);
+  const ids = textarea.match(/\baria-describedby="([^"]+)"/)[1].split(/\s+/);
+  assert.ok(ids.some((id) => page.split(`id="${id}"`)[1]?.split("<")[0].includes("2,000 characters")),
+    "the character limit is visible text associated with the review field");
+  const panel = fs.readFileSync(path.join(ROOT, "app/admin.html"), "utf8");
+  const esc = panel.match(/^const esc = .*$/m)[0];
+  const render = panel.match(/^function renderReviews\([\s\S]*?^\}/m)[0];
+  const csv = panel.match(/^function reviewsCsv\([\s\S]*?^\}/m)[0];
+  const { renderReviews, reviewsCsv } = new Function(`${esc}\n${render}\n${csv}\nreturn { renderReviews, reviewsCsv };`)();
+  const review = { id: "r1", productName: "<i>Product</i>", text: "<b>one & two</b>", createdAt: Date.now(), user: "private-reviewer-key" };
+  for (const earnedPoints of [true, false]) {
+    const html = renderReviews([{ ...review, earnedPoints }], "Asia/Kolkata");
+    assert.ok(html.includes("&lt;b&gt;one &amp; two&lt;/b&gt;") && !html.includes(review.text));
+    assert.ok(html.includes("&lt;i&gt;Product&lt;/i&gt;"));
+    assert.equal(html.includes("Reviewer received contest points"), earnedPoints);
+    assert.ok(!html.includes(review.user), "reviewer key must stay out of the rendered admin page");
+    const out = reviewsCsv([{ ...review, earnedPoints, productName: "@item", text: '=1,"quoted"\nline' }]);
+    assert.ok(out.includes(`"'@item","'=1,""quoted""\nline"`));
+    assert.ok(out.endsWith(earnedPoints ? '"Yes"' : '"No"'));
+    assert.ok(!out.includes(review.user), "reviewer key must stay out of the CSV");
+  }
+});
+test("reviews: admin rules and player offers distinguish potential points from joined contest points", () => {
+  const panel = fs.readFileSync(path.join(ROOT, "app/admin.html"), "utf8");
+  const shop = fs.readFileSync(path.join(ROOT, "app/index.html"), "utf8");
+  const helpers = (page) => [page.match(/^const esc = .*$/m)[0], page.match(/^const fmt = .*$/m)[0]].join("\n");
+  const rules = new Function(helpers(panel) + "\n" + panel.match(/^const REVIEW_ACTIONS = [\s\S]*?^\}/m)[0] + "\nreturn reviewRules;")();
+  const offer = new Function(helpers(shop) + "\n" + shop.match(/^function reviewOffer\([\s\S]*?^\}/m)[0] + "\nreturn reviewOffer;")();
+  const first = { id: "one", status: "live", name: "Review <Club>", scoring: { review: 30, photo: 40, rating: 10 } };
+  const second = { id: "two", status: "live", name: "Sprint", scoring: { review: 7, photo: 0, rating: 0 } };
+  const ended = { ...first, id: "old", name: "Last year", status: "ended" };
+  const list = [first, second];
+  const html = rules([...list, ended], {});
+  assert.match(html, /Review &lt;Club&gt;[\s\S]*\+30 pts[\s\S]*\+40 pts[\s\S]*\+10 pts/);
+  assert.match(html, /Edit points/);
+  assert.doesNotMatch(html, /Last year|<Club>/);
+  assert.match(rules([ended], {}), /No live contests/);
+  assert.doesNotMatch(rules([first], { pilotSafe: true }), /\+40 pts/);
+
+  const me = { joined: {} };
+  assert.match(offer("review", [], me), /0 pts.*No live contest/);
+  assert.match(offer("review", list, null), /Sign in and join/);
+  assert.match(offer("review", list, me), /0 pts.*Join before submitting.*Review &lt;Club&gt;.*\+30 pts/);
+  me.joined.two = {};
+  assert.match(offer("review", list, me), /\+7 pts.*Sprint/);
+  assert.match(offer("photo", [second], me), /0 pts.*No live contest scores/);
+  assert.match(offer("photo", list, me), /0 pts.*Join before submitting.*\+40 pts/);
+  assert.match(offer("photo", list, me, false, true), /0 pts.*Contest limit reached/);
+  me.joined.one = {};
+  assert.match(offer("review", list, me), /\+37 pts.*Review &lt;Club&gt; \+30.*Sprint \+7/);
+  assert.match(offer("photo", list, me), /\+40 pts/);
+  assert.match(offer("rating", list, me), /\+10 pts/);
+  assert.match(offer("rating", list, me, true), /0 pts.*paused/);
+});
+
+test("reviews: editing text, photo and rating points affects future actions only and leaves coins alone", async () => {
+  const brand = "apple", who = bigCookies[18];
+  const config = { name: "Review scoring", days: 7, scoring: { review: 30, photo: 40, rating: 10 }, quiz: { enabled: false } };
+  const save = async (body) => assert.equal((await call("/api/admin/contest", body, admin, brand)).status, 200);
+  await save(config);
+  const { contests, products, me } = await state(who, brand);
+  const id = contests.find((c) => c.name === config.name).id;
+  const earn = async (productId, type) => {
+    const r = await call("/api/action", { productId, type, stars: 4, text: "good ".repeat(30) }, who, brand);
+    assert.equal(r.status, 200);
+    return r.data.credited.map((c) => c.points);
+  };
+  assert.deepEqual(await earn(products[0].id, "review"), []);
+  assert.equal((await call("/api/join", { contestId: id }, who, brand)).status, 200);
+  for (const [key, value] of Object.entries(config.scoring)) assert.deepEqual(await earn(products[1].id, key), [value]);
+  assert.equal((await state(who, brand)).me.joined[id].points, 80);
+  await save({ ...config, id, scoring: { review: 7, photo: 0, rating: 6 } });
+  assert.deepEqual(await earn(products[2].id, "review"), [7]);
+  assert.deepEqual(await earn(products[2].id, "photo"), []);
+  assert.deepEqual(await earn(products[2].id, "rating"), [6]);
+  const after = await state(who, brand);
+  assert.equal(after.me.joined[id].points, 93);
+  assert.equal(after.me.coins, me.coins);
+});
 // ----- Dec 9 QA bug sheet: the rest -----
 test("a player needs at least 1 point to get a rank or a prize (G-01)", async () => {
   const doer = await player("doer@test.local"), idle = await player("idle@test.local");
@@ -2154,7 +2565,7 @@ test("the one-time cleanup removes only the 7 named test accounts, with their se
   await editDb((db) => { after = { target: !!db.users[tKey], keep: !!db.users[kKey], sessions: Object.values(db.sessions).filter((x) => x.user === tKey).length,
     winners: db.contests[0].winners.map((w) => w.user), version: db.version, appleGames: Object.keys(db.brands.apple.games || {}), glowGames: db.brands.glowcart.games }; });
   await start();
-  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 16]);
+  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 18]);
   assert.deepEqual([after.appleGames, after.glowGames], [["spin", "scratch"], undefined], "v16: only Apple gets the instant games");
   assert.ok(!after.winners.includes(tKey) && after.winners.includes(kKey));
 });
@@ -2948,7 +3359,7 @@ test("pilot-safe: the demo brands are unchanged", async () => {
   assert.ok(glow.shop.some((i) => i.grantsPass)); assert.ok(glow.contests.some((c) => c.entry.type === "pass"));
   assert.deepEqual((await gamesOf(alice, "apple")).map((g) => g.id), ["spin", "scratch"]);
 });
-// Last: every player or session the tests changed was marked by the server (STORE_VERIFY counts the ones that weren't).
+// Last: STORE_VERIFY checks that the server marked each changed player, session and review.
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));
   assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
@@ -2977,17 +3388,23 @@ function pageElements() {
   return (id) => (elements[id] ??= {});
 }
 
-test("PostHog identifies the player with only the brand player ID", async () => {
+test("refresh clears drafts when the account changes and identifies only the brand player ID", async () => {
   const me = { pid: "player-id", name: "Test Shopper", email: "shopper@test.local" };
+  let currentPlayer = me;
   const calls = [];
-  const refresh = new Function("api", "posthog", "render", "checkIn", `
-    let D, ME, identified, checkedIn;
+  const page = new Function("api", "posthog", "render", "checkIn", `
+    let D, ME, identified, checkedIn, PS = {};
     ${pageFunction("app/index.html", "refresh")}
-    return refresh;
-  `)(async () => ({ contests: [], me }), { identify: (...args) => calls.push(args) }, () => {}, () => {});
-  await refresh();
-  await refresh();
-  assert.deepEqual(calls, [[me.pid]]);
+    return { refresh, drafts: () => PS };
+  `)(async () => ({ contests: [], me: currentPlayer }), { identify: (...args) => calls.push(args) }, () => {}, () => {});
+  await page.refresh();
+  page.drafts().p1 = { draft: "Still editing" };
+  await page.refresh();
+  assert.equal(page.drafts().p1.draft, "Still editing");
+  currentPlayer = { ...me, pid: "other-player" };
+  await page.refresh();
+  assert.deepEqual(page.drafts(), {});
+  assert.deepEqual(calls, [[me.pid], [currentPlayer.pid]]);
 });
 
 test("PostHog masks click text and replay text on public pages and disables admin replay", () => {

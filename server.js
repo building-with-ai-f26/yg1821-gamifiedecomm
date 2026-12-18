@@ -153,10 +153,11 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 16,
+    version: 18,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
+    reviews: {},
     loginTokens: {}, // sha256(token) -> { email, exp }
     loginCodes: {}, // email -> { hash: sha256(email:code), exp, tries } (one live code per email)
     sessions: {}, // sha256(session) -> { user, exp }
@@ -168,8 +169,8 @@ function seed() {
 
 // ---------- Storage ----------
 // Postgres (Neon) when DATABASE_URL is set, otherwise the local data/db.json file. See lib/store.js.
-// Rows (Dec 2026): a save writes only the rows that changed. Players and sessions must be marked when they change
-// (markUser / setSession / dropSession); the tests set STORE_VERIFY=1, which fails on any unmarked change.
+// Rows (Dec 2026): a save writes only the rows that changed. Mark changed players, sessions and reviews.
+// The tests set STORE_VERIFY=1, which fails on any unmarked change.
 const STORE_VERIFY = process.env.STORE_VERIFY === "1";
 const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABASE_URL, verify: STORE_VERIFY });
 let db;
@@ -194,6 +195,7 @@ async function load() {
   db.loginTokens ??= {};
   db.loginCodes ??= {};
   db.sessions ??= {};
+  db.reviews ??= {};
   db.pools ??= {}; // contestId -> ready-made quiz sets (see "Question pools")
   // v5 (Build 4): login streaks. Existing contests score the streak (5 = sheet values), except quiz-only contests.
   if ((db.version || 0) < 5) {
@@ -287,11 +289,47 @@ async function load() {
     withSeedGames(db.brands);
     db.version = 16;
   }
+  if (db.version < 17) {
+    migrateProductActions();
+    db.version = 17;
+  }
+  if (db.version < 18) {
+    // v17 briefly created players without the product-action map that older releases read.
+    for (const u of Object.values(db.users)) u.done ??= {};
+    db.version = 18;
+  }
   save();
   // Migrations may have changed any row: compare them all once (expected, not "unmarked") and save, before the server
   // takes requests (with 100,000 players this takes about a second; done later it would stall players).
   store.checkAll(true);
   await store.sync();
+}
+// v17: different brands can both sell a product called p1. Prefer the recorded action's
+// brand. When old logs have expired, only move a count if one wallet's catalog matches.
+function migrateProductActions() {
+  function move(u, brandId, key) {
+    const wallet = u?.wallets?.[brandId];
+    if (!wallet || !u.done?.[key]) return;
+    (wallet.done ??= {})[key] = u.done[key];
+    delete u.done[key];
+    markUser(u);
+  }
+  for (const e of db.track) if (e.type === "action.done" && e.data) move(db.users[e.user], e.brandId, `${e.data.action}:${e.data.productId}`);
+  for (const e of db.events) if (e.type === "action") move(db.users[e.user], e.brandId, `${e.action}:${e.productId}`);
+  for (const u of Object.values(db.users)) {
+    for (const key of Object.keys(u.done || {})) {
+      const productId = key.slice(key.indexOf(":") + 1);
+      const matches = Object.keys(u.wallets || {}).filter((id) => db.brands[id]?.products.some((p) => p.id === productId));
+      if (matches.length === 1) move(u, matches[0], key);
+      else {
+        // No reliable attribution. Keep the count private and guard only the possible original brands.
+        // A future brand with the same product id must still accept the player's first review.
+        (u.unassignedActions ??= {})[key] = { count: u.done[key], brands: matches };
+        delete u.done[key];
+        markUser(u);
+      }
+    }
+  }
 }
 // v9 (after Demo Day): brands side by side. The one brand the app held (db.brand + products, stats, shop, ads) becomes
 // db.brands[<its id>]; GlowCart is rebuilt from its seed data if it isn't that brand; every contest gets a brandId;
@@ -345,12 +383,13 @@ function keepLog(kind, row) {
 }
 // `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
 let changes = 0;
-function save() { changes++; store.save(db); notifyLive(); }
+function save(options) { changes++; const pending = store.save(db, options); notifyLive(); return pending; }
 // A player changed: their row is written with the next save (see lib/store.js). Anything that changes a player who isn't
 // the signed-in caller (ctx.user, marked after every request) must call this.
 function markUser(u) { if (u) store.mark("user", u.key); }
 function setSession(hash, s) { db.sessions[hash] = s; store.mark("session", hash); }
 function dropSession(hash) { delete db.sessions[hash]; store.mark("session", hash); }
+function dropReview(id) { delete db.reviews[id]; store.mark("review", id); }
 // Production: compare every row every 10 minutes, so a change that was never marked is still saved (and logged).
 if (IS_PROD) setInterval(() => store.checkAll(), 10 * 60_000).unref();
 
@@ -395,7 +434,7 @@ store.listen((rows) => {
       const c = db.contests.find((x) => x.id === id);
       if (data === null) { if (c) db.contests.splice(db.contests.indexOf(c), 1); } else if (c) replaceInPlace(c, data); else db.contests.push(data);
     } else {
-      const m = db[{ user: "users", session: "sessions", brand: "brands", pool: "pools" }[kind]];
+      const m = db[{ user: "users", session: "sessions", review: "reviews", brand: "brands", pool: "pools" }[kind]];
       if (!m) continue;
       if (data === null) delete m[id]; else if (m[id]) replaceInPlace(m[id], data); else m[id] = data;
     }
@@ -615,7 +654,7 @@ function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = defaultName(key);
   db.users[key] = {
-    key, email, name, joined: {}, done: {}, seen: {}, wallets: {}, // wallets: one per brand, opened on first visit (walletOf)
+    key, email, name, joined: {}, done: {}, seen: {}, wallets: {}, // older releases read done; new actions use the brand wallet
     stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: 0, coinsSpent: 0, contestsJoined: 0 },
     createdAt: Date.now(),
   };
@@ -708,10 +747,10 @@ function credit(u, c, points, reason, kind) {
 function playerAtBrand(u, B) {
   const W = u.wallets?.[B.id] || { history: [] };
   const ids = new Set(B.products.map((p) => p.id));
-  const done = Object.fromEntries(Object.entries(u.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
+  const done = Object.fromEntries(Object.entries(W.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
   const joined = Object.entries(u.joined).filter(([id]) => db.contests.find((c) => c.id === id)?.brandId === B.id).map(([, j]) => j);
   const onlyHere = Object.keys(u.wallets || {}).every((id) => id === B.id) && joined.length === Object.keys(u.joined).length
-    && Object.keys(done).length === Object.keys(u.done || {}).length;
+    && !u.unassignedActions && Object.keys(done).length === Object.keys(W.done || {}).length;
   if (onlyHere) return { stats: u.stats, done, since: u.createdAt };
   const sum = (f) => joined.reduce((s, j) => s + (f(j) || 0), 0);
   const times = (type) => Object.entries(done).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
@@ -1436,7 +1475,7 @@ const routes = {
   },
 
   // Rewards Shop "Earn" actions: points go to every joined live contest that scores this action.
-  "POST /api/action": (_, b, ctx) => {
+  "POST /api/action": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
     limit(`action:${u.key}`, 30, 60_000);
     const type = b.type;
@@ -1450,10 +1489,21 @@ const routes = {
       fail(400, type === "purchase" ? "Purchases at this store count automatically when you check out." : "Referrals aren't counted at this store yet.");
     // Every Earn action counts once per product per player (purchases and referrals too: repeating them used to farm
     // contest points). Real store purchases come in through POST /api/v1/brand/purchases, de-duplicated by order id.
-    if (u.done[doneKey]) fail(400, "Already done for this product");
+    if (u.wallets?.[B.id]?.done?.[doneKey] || u.unassignedActions?.[doneKey]?.brands.includes(B.id)) fail(400, "Already done for this product");
+    let reviewText;
     if (type === "review") {
-      const words = String(b.text || "").trim().split(/\s+/).filter(Boolean).length;
+      // Match the browser's maxlength, including whitespace before trimming.
+      if (typeof b.text === "string" && b.text.length > 2000) fail(400, "Reviews must be 2,000 characters or fewer.");
+      // JSONB rejects NUL and unpaired surrogates. Keep ordinary Unicode and line breaks intact.
+      reviewText = typeof b.text === "string" ? b.text.trim().toWellFormed().replaceAll("\0", "\uFFFD") : "";
+      const words = reviewText.split(/\s+/).filter(Boolean).length;
       if (words < 30) fail(400, `Reviews need 30+ words (you wrote ${words})`);
+      // A shopper may have pasted their sign-in address into the review itself.
+      if (u.email) {
+        const address = u.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const replacement = u.email.length >= "[email removed]".length ? "[email removed]" : "***";
+        reviewText = reviewText.replace(new RegExp(address, "gi"), replacement);
+      }
       B.productStats[p.id].reviews++; u.stats.reviews++;
     }
     if (type === "rating") {
@@ -1463,7 +1513,8 @@ const routes = {
     }
     if (type === "referral") u.stats.referrals++;
     if (type === "purchase") { B.productStats[p.id].purchases++; u.stats.purchases++; }
-    u.done[doneKey] = (u.done[doneKey] || 0) + 1;
+    const wallet = walletOf(u, B);
+    (wallet.done ??= {})[doneKey] = 1;
 
     const credited = [];
     for (const id of activeJoins(u, B)) {
@@ -1471,8 +1522,19 @@ const routes = {
       const pts = scoringOf(c)[type] || 0;
       if (pts > 0) { credit(u, c, pts, `${ACTIONS[type]}: ${p.name}`, type); credited.push({ contestId: c.id, contest: c.name, points: pts }); }
     }
+    // One private review per submission even when several contests give points. Keep the product name at that time.
+    if (type === "review") {
+      const id = crypto.randomUUID();
+      db.reviews[id] = { id, user: u.key, brandId: B.id, productId: p.id, productName: p.name,
+        text: reviewText, createdAt: Date.now(), earnedPoints: credited.length > 0 };
+      store.mark("review", id);
+    }
     log("action", { user: u.key, brandId: B.id, action: type, productId: p.id, credited: credited.length });
-    save();
+    if (type === "review") {
+      // Even a zero-point review changes the player. The normal end-of-request mark would come too late.
+      markUser(u);
+      await save({ waitForWrite: true });
+    } else save();
     return { me: publicUser(u, B), credited };
   },
 
@@ -2165,6 +2227,18 @@ function brandAiTotals(ai) {
 }
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
+// The Reviews screen loads Overview too. Keep account keys in the server's standings,
+// payout records and audit log, and return only the display fields to brand admins.
+const adminStanding = (p) => p && ({ name: p.name, rank: p.rank, points: p.points, prize: p.prize, demo: p.demo });
+const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, code: w.code });
+function adminEvent({ user, by, reason, ...event }) {
+  if (user) event.user = db.users[user] ? publicName(db.users[user]) : "Player";
+  // Coupon events use a source label. Other events can carry a staff key in this field.
+  if (by === "api" || by === "admin") event.by = by;
+  if (!event.type.startsWith("pilot_safe") && reason !== undefined) event.reason = reason;
+  return event;
+}
+
 Object.assign(routes, {
   // Admin pages show one brand: the X-Brand header (Step 2 adds a brand picker), else the default brand.
   "GET /api/admin/overview": (q, b, ctx) => {
@@ -2198,12 +2272,12 @@ Object.assign(routes, {
         const lb = standings(c);
         const firstReal = lb.find((p) => p.user);
         return {
-          ...c, scoring: scoringOf(c), seedPlayers: undefined,
+          ...c, scoring: scoringOf(c), seedPlayers: undefined, winners: c.winners?.map(adminWinner),
           realPlayers: users.filter((u) => u.joined[c.id]).length,
           quizPlays: ce.filter((e) => e.type === "quiz_started").length,
           pointsAwarded: ce.filter((e) => e.type === "points").reduce((s, e) => s + e.points, 0),
           coinsPaid: ce.filter((e) => e.type === "prize_paid").reduce((s, e) => s + e.coins, 0),
-          leader: lb[0], bestRealPlayer: firstReal || null,
+          leader: adminStanding(lb[0]), bestRealPlayer: adminStanding(firstReal) || null,
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: ce.filter((e) => e.type === "quiz_started" && e.source === "pool").length },
         };
       }),
@@ -2224,8 +2298,7 @@ Object.assign(routes, {
         avgMs: db.aiTotals.ok ? Math.round(db.aiTotals.okMs / db.aiTotals.ok) : null,
         recent: ai.slice(-10).reverse(),
       },
-      // Why pilot-safe mode changed is for Credexon staff only.
-      recentEvents: ev.slice(-25).reverse().map((e) => ({ ...e, ...(e.type.startsWith("pilot_safe") ? { reason: undefined, by: undefined } : {}), user: e.user ? db.users[e.user]?.name ?? e.user : undefined })),
+      recentEvents: ev.slice(-25).reverse().map(adminEvent),
       topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
@@ -2272,7 +2345,7 @@ Object.assign(routes, {
   "POST /api/admin/contest/end": (_, b, ctx) => {
     const c = brandContest(b.id, ctx.brand);
     if (c.status !== "live") fail(400, "Already ended");
-    return { paid: endContest(c, "manual") };
+    return { paid: endContest(c, "manual").map(adminWinner) };
   },
 
   // Demo players for a contest, so a brand-new board isn't empty in a live demo. They show with a "Demo" tag, have no rank
@@ -2413,16 +2486,19 @@ Object.assign(routes, {
     return { ok: true };
   },
 
-  "POST /api/admin/product/delete": (_, b, ctx) => {
+  "POST /api/admin/product/delete": async (_, b, ctx) => {
     const B = ctx.brand;
     const i = B.products.findIndex((x) => x.id === b.id);
     if (i < 0) fail(404, "Product not found");
     if (B.products.length <= 1) fail(400, "Keep at least one product");
     log("product_removed", { brandId: B.id, item: B.products[i].name });
+    for (const review of Object.values(db.reviews)) {
+      if (review.brandId === B.id && review.productId === b.id) dropReview(review.id);
+    }
     delete B.productStats[B.products[i].id];
     B.products.splice(i, 1);
     clearPools(B);
-    save();
+    await save({ waitForWrite: true });
     return { ok: true };
   },
 
@@ -2493,6 +2569,24 @@ Object.assign(routes, {
     return { ok: true };
   },
 
+  "GET /api/admin/reviews": (_, b, ctx) => {
+    const reviews = Object.values(db.reviews)
+      .filter((r) => r.brandId === ctx.brand.id)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(({ id, productId, productName, text, createdAt, earnedPoints }) =>
+        ({ id, productId, productName, text, createdAt, earnedPoints }));
+    return { reviews };
+  },
+
+  "POST /api/admin/reviews/delete": async (_, b, ctx) => {
+    const review = typeof b.id === "string" && db.reviews[b.id];
+    if (!review || review.brandId !== ctx.brand.id) fail(404, "Review not found");
+    // Removing the text never reverses points, counts or the once-per-product limit.
+    dropReview(review.id);
+    await save({ waitForWrite: true });
+    return { ok: true };
+  },
+
   // Reports: the coins economy, every coupon with its status, and points given per Earn action per contest.
   // Worked out from what each player record keeps (wallet history, coupons) and per-contest tallies, so nothing
   // depends on how much of the activity log is in memory.
@@ -2503,8 +2597,13 @@ Object.assign(routes, {
     const kindOf = (h) => h.what === "Welcome bonus" ? "welcome" : h.what.startsWith("Prize") ? "prizes"
       : h.what.startsWith("Redeemed") ? "shop" : h.what.startsWith("Entry fee") ? "entryFees" : h.coins > 0 ? "otherIn" : "otherOut";
     const coins = { welcome: 0, prizes: 0, otherIn: 0, shop: 0, entryFees: 0, otherOut: 0, inWallets: 0 };
+    const submissions = { review: 0, rating: 0, photo: 0 };
     const days = {};
     for (const u of users) {
+      for (const [key, count] of Object.entries(W(u).done || {})) {
+        const action = key.slice(0, key.indexOf(":"));
+        if (Object.hasOwn(submissions, action)) submissions[action] += count;
+      }
       coins.inWallets += W(u).coins;
       for (const h of W(u).history || []) {
         const k = kindOf(h);
@@ -2527,16 +2626,16 @@ Object.assign(routes, {
       couponTotals: { issued: coupons.length, used: coupons.filter((k) => k.status === "used").length },
       kinds, earn,
       actions: {
-        reviews: users.reduce((s, u) => s + (u.stats.reviews || 0), 0),
-        ratings: users.reduce((s, u) => s + (u.stats.ratings || 0), 0),
-        photos: users.reduce((s, u) => s + Object.keys(u.done || {}).filter((k) => k.startsWith("photo:")).length, 0),
+        reviews: submissions.review,
+        ratings: submissions.rating,
+        photos: submissions.photo,
         referrals: users.reduce((s, u) => s + (u.stats.referrals || 0), 0),
         purchases: users.reduce((s, u) => s + (u.stats.purchases || 0), 0),
         quizPlays: users.reduce((s, u) => s + (u.stats.quizPlays || 0), 0),
         adsWatched: users.reduce((s, u) => s + (u.stats.adsWatched || 0), 0),
         playersWithStreak: users.filter((u) => W(u).streak?.last).length,
       },
-      winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: c.winners || [] })),
+      winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: (c.winners || []).map(adminWinner) })),
     };
   },
 
@@ -2659,6 +2758,7 @@ function sessionUser(req, cookie = auth.SESSION_COOKIE) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = "";
+    req.setEncoding("utf8"); // A Hindi character or emoji can span multiple network chunks.
     req.on("data", (ch) => { data += ch; if (data.length > 100_000) { reject(new HttpError(413, "Request too large")); req.destroy(); } });
     req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new HttpError(400, "Invalid JSON")); } });
     req.on("error", reject);
