@@ -53,7 +53,11 @@ function start() {
     server.on("exit", (code) => reject(new Error(`server exited (${code})`)));
   });
 }
-function stop() { return new Promise((r) => { server.removeAllListeners("exit"); server.on("exit", r); server.kill("SIGTERM"); }); }
+async function stop() {
+  // Windows terminates immediately without running the SIGTERM save handler. Let the 50 ms test batch land first.
+  if (process.platform === "win32") await new Promise((r) => setTimeout(r, 200));
+  return new Promise((r) => { server.removeAllListeners("exit"); server.on("exit", r); server.kill("SIGTERM"); });
+}
 
 async function call(p, body, cookie, brand, base = BASE) {
   const res = await fetch(base + p, {
@@ -3018,6 +3022,8 @@ test("player help shows the quiz timer, brand time zone and demo copy for demo b
     assert.ok(help.includes(brand.timeZone), `${brand.name} streak uses ${brand.timeZone}`);
     assert.ok(!/no timer|india time/i.test(help), "help omits outdated timer and time zone copy");
     assert.ok(about.includes("no purchase necessary"));
+    assert.equal(about.includes("Product page and build log"), brand.demo);
+    assert.equal(about.includes('href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/"'), brand.demo);
     if (brand.demo) {
       assert.ok(about.includes("About this demo") && about.includes("Built as a class project"), `${brand.name} demo disclosure`);
       assert.ok(about.includes(brand.real ? "a real brand used as a demo" : "a fictional brand"), `${brand.name} brand disclosure`);

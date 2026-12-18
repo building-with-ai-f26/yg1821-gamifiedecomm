@@ -1007,7 +1007,7 @@ function renderHelp() {
   </div>
   <div class="card"><h2 style="margin-top:0">${demo ? "About this demo" : "About this League"}</h2><p class="mut" style="margin-top:0">${leagueInfo} "Demo" players on leaderboards are sample scores.</p>
     <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). The app uses PostHog analytics (page views, clicks and session recordings) to improve the game; your email is never shown to other players.</p>
-    <p><a href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/" target="_blank" rel="noopener" style="color:var(--gold)">Product page and build log →</a></p>
+    ${demo ? '<p><a href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/" target="_blank" rel="noopener" style="color:var(--gold)">Product page and build log →</a></p>' : ""}
     <p class="mut" style="font-size:13px"><a href="/rules" target="_blank" rel="noopener" style="color:var(--gold)">Contest rules</a> · <a href="/terms" target="_blank" rel="noopener" style="color:var(--gold)">Terms</a> · <a href="/privacy" target="_blank" rel="noopener" style="color:var(--gold)">Privacy</a> (drafts). Coins have no cash value; no purchase necessary.</p></div>`;
 }
 function renderNewHere() {
