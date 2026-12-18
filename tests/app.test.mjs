@@ -3376,3 +3376,89 @@ test("/super Export CSV: text that starts like a formula is written as text (CSV
   assert.equal(csvCell(-5), '"-5"', "numbers stay numbers");
   assert.equal(csvCell(null), '""');
 });
+
+const readPage = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
+function pageFunction(file, name) {
+  const source = readPage(file).match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, "m"))?.[0];
+  assert.ok(source, `${name} in ${file}`);
+  return source;
+}
+function pageElements() {
+  const elements = {};
+  return (id) => (elements[id] ??= {});
+}
+
+test("refresh clears drafts when the account changes and identifies only the brand player ID", async () => {
+  const me = { pid: "player-id", name: "Test Shopper", email: "shopper@test.local" };
+  let currentPlayer = me;
+  const calls = [];
+  const page = new Function("api", "posthog", "render", "checkIn", `
+    let D, ME, identified, checkedIn, PS = {};
+    ${pageFunction("app/index.html", "refresh")}
+    return { refresh, drafts: () => PS };
+  `)(async () => ({ contests: [], me: currentPlayer }), { identify: (...args) => calls.push(args) }, () => {}, () => {});
+  await page.refresh();
+  page.drafts().p1 = { draft: "Still editing" };
+  await page.refresh();
+  assert.equal(page.drafts().p1.draft, "Still editing");
+  currentPlayer = { ...me, pid: "other-player" };
+  await page.refresh();
+  assert.deepEqual(page.drafts(), {});
+  assert.deepEqual(calls, [[me.pid], [currentPlayer.pid]]);
+});
+
+test("PostHog masks click text and replay text on public pages and disables admin replay", () => {
+  for (const file of ["app/index.html", "app/admin.html", "docs/index.html", "docs/prototype.html"]) {
+    const init = readPage(file).match(/^\s*posthog\.init\([\s\S]*?(?=<\/script>)/m)?.[0];
+    assert.ok(init, `PostHog initialization in ${file}`);
+    let options;
+    new Function("posthog", init)({ init: (_, config) => { options = config; } });
+    assert.equal(options.mask_all_text, true, `${file} click text`);
+    if (file === "app/admin.html") {
+      assert.equal(options.disable_session_recording, true, `${file} replay`);
+    } else {
+      assert.equal(options.session_recording?.maskTextSelector, "*", `${file} replay text`);
+      assert.equal(options.session_recording?.maskAllInputs, true, `${file} replay inputs`);
+    }
+  }
+});
+
+test("player help shows the quiz timer, brand time zone and demo copy for demo brands", () => {
+  const renderHelp = new Function("D", "$", "esc", "MODES", `${pageFunction("app/index.html", "renderHelp")}; renderHelp();`);
+  const brands = [
+    { name: "New Brand", timeZone: "Europe/London", demo: false, real: false, pilotSafe: true },
+    { name: "New Brand", timeZone: "Europe/London", demo: false, real: false, pilotSafe: false },
+    { name: "GlowCart", timeZone: "Asia/Kolkata", demo: true, real: false, pilotSafe: false },
+    { name: "Apple", timeZone: "America/New_York", demo: true, real: true, pilotSafe: false },
+  ];
+  for (const brand of brands) {
+    const $ = pageElements();
+    renderHelp({ brand, contests: [], actions: {}, products: [], shop: [], maxActiveContests: 5 }, $, String, {});
+    const help = $("howtobody").innerHTML, about = $("aboutbody").innerHTML;
+    assert.equal(help.match(/20 seconds per question/gi)?.length, 2, "both quiz descriptions show the timer");
+    assert.ok(help.includes(brand.timeZone), `${brand.name} streak uses ${brand.timeZone}`);
+    assert.ok(!/no timer|india time/i.test(help), "help omits outdated timer and time zone copy");
+    assert.ok(about.includes("no purchase necessary"));
+    assert.equal(about.includes("Product page and build log"), brand.demo);
+    assert.equal(about.includes('href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/"'), brand.demo);
+    if (brand.demo) {
+      assert.ok(about.includes("About this demo") && about.includes("Built as a class project"), `${brand.name} demo disclosure`);
+      assert.ok(about.includes(brand.real ? "a real brand used as a demo" : "a fictional brand"), `${brand.name} brand disclosure`);
+    } else {
+      assert.ok(about.includes("About this League") && !/fictional|class project|about this demo/i.test(about),
+        `new brand copy with pilot-safe ${brand.pilotSafe ? "on" : "off"}`);
+    }
+  }
+});
+
+test("admin Reports labels coin activity with the selected brand time zone", () => {
+  const renderReports = new Function("R", "O", "$", "esc", "fmt", `${pageFunction("app/admin.html", "renderReports")}; renderReports();`);
+  const report = { coins: {}, days: [{ day: "2026-12-15", given: 500, spent: 0 }], couponTotals: {}, actions: {}, kinds: [], earn: [], winners: [], coupons: [] };
+  for (const timeZone of ["Europe/London", "Asia/Kolkata"]) {
+    const $ = pageElements();
+    renderReports(report, { brand: { timeZone } }, $, String, String);
+    const days = $("rp-days").innerHTML;
+    assert.ok(days.includes(timeZone), `coin activity shows ${timeZone}`);
+    assert.ok(!days.includes("India time"));
+  }
+});
