@@ -153,7 +153,7 @@ function seed() {
         seedPlayers: rivals(0.7),
       },
     ],
-    version: 17,
+    version: 18,
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -292,6 +292,11 @@ async function load() {
   if (db.version < 17) {
     migrateProductActions();
     db.version = 17;
+  }
+  if (db.version < 18) {
+    // v17 briefly created players without the product-action map that older releases read.
+    for (const u of Object.values(db.users)) u.done ??= {};
+    db.version = 18;
   }
   save();
   // Migrations may have changed any row: compare them all once (expected, not "unmarked") and save, before the server
@@ -649,7 +654,7 @@ function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = defaultName(key);
   db.users[key] = {
-    key, email, name, joined: {}, seen: {}, wallets: {}, // wallets: one per brand, opened on first visit (walletOf)
+    key, email, name, joined: {}, done: {}, seen: {}, wallets: {}, // older releases read done; new actions use the brand wallet
     stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 0, coinsEarned: 0, coinsSpent: 0, contestsJoined: 0 },
     createdAt: Date.now(),
   };
@@ -1487,6 +1492,8 @@ const routes = {
     if (u.wallets?.[B.id]?.done?.[doneKey] || u.unassignedActions?.[doneKey]?.brands.includes(B.id)) fail(400, "Already done for this product");
     let reviewText;
     if (type === "review") {
+      // Match the browser's maxlength, including whitespace before trimming.
+      if (typeof b.text === "string" && b.text.length > 2000) fail(400, "Reviews must be 2,000 characters or fewer.");
       // JSONB rejects NUL and unpaired surrogates. Keep ordinary Unicode and line breaks intact.
       reviewText = typeof b.text === "string" ? b.text.trim().toWellFormed().replaceAll("\0", "\uFFFD") : "";
       const words = reviewText.split(/\s+/).filter(Boolean).length;
@@ -1494,7 +1501,8 @@ const routes = {
       // A shopper may have pasted their sign-in address into the review itself.
       if (u.email) {
         const address = u.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        reviewText = reviewText.replace(new RegExp(address, "gi"), "[email removed]");
+        const replacement = u.email.length >= "[email removed]".length ? "[email removed]" : "***";
+        reviewText = reviewText.replace(new RegExp(address, "gi"), replacement);
       }
       B.productStats[p.id].reviews++; u.stats.reviews++;
     }
@@ -1517,7 +1525,7 @@ const routes = {
     // One private review per submission even when several contests give points. Keep the product name at that time.
     if (type === "review") {
       const id = crypto.randomUUID();
-      db.reviews[id] = { id, brandId: B.id, productId: p.id, productName: p.name,
+      db.reviews[id] = { id, user: u.key, brandId: B.id, productId: p.id, productName: p.name,
         text: reviewText, createdAt: Date.now(), earnedPoints: credited.length > 0 };
       store.mark("review", id);
     }

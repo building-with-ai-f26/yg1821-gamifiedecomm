@@ -74,11 +74,12 @@ async function player(email) {
 }
 const me = async (cookie) => (await call("/api/state", null, cookie)).data.me;
 // The page never gets the internal user key (Batch 0c), so tests that need it read it from the saved database.
-async function userKey(email) {
+async function savedUser(email) {
   await new Promise((r) => setTimeout(r, 200)); // saves are written in batches
   const users = PG ? (await pgQuery("select data from app_row where kind = 'user'")).rows.map((r) => r.data) : Object.values(readFileDb(DB_FILE).users);
-  return users.find((u) => u.email === email)?.key || assert.fail(`no saved user ${email}`);
+  return users.find((u) => u.email === email) || assert.fail(`no saved user ${email}`);
 }
+const userKey = async (email) => (await savedUser(email)).key;
 // A contest launched by the admin for one test (no demo players, so ranks are predictable).
 async function launch(admin, name, extra = {}) {
   const r = await call("/api/admin/contest", { name, days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 300 }, { upTo: 2, coins: 100 }], scoring: { review: 10, rating: 3 }, quiz: { enabled: false }, ...extra }, admin);
@@ -1961,6 +1962,45 @@ test("storage: restart keeps every player, coin and session", async () => {
 });
 
 // ----- Product reviews -----
+test("reviews: fresh and previously created v17 accounts keep a done map for the previous server version", async () => {
+  const email = "review-rollback@test.local";
+  await player(email);
+  const u = await savedUser(email);
+  assert.deepEqual(u.done, {}, "the previous action handler reads u.done[doneKey] on a fresh account");
+  await stop();
+  await editDb((db) => {
+    db.version = 17;
+    delete db.users[u.key].done; // accounts created by the previous review branch
+  });
+  await start();
+  assert.deepEqual((await savedUser(email)).done, {}, "the startup migration also repairs existing v17 accounts");
+});
+
+test("reviews: only submissions of at most 2,000 characters can earn points or change review counts", async () => {
+  const shopper = bigCookies[21];
+  const brand = (await call("/api/super/brand/new", { name: "Review Length" }, admin)).data.id;
+  const contest = { name: "Review length", scoring: { review: 9 }, days: 7 };
+  assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
+  const { products: [product], contests: [{ id }] } = await state(shopper, brand);
+  assert.equal((await call("/api/join", { contestId: id }, shopper, brand)).status, 200);
+  const submit = (text) => call("/api/action", { type: "review", productId: product.id, text }, shopper, brand);
+  const list = async () => (await call("/api/admin/reviews", null, admin, brand)).data.reviews;
+  const limit = "word ".repeat(30).padEnd(1998, "a") + "🌟";
+  for (const tooLong of [limit + "a", limit.padEnd(96_000, "a")]) {
+    const r = await submit(tooLong);
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /2,?000 characters/i);
+  }
+  assert.deepEqual(await list(), []);
+  const before = await state(shopper, brand);
+  assert.equal(before.me.stats.reviews, 0);
+  assert.equal(before.me.joined[id].points, 0);
+  const accepted = await submit(limit);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.data.credited.map((c) => c.points), [9]);
+  assert.deepEqual((await list()).map((r) => r.text), [limit]);
+});
+
 test("reviews: failed batch rejects all waiting saves and retries marked rows", async (t) => {
   const file = path.join(DIR, "review-retry.json");
   const store = await createStore({ file });
@@ -2057,7 +2097,7 @@ test("reviews: one durable private row per submission, labelled by actual contes
     assert.equal(r.status, 200);
     return r.data.reviews;
   };
-  const submit = (who, text, earnedPoints) => call("/api/action", { type: "review", productId: "p1", text, earnedPoints }, who, brand);
+  const submit = (who, text, earnedPoints) => call("/api/action", { type: "review", productId: "p1", text, earnedPoints, user: "untrusted-client-key" }, who, brand);
   const short = "honest ".repeat(29).trim(), text = "<b>Disappointed</b>\n" + short;
   assert.equal((await submit(shopper, short, true)).status, 400);
   assert.deepEqual(await list(), [], "29 words are refused and never saved");
@@ -2085,10 +2125,11 @@ test("reviews: one durable private row per submission, labelled by actual contes
     : readFileDb(DB_FILE).reviews[paid.id];
   assert.equal(row.text, text);
   assert.equal(row.brandId, brand);
-  for (const data of [row, reviews]) {
-    assert.ok(!JSON.stringify(data).includes(email), "no reviewer email");
-    assert.ok(!JSON.stringify(data).includes(key), "no internal player key");
-  }
+  assert.equal(row.user, key, "a privacy deletion request can find this review by its author's internal key");
+  assert.ok(!JSON.stringify(row).includes(email), "no reviewer email in storage");
+  assert.ok(!JSON.stringify(reviews).includes(email), "no reviewer email in admin response");
+  assert.ok(!JSON.stringify(reviews).includes(key), "no internal player key in admin response");
+  assert.ok(!JSON.stringify(result.data).includes(key), "no internal player key in submission response");
   assert.equal((await call("/api/health")).data.unmarked, 0);
   await stop(); await start();
   assert.deepEqual(await list(), reviews, "including line breaks and both points flags after restart");
@@ -2248,21 +2289,28 @@ test("reviews: admin responses keep player keys private before and after payout"
 
 test("reviews: honest review notice, plain text display, reward label and safe CSV", () => {
   const page = fs.readFileSync(path.join(ROOT, "app/index.html"), "utf8");
-  assert.match(page, /You get contest points for any honest review, good or bad\.<\/div>\s*<textarea/);
+  assert.match(page, /You get contest points for any honest review, good or bad\.<\/div>\s*<textarea\b/);
+  const textarea = page.match(/<textarea\b[^>]*\bid="t-\$\{p\.id\}"[^>]*>/)[0];
+  assert.match(textarea, /\bmaxlength="2000"/);
+  const ids = textarea.match(/\baria-describedby="([^"]+)"/)[1].split(/\s+/);
+  assert.ok(ids.some((id) => page.split(`id="${id}"`)[1]?.split("<")[0].includes("2,000 characters")),
+    "the character limit is visible text associated with the review field");
   const panel = fs.readFileSync(path.join(ROOT, "app/admin.html"), "utf8");
   const esc = panel.match(/^const esc = .*$/m)[0];
   const render = panel.match(/^function renderReviews\([\s\S]*?^\}/m)[0];
   const csv = panel.match(/^function reviewsCsv\([\s\S]*?^\}/m)[0];
   const { renderReviews, reviewsCsv } = new Function(`${esc}\n${render}\n${csv}\nreturn { renderReviews, reviewsCsv };`)();
-  const review = { id: "r1", productName: "<i>Product</i>", text: "<b>one & two</b>", createdAt: Date.now() };
+  const review = { id: "r1", productName: "<i>Product</i>", text: "<b>one & two</b>", createdAt: Date.now(), user: "private-reviewer-key" };
   for (const earnedPoints of [true, false]) {
     const html = renderReviews([{ ...review, earnedPoints }], "Asia/Kolkata");
     assert.ok(html.includes("&lt;b&gt;one &amp; two&lt;/b&gt;") && !html.includes(review.text));
     assert.ok(html.includes("&lt;i&gt;Product&lt;/i&gt;"));
     assert.equal(html.includes("Reviewer received contest points"), earnedPoints);
+    assert.ok(!html.includes(review.user), "reviewer key must stay out of the rendered admin page");
     const out = reviewsCsv([{ ...review, earnedPoints, productName: "@item", text: '=1,"quoted"\nline' }]);
     assert.ok(out.includes(`"'@item","'=1,""quoted""\nline"`));
     assert.ok(out.endsWith(earnedPoints ? '"Yes"' : '"No"'));
+    assert.ok(!out.includes(review.user), "reviewer key must stay out of the CSV");
   }
 });
 test("reviews: admin rules and player offers distinguish potential points from joined contest points", () => {
@@ -2517,7 +2565,7 @@ test("the one-time cleanup removes only the 7 named test accounts, with their se
   await editDb((db) => { after = { target: !!db.users[tKey], keep: !!db.users[kKey], sessions: Object.values(db.sessions).filter((x) => x.user === tKey).length,
     winners: db.contests[0].winners.map((w) => w.user), version: db.version, appleGames: Object.keys(db.brands.apple.games || {}), glowGames: db.brands.glowcart.games }; });
   await start();
-  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 17]);
+  assert.deepEqual([after.target, after.keep, after.sessions, after.version], [false, true, 0, 18]);
   assert.deepEqual([after.appleGames, after.glowGames], [["spin", "scratch"], undefined], "v16: only Apple gets the instant games");
   assert.ok(!after.winners.includes(tKey) && after.winners.includes(kKey));
 });

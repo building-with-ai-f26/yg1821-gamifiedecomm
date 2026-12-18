@@ -91,7 +91,7 @@ The five checks from class, the two extra ones, and what fits this app:
 ## Product reviews
 
 - The server awards points under the existing contest rules and uses the actual credits to set the incentive disclosure. A client-supplied flag has no effect. Deleting a review never lets the shopper earn again for the same product.
-- Review rows omit the author's account identifiers and email. The server also redacts the shopper's sign-in email if it appears in the submitted text. Free text may still contain other personal details. Treat downloads as private brand data.
+- New review rows store the session user's internal key so staff can locate reviews for a deletion request. The admin API selects only display fields, and CSV exports contain no internal key or reviewer email. The server also redacts the shopper's sign-in email if it appears in the submitted text. Free text may still contain other personal details. Treat downloads as private brand data.
 - The admin guard protects both routes. Listing and deletion use `ctx.brand` and reject cross-brand access. An ID belonging to another brand gets the same 404 as a missing ID. Shopper responses and activity logs omit review text.
 - Product IDs can repeat across brands. The server scopes completion and review counts to the selected wallet. Ambiguous legacy counts stay private and cannot prevent a first review at a new brand.
 - Tests split Hindi text and an emoji across HTTP chunks, force-stop the disposable server immediately after successful submissions and deletes, and check that a failed storage batch rejects waiting requests. The store retries failed writes, so a request that returned an error can still take effect.
