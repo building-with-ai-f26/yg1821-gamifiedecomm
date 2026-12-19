@@ -43,6 +43,17 @@ test("10,000 synthetic customers get stable assignments close to an 80/20 split"
   assert.equal(groupOf(secret, 42, 1), "held_back");
 });
 
+test("the group can't be worked out from the scrambled id", (t) => {
+  const secret = createHash("sha256").update(t.name).digest("hex");
+  let same = 0;
+  for (let i = 0; i < 10_000; i++) {
+    const id = `customer-${i}`;
+    const fromCode = Number.parseInt(scrambleId(secret, id).slice(0, 13), 16) / 2 ** 52 < 0.5 ? "held_back" : "offered";
+    if (fromCode === groupOf(secret, id, 0.5)) same++;
+  }
+  assert.ok(same > 4_700 && same < 5_300, `the scrambled id predicted the group ${same} times in 10,000`);
+});
+
 test("a store with known rates gives the expected difference and 95% interval in either direction", () => {
   const shoppers = [...cohort("offered", 800, 240), ...cohort("held_back", 200, 40)];
   const result = studyReport(shoppers, { now });
