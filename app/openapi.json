@@ -375,6 +375,16 @@
               }
             }
           },
+          "409": {
+            "description": "Two unused coupons of your brand have this code (issued before Dec 24, 2026): don't apply the discount",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
@@ -463,7 +473,7 @@
             }
           },
           "409": {
-            "description": "Already used on another order",
+            "description": "Already used on another order, or two unused coupons of your brand have this code (issued before Dec 24, 2026)",
             "content": {
               "application/json": {
                 "schema": {

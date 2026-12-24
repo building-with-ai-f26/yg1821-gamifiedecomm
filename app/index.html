@@ -301,7 +301,8 @@ async function refresh() {
 // Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
 // Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
 let liveWaiting = false, liveTimer = null, lastLive = 0;
-const busy = () => QZ || AD || GM || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+// A game waits only while its screen shows: a scratch card bought and left unscratched held updates back for good (B1-13).
+const busy = () => QZ || AD || (GM && $("s-games")?.classList.contains("on")) || document.hidden || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 function liveRefresh() {
   if (busy()) { liveWaiting = true; return; }
   liveWaiting = false;
@@ -312,10 +313,18 @@ function liveRefresh() {
 }
 function startLive() {
   if (!window.EventSource) return;
-  const es = new EventSource("/api/live");
-  es.addEventListener("change", liveRefresh);
-  es.onopen = () => $("livedot")?.classList.add("on");
-  es.onerror = () => $("livedot")?.classList.remove("on"); // the browser reconnects by itself
+  const connect = () => {
+    const es = new EventSource("/api/live");
+    es.addEventListener("change", liveRefresh);
+    es.onopen = () => $("livedot")?.classList.add("on");
+    es.onerror = () => {
+      $("livedot")?.classList.remove("on"); // a dropped connection: the browser reconnects by itself
+      // Refused (B1-15: the server allows 100 open pages per network address, 500 in all). The browser never retries a
+      // refusal, so the page does: in about a minute it catches up on what changed and asks again.
+      if (es.readyState === EventSource.CLOSED) setTimeout(() => { liveRefresh(); connect(); }, 45_000 + Math.random() * 30_000);
+    };
+  };
+  connect();
   const later = () => { if (liveWaiting) setTimeout(liveRefresh, 50); };
   document.addEventListener("visibilitychange", later);
   document.addEventListener("focusout", later);
@@ -340,6 +349,7 @@ function go(s) {
   document.querySelectorAll(".screen").forEach((e) => e.classList.remove("on")); $("s-" + s).classList.add("on");
   document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.s === s || (s === "detail" && b.dataset.s === "contests")));
   window.scrollTo(0, 0);
+  if (liveWaiting) liveRefresh(); // e.g. leaving a scratch card on the Games screen: catch up now
 }
 const C = (id) => D.contests.find((c) => c.id === id);
 const J = (id) => D.me && D.me.joined[id];
@@ -448,9 +458,15 @@ async function earnAction(pid, type) {
     await refresh();
   });
 }
+let redeeming = false; // a Redeem on its way: another tap meanwhile does nothing (B1-5: a double tap bought twice)
 async function redeem(itemId) {
   if (!ME) return signIn();
-  await act(async () => { const r = await api("/api/redeem", { itemId }); track("reward_redeemed", { item_id: itemId }); toast(`Redeemed! Code ${r.code}`); await refresh(); });
+  if (redeeming) return;
+  redeeming = true;
+  // A new id for each tap: if the same request reaches the server twice, it buys once.
+  const requestId = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  try { await act(async () => { const r = await api("/api/redeem", { itemId, requestId }); track("reward_redeemed", { item_id: itemId }); toast(`Redeemed! Code ${r.code}`); await refresh(); }); }
+  finally { redeeming = false; }
 }
 
 // ---------- Quiz ----------
@@ -504,6 +520,7 @@ function showQuestion(seconds = QZ.secondsPerQuestion) {
 }
 async function answer(k) {
   if (!QZ || QZ.answered) return; QZ.answered = true;
+  const qz = QZ;
   clearInterval(QZ.tick);
   document.querySelectorAll(".opt").forEach((b) => (b.disabled = true));
   try {
@@ -516,8 +533,14 @@ async function answer(k) {
     $("qfeedback").innerHTML = `<p class="${r.correct ? "up" : "down"}"><b>${r.correct ? "✓ Correct!" : r.timedOut ? "⏱ Time's up." : "✗ Not quite."}</b> <span class="mut">${esc(r.explanation)}</span></p><button class="btn" onclick="nextStep()">${last ? "See results" : "Next question →"}</button>`;
     // Moves on by itself after a moment (no Next tap needed); every explanation is on the results screen.
     const at = QZ.i; QZ.timer = setTimeout(() => { if (QZ && QZ.i === at) nextStep(); }, 1500);
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    // Never stuck on greyed-out options (B1-13): send the same answer again (the server keeps the clock), or close and
+    // come back with Resume quiz.
+    if (QZ === qz && $("qfeedback")) $("qfeedback").innerHTML = `<p class="down">${esc(e.message)}</p><button class="btn" onclick="retryAnswer(${k})">Try again</button> <button class="btn ghost" onclick="closeQuiz()">Close</button>`;
+  }
 }
+function retryAnswer(k) { if (QZ && QZ.answered) { QZ.answered = false; return answer(k); } }
 async function nextStep() {
   if (!QZ || QZ.moving) return;
   clearTimeout(QZ.timer);
@@ -540,8 +563,14 @@ async function finishQuiz() {
      <p class="mut">Points were added to <b>${esc(c.name)}</b> only.</p>
      ${QZ.log.length ? `<details style="margin:0 0 12px"><summary class="mut">Review your answers</summary>${QZ.log.map((x, i) => `<p style="margin:8px 0"><b>${x.correct ? "✓" : "✗"} ${i + 1}. ${esc(x.question)}</b><br><span class="mut">${esc(x.answer)}: ${esc(x.explanation)}</span></p>`).join("")}</details>` : ""}
      <div class="row" style="justify-content:flex-start;gap:8px">${r.playsLeft > 0 ? `<button class="btn" onclick="startQuiz('${c.id}')">Play again</button>` : ""}<button class="btn ghost" onclick="closeQuiz();openC('${c.id}','leaderboard')">See leaderboard</button></div>`);
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    if (!QZ) return;
+    QZ.moving = false; // B1-13: a failed request used to leave "See results" doing nothing
+    quizModal(`<h2 style="margin-top:0">Couldn't get your results</h2><p>${esc(e.message)}</p><p class="mut">Your answers are saved.</p><button class="btn" onclick="retryFinish()">Try again</button> <button class="btn ghost" onclick="closeQuiz()">Close</button>`);
+  }
 }
+function retryFinish() { if (QZ && !QZ.moving) { QZ.moving = true; return finishQuiz(); } }
 
 // ---------- Rendering ----------
 // Server sends the top 20 (plus your row if lower). Demo players show where scores sit but have no rank and win nothing.
@@ -707,8 +736,9 @@ function render() {
     const cats = ["All", ...new Set(D.shop.map((i) => i.category))];
     $("shopbody").innerHTML = `<div class="tabs">${cats.map((k) => `<button class="${shopCat === k ? "on" : ""}" data-cat="${esc(k)}" onclick="shopCat=this.dataset.cat;render()">${esc(k)}</button>`).join("")}</div>
      <div class="grid">${D.shop.filter((i) => shopCat === "All" || i.category === shopCat).map((i) => { const bal = me ? me.coins : 0;
+      const have = i.grantsPass && me && me.hasVipPass; // one VIP pass is enough: joining doesn't use it up (B1-5)
       return `<div class="card item"><div class="img">${esc(i.emoji)}</div><b>${esc(i.name)}</b><p class="mut" style="margin:4px 0 10px">${esc(i.category)} · ${i.stock} left</p>
-       <div class="row"><span class="price">🪙 ${fmt(i.cost)}</span><button class="btn ${bal < i.cost || !i.stock ? "ghost" : ""}" ${!i.stock ? "disabled" : ""} onclick="redeem('${i.id}')">${!i.stock ? "Sold out" : bal < i.cost ? `Need ${fmt(i.cost - bal)}` : "Redeem"}</button></div></div>`; }).join("")}</div>`;
+       <div class="row"><span class="price">🪙 ${fmt(i.cost)}</span><button class="btn ${have || bal < i.cost || !i.stock ? "ghost" : ""}" ${have || !i.stock ? "disabled" : ""} onclick="redeem('${i.id}')">${have ? "✓ You have it" : !i.stock ? "Sold out" : bal < i.cost ? `Need ${fmt(i.cost - bal)}` : "Redeem"}</button></div></div>`; }).join("")}</div>`;
   }
 
   // Wallet & coupons
@@ -755,7 +785,7 @@ function renderProfile() {
       <tr><td>✍️ Reviews</td><td><b>${fmt(st.reviews)}</b></td></tr><tr><td>⭐ Ratings</td><td><b>${fmt(st.ratings)}</b></td></tr>
       ${D.brand.pilotSafe ? "" : `<tr><td>📷 Photo reviews</td><td><b>${fmt(photos)}</b></td></tr><tr><td>👥 Referrals</td><td><b>${fmt(st.referrals)}</b></td></tr>`}
       ${D.brand.pilotSafe ? "" : `<tr><td>🛒 Coupon purchases</td><td><b>${fmt(st.purchases)}</b></td></tr>`}<tr><td>📺 Ads watched</td><td><b>${fmt(st.adsWatched || 0)}</b></td></tr>
-      <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(Math.max(0, st.coinsEarned - 500))}</b></td></tr></table></div>
+      <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(st.prizeCoins)}</b></td></tr></table></div>
   </div>
   <div class="card"><h2 style="margin-top:0">🕹️ Game history</h2>${PH == null ? '<p class="mut">Loading…</p>' : PH.length ? `<ul class="tl">${PH.map((h) => `<li><span class="ic">${h.icon}</span><span class="tx">${esc(h.text)}${h.contest && h.type === "points" ? ` <span class="mut">in ${esc(h.contest)}</span>` : ""}<small>${agoText(h.t)}</small></span>${h.points ? `<span class="amt up">+${fmt(h.points)} pts</span>` : h.coins ? `<span class="amt ${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : "−"}${fmt(Math.abs(h.coins))} 🪙</span>` : ""}</li>`).join("")}</ul>` : '<p class="mut">Nothing yet. Join a contest and play!</p>'}</div>`;
 }
@@ -811,6 +841,7 @@ async function playGame(id) {
   let r;
   try { r = await api("/api/games/play", { game: id }); } catch (e) { GM = null; toast(e.message, true); render(); return; }
   r.game = id;
+  D.me = r.me; // the wallet after this play, so a re-render before the card is scratched doesn't show the old balance (B1-13)
   $("bal").textContent = fmt(r.me.coins);
   if (id === "spin") {
     const n = D.games.find((g) => g.id === "spin").segments.length, step = 360 / n;

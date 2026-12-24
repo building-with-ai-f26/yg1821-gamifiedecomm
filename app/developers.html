@@ -133,7 +133,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <tr><td>401</td><td>Missing, wrong or revoked API key</td><td>No</td></tr>
 <tr><td>403</td><td>Not allowed (for example signing in a Credexon staff or brand admin account, of any brand)</td><td>No</td></tr>
 <tr><td>404</td><td>The product, coupon or contest isn't in your brand (including a <code>couponCode</code> in a purchase that isn't one of your League coupons)</td><td>No</td></tr>
-<tr><td>409</td><td>Conflict: a coupon already used on another order, or an <code>externalId</code> another of your players has</td><td>No</td></tr>
+<tr><td>409</td><td>Conflict: a coupon already used on another order (or a code two older coupons share), or an <code>externalId</code> another of your players has</td><td>No</td></tr>
 <tr><td>415</td><td>Send <code>Content-Type: application/json</code> with a body</td><td>No</td></tr>
 <tr><td>429</td><td>Over 120 calls a minute for your brand (all its keys together), or over 3,000 calls a minute from one IP address (every brand and key calling from it; see <a href="#limits">limits</a>)</td><td>Yes, after <code>Retry-After</code> seconds</td></tr>
 <tr><td>5xx or timeout</td><td>Our side or the network</td><td>Yes, with backoff (1 s, 5 s, 30 s)</td></tr></table>
@@ -199,7 +199,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <div class="note">Don't rely on <code>couponCode</code> in the purchase call alone: the purchase is reported after the order is placed, and a League coupon used elsewhere answers 200 with <code>coupon.error</code>, too late to refuse the discount. Pass only League <code>CRX-</code>/<code>WIN-</code> codes there: any other code (yours, or a code-pool code from a game) makes the purchase call a 404 and the order line isn't recorded. There is no un-redeem yet: if an order is cancelled, handle it on your side.</div>
 
 <h3 id="coupon-check"><span class="ep GET">GET</span>/brand/coupons?code=…</h3>
-<p>Only your brand's coupons are found; codes are not case-sensitive. <code>source</code> is <code>shop</code>, <code>prize</code> or <code>game</code>. A game coupon that uses a code pool you uploaded carries your own code instead, which you check in your store as usual (and leave out of <code>couponCode</code> when you report the purchase).</p>
+<p>Only your brand's coupons are found; codes are not case-sensitive, and each code is one coupon of your brand (a 409 means two coupons issued before Dec 24, 2026 share it: don't apply the discount). <code>source</code> is <code>shop</code>, <code>prize</code> or <code>game</code>. A game coupon that uses a code pool you uploaded carries your own code instead, which you check in your store as usual (and leave out of <code>couponCode</code> when you report the purchase).</p>
 <pre><code>{ "code": "CRX-4A1F9C", "valid": true, "status": "issued", "source": "shop", "reward": "20% off coupon",
   "coins": 600, "issuedAt": 1765300000000, "usedAt": null, "orderId": null,
   "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812" } }</code></pre>
@@ -212,7 +212,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <table><tr><th>Result</th><th>Meaning</th></tr>
 <tr><td>200, <code>duplicate: false</code></td><td>Redeemed now. <code>amount</code> is added to coupon sales</td></tr>
 <tr><td>200, <code>duplicate: true</code></td><td>Already redeemed on this same order (safe retry)</td></tr>
-<tr><td>409</td><td>Already used on another order: don't apply the discount</td></tr>
+<tr><td>409</td><td>Already used on another order (or, rarely, two coupons issued before Dec 24, 2026 share the code): don't apply the discount</td></tr>
 <tr><td>404</td><td>Not a coupon of your brand</td></tr></table>
 
 <h2 id="sso">Sign in your shoppers (SSO) <span class="tag req">Level 2</span></h2>

@@ -3519,6 +3519,288 @@ test("login streak (B1-12): days count by the calendar in the brand's time zone,
     assert.equal(await checkIn(Date.UTC(2027, 10, 8, 4, 30)), 2, "7 November, 23:30: the next day");
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+// ----- Coins and coupons (Dec 24 bug review) -----
+test("Rewards Shop (B1-5): the same redeem sent twice buys once, and a second VIP pass is refused while one is held", async () => {
+  const tapper = await player("double-tap@test.local");
+  const start = (await me(tapper)).coins; // GlowCart: the welcome coins
+  const item = (await state(tapper)).shop.find((i) => !i.grantsPass && i.stock > 0 && i.cost * 2 <= start);
+  // Two taps sent at once with one request id (a double tap, or the browser sending a request again): one purchase.
+  const [r1, r2] = await Promise.all([1, 2].map(() => call("/api/redeem", { itemId: item.id, requestId: "tap-1" }, tapper)));
+  assert.deepEqual([r1.status, r2.status], [200, 200], JSON.stringify([r1.data, r2.data]));
+  assert.equal(r1.data.code, r2.data.code, "both answers name the one coupon");
+  let m = await me(tapper);
+  assert.equal(m.coins, start - item.cost, "paid once");
+  assert.equal(m.coupons.filter((k) => k.itemId === item.id).length, 1);
+  // A new tap (a new request id) is a new purchase.
+  const r3 = await call("/api/redeem", { itemId: item.id, requestId: "tap-2" }, tapper);
+  assert.equal(r3.status, 200); assert.notEqual(r3.data.code, r1.data.code);
+  assert.equal((await me(tapper)).coins, start - 2 * item.cost);
+  // The VIP pass isn't used up by joining, so a second one would be coins for nothing.
+  const vip = await player("vip-twice@test.local");
+  const pass = (await state(vip)).shop.find((i) => i.grantsPass);
+  const id = await launch(admin, "VIP Coins", { scoring: { purchase: 10 }, prizes: [{ upTo: 1, coins: 1000 }] });
+  assert.equal((await call("/api/join", { contestId: id }, vip)).status, 200);
+  assert.equal((await call("/api/action", { type: "purchase", productId: (await state(vip)).products[4].id }, vip)).status, 200);
+  assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
+  const rich = (await me(vip)).coins;
+  assert.ok(rich >= 2 * pass.cost, "enough coins for two passes");
+  assert.equal((await call("/api/redeem", { itemId: pass.id }, vip)).status, 200);
+  const again = await call("/api/redeem", { itemId: pass.id }, vip);
+  assert.equal(again.status, 400);
+  assert.match(again.data.error, /already have/i);
+  m = await me(vip);
+  assert.equal(m.coins, rich - pass.cost, "the second pass took no coins");
+  assert.equal(m.hasVipPass, true);
+  assert.equal(m.coupons.filter((k) => k.itemId === pass.id).length, 1);
+});
+
+test("player page (B1-5): a second Redeem tap while the first is on its way sends nothing; a held VIP pass shows 'You have it'", async () => {
+  const page = readPage("app/index.html"), escSrc = page.match(/^const esc = .*$/m)[0];
+  const sent = [], answers = [];
+  const redeem = new Function("api", "act", "track", "toast", "refresh", "signIn", `let ME = "plr_1";
+    ${page.match(/^let redeeming\b.*$/m)?.[0] ?? ""}
+    ${pageFunction("app/index.html", "redeem")}
+    return redeem;`)((p, body) => { sent.push(body); return new Promise((ok) => answers.push(() => ok({ code: "CRX-AAAAAA" }))); },
+    async (fn) => { try { return await fn(); } catch (e) {} }, () => {}, () => {}, async () => {}, () => {});
+  const first = redeem("s2"); redeem("s2");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sent.length, 1, "the second tap sends nothing while the first is on its way");
+  assert.ok(sent[0].requestId, "the purchase carries a request id");
+  answers.forEach((ok) => ok()); await first;
+  const third = redeem("s2");
+  assert.equal(sent.length, 2, "after the answer, a new tap is a new purchase");
+  assert.notEqual(sent[1].requestId, sent[0].requestId);
+  answers.forEach((ok) => ok()); await third;
+  // The Rewards Shop card: one VIP pass is enough.
+  const cb = page.match(/D\.shop\.filter\([^\n]*?\)\.map\((\(i\) => \{[\s\S]*?\})\)\.join\(""\)/)?.[1];
+  assert.ok(cb, "the shop item card template");
+  const card = (meNow) => new Function("me", "fmt", `${escSrc}\nreturn ${cb};`)(meNow, String);
+  const pass = { id: "s7", name: "VIP Contest Entry Pass", category: "Passes", emoji: "🏆", cost: 400, stock: 50, grantsPass: true };
+  const held = card({ coins: 1000, hasVipPass: true })(pass);
+  assert.match(held, /You have it/); assert.match(held, /<button[^>]*disabled/);
+  const notHeld = card({ coins: 1000, hasVipPass: false })(pass);
+  assert.match(notHeld, />Redeem</); assert.doesNotMatch(notHeld, /disabled/);
+});
+
+// A side server whose 3-byte random draws (coupon codes) can be set by the test: write hex values to <dir>/draws.
+const DRAWS_PRELOAD = (dir) => `import crypto from "node:crypto"; import fs from "node:fs";
+const real = crypto.randomBytes, file = ${JSON.stringify(path.join(dir, "draws"))};
+crypto.randomBytes = (size, ...rest) => {
+  const queue = size === 3 && fs.existsSync(file) ? fs.readFileSync(file, "utf8").split(" ").filter(Boolean) : [];
+  if (queue.length) { fs.writeFileSync(file, queue.slice(1).join(" ")); return Buffer.from(queue[0], "hex"); }
+  return real.call(crypto, size, ...rest);
+};`;
+async function editSideDb(dir, change) {
+  const s = await createStore({ file: path.join(dir, "db.json"), databaseUrl: "" });
+  const db = await s.load();
+  change(db);
+  s.save(db); s.checkAll(true);
+  await s.close();
+}
+test("coupon codes (B1-6): never the same code twice at one brand, and a checkout never takes another player's coupon", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  const draws = (...hex) => fs.writeFileSync(path.join(dir, "draws"), hex.join(" "));
+  let side = await sideServer(dir, { preload: DRAWS_PRELOAD(dir) });
+  try {
+    const sb = side.base, sadmin = await side.admin(), A = "apple";
+    const x = await player("code-x@test.local", sb), y = await player("code-y@test.local", sb);
+    const pid = {};
+    for (const [n, c] of [["x", x], ["y", y]]) pid[n] = (await call("/api/state", null, c, A, sb)).data.me.pid;
+    // Rewards Shop (CRX-): Y's first draw is X's code, so Y gets another.
+    draws("ababab", "ababab");
+    const cx = (await call("/api/redeem", { itemId: "as2" }, x, A, sb)).data.code, cy = (await call("/api/redeem", { itemId: "as2" }, y, A, sb)).data.code;
+    assert.equal(cx, "CRX-ABABAB");
+    assert.notEqual(cy, cx, "a code already held at this brand is never given again");
+    assert.match(cy, /^CRX-[0-9A-F]{6}$/);
+    // Contest prizes (WIN-): two winners, the same first draw.
+    const made = await call("/api/admin/contest", { name: "Code Cup", days: 7, entry: { type: "free" }, prizes: [{ upTo: 2, coins: 0, note: "Free case" }], scoring: { purchase: 10 }, quiz: { enabled: false } }, sadmin, A, sb);
+    assert.equal(made.status, 200, JSON.stringify(made.data));
+    const cup = (await call("/api/state", null, sadmin, A, sb)).data.contests.find((c) => c.name === "Code Cup").id;
+    for (const c of [x, y]) {
+      assert.equal((await call("/api/join", { contestId: cup }, c, A, sb)).status, 200);
+      assert.equal((await call("/api/action", { type: "purchase", productId: "ap1" }, c, A, sb)).status, 200);
+    }
+    draws("cdcdcd", "cdcdcd");
+    assert.equal((await call("/api/admin/contest/end", { id: cup }, sadmin, A, sb)).status, 200);
+    const win = {};
+    for (const [n, c] of [["x", x], ["y", y]]) win[n] = (await call("/api/state", null, c, A, sb)).data.me.coupons.find((k) => k.prize).code;
+    assert.ok(Object.values(win).includes("WIN-CDCDCD"));
+    assert.notEqual(win.x, win.y, "two winners never share a prize code");
+    // Instant games (WIN- codes when the prize has no code pool of the brand's own): not a contest prize's code either.
+    const spin = (await call("/api/admin/games", null, sadmin, A, sb)).data.games.spin;
+    const set = await call("/api/admin/games", { game: "spin", config: { ...spin, on: true, cost: 1, daily: 50, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Gift", kind: "coupon", coupon: "Store gift", weight: 1000 }] } }, sadmin, A, sb);
+    assert.equal(set.status, 200, JSON.stringify(set.data));
+    draws("cdcdcd");
+    let game = null;
+    for (let i = 0; i < 5 && !game; i++) { const r = await call("/api/games/play", { game: "spin" }, x, A, sb); assert.equal(r.status, 200); if (r.data.prize.kind === "coupon") game = r.data.prize.code; }
+    assert.match(game, /^WIN-[0-9A-F]{6}$/);
+    assert.ok(!Object.values(win).includes(game), "a game's code is never a prize code already given");
+    const key = (await call("/api/admin/api/key/new", { label: "Store" }, sadmin, A, sb)).data.key;
+    // Codes two players got before codes were checked (made here by hand): the store's checkout picks the right one.
+    await side.stop();
+    await editSideDb(dir, (db) => {
+      const u = (email) => Object.values(db.users).find((v) => v.email === email).wallets.apple.coupons;
+      Object.assign(u("code-x@test.local").find((k) => k.code === "CRX-ABABAB"), { status: "used", usedAt: Date.now(), orderId: "o-1" });
+      u("code-y@test.local").find((k) => k.code === cy).code = "CRX-ABABAB";
+      u("code-y@test.local").find((k) => k.prize).code = win.x;
+    });
+    side = await sideServer(dir, { preload: DRAWS_PRELOAD(dir) });
+    const api = async (method, p, body) => { const r = await fetch(side.base + "/api/v1" + p, { method, headers: { Authorization: `Bearer ${key}`, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => null) }; };
+    const check = await api("GET", "/brand/coupons?code=CRX-ABABAB");
+    assert.equal(check.status, 200);
+    assert.deepEqual([check.data.status, check.data.player.id], ["issued", pid.y], "the one not used yet: Y's");
+    const retry = await api("POST", "/brand/coupons/redeem", { code: "CRX-ABABAB", orderId: "o-1" });
+    assert.deepEqual([retry.status, retry.data.duplicate, retry.data.player.id], [200, true, pid.x], "a retry of X's order is X's coupon, and changes nothing");
+    const used = await api("POST", "/brand/coupons/redeem", { code: "CRX-ABABAB", orderId: "o-2", amount: 10 });
+    assert.deepEqual([used.status, used.data.status, used.data.orderId, used.data.player.id], [200, "used", "o-2", pid.y], JSON.stringify(used.data));
+    assert.equal((await api("POST", "/brand/coupons/redeem", { code: "CRX-ABABAB", orderId: "o-3" })).status, 409, "both used now");
+    // Two unused coupons with one code: refused, never a guess.
+    assert.equal((await api("GET", `/brand/coupons?code=${win.x}`)).status, 409);
+    assert.equal((await api("POST", "/brand/coupons/redeem", { code: win.x, orderId: "o-4" })).status, 409);
+    for (const c of [x, y]) assert.equal((await call("/api/state", null, c, A, side.base)).data.me.coupons.find((k) => k.code === win.x).status, "issued", "neither was marked used");
+    assert.equal((await call("/api/health", null, null, null, side.base)).data.unmarked, 0);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("admin products (B2-11): saving a product keeps the cents in its price", async () => {
+  const brand = (await call("/api/super/brand/new", { name: "Cents Store" }, admin)).data.id;
+  assert.equal((await call("/api/admin/product", { name: "Echo Dot", price: "49.99", details: "Smart speaker" }, admin, brand)).status, 200);
+  let p = (await state(null, brand)).products.find((x) => x.name === "Echo Dot");
+  assert.equal(p.price, 49.99);
+  // An edit that changes only the details sends the price back as the form shows it.
+  assert.equal((await call("/api/admin/product", { id: p.id, name: p.name, price: String(p.price), details: "Smart speaker, 5th generation" }, admin, brand)).status, 200);
+  p = (await state(null, brand)).products.find((x) => x.id === p.id);
+  assert.deepEqual([p.price, p.details], [49.99, "Smart speaker, 5th generation"]);
+  assert.equal((await call("/api/admin/product", { id: p.id, name: p.name, price: "12.5" }, admin, brand)).status, 200);
+  assert.equal((await state(null, brand)).products.find((x) => x.id === p.id).price, 12.5);
+  assert.match(readPage("app/admin.html"), /id="pr-price" type="number" min="0" step="0\.01"/, "the price field takes cents");
+});
+
+test("My Profile (B1-16): 'Coins won in prizes' counts contest prizes only, never Spin Wheel or Scratch Card wins", async () => {
+  const lucky = await player("lucky-spin@test.local");
+  const page = readPage("app/index.html");
+  const profile = (st) => {
+    const els = {};
+    new Function("D", "$", "C", "timeLeft", "agoText", "PH", `${page.match(/^const esc = .*$/m)[0]}\n${page.match(/^const fmt = .*$/m)[0]}\n${pageFunction("app/index.html", "renderProfile")}\nrenderProfile();`)(
+      st, (id) => (els[id] ??= {}), (id) => st.contests.find((c) => c.id === id), () => "", () => "", []);
+    return els.profilebody.innerHTML.match(/Coins won in prizes<\/td><td><b>([^<]*)<\/b>/)[1];
+  };
+  const save = (config) => call("/api/admin/games", { game: "spin", config }, admin, "apple");
+  const original = structuredClone((await call("/api/admin/games", null, admin, "apple")).data.games.spin);
+  try {
+    assert.equal((await save({ ...original, cost: 1, daily: 50, budget: 100000, generous: true, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "10 coins", kind: "coins", coins: 10, weight: 1000 }] })).status, 200);
+    let won = 0;
+    for (let i = 0; i < 5 && !won; i++) { const r = await call("/api/games/play", { game: "spin" }, lucky, "apple"); assert.equal(r.status, 200); won = r.data.prize.coins; }
+    assert.equal(won, 10);
+  } finally { assert.equal((await save(original)).status, 200); }
+  const apple = await state(lucky, "apple");
+  assert.equal(apple.me.stats.prizeCoins, 0, "a game win isn't a contest prize");
+  assert.equal(profile(apple), "0");
+  // A contest prize counts.
+  const id = await launch(admin, "Prize Count", { scoring: { purchase: 10 }, prizes: [{ upTo: 1, coins: 250 }] });
+  assert.equal((await call("/api/join", { contestId: id }, lucky)).status, 200);
+  assert.equal((await call("/api/action", { type: "purchase", productId: (await state(lucky)).products[5].id }, lucky)).status, 200);
+  assert.equal((await call("/api/admin/contest/end", { id }, admin)).status, 200);
+  const glow = await state(lucky);
+  assert.equal(glow.me.stats.prizeCoins, 250);
+  assert.equal(profile(glow), "250");
+});
+
+test("Reset demo data (B3-5) works like a first start: coin ledger, AI totals and every demo brand's contests", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  const side = await sideServer(dir);
+  try {
+    const sb = side.base;
+    assert.equal((await call("/api/admin/reset", {}, await side.admin(), null, sb)).status, 200);
+    const sadmin = await side.admin(); // a reset signs everyone out
+    const p = await player("after-reset@test.local", sb);
+    const first = await call("/api/state", null, p, "glowcart", sb);
+    assert.equal(first.status, 200, "a new player's first page load");
+    assert.equal(first.data.me.coins, 500, "welcome coins");
+    const item = first.data.shop.find((i) => i.id === "s2");
+    const r = await call("/api/redeem", { itemId: item.id }, p, "glowcart", sb);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const after = (await call("/api/state", null, p, "glowcart", sb)).data;
+    assert.deepEqual([after.me.coins, after.me.coupons.map((k) => k.code), after.shop.find((i) => i.id === item.id).stock], [500 - item.cost, [r.data.code], item.stock - 1]);
+    for (const brand of ["bonobos", "reformation", "nike", "amazon"]) assert.equal((await call("/api/state", null, null, brand, sb)).data.contests.length, 2, `${brand}'s demo contests`);
+    assert.equal((await call("/api/admin/overview", null, sadmin, null, sb)).status, 200, "the admin panel's AI cost totals");
+    const ledger = (await call("/api/super/overview", null, sadmin, null, sb)).data.ledger;
+    assert.ok(ledger.checked > 0); assert.deepEqual(ledger.mismatches, []);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("player page (B1-13): a failed quiz answer or results request leaves a way on; an unscratched card never holds back live updates", async () => {
+  const page = readPage("app/index.html"), escSrc = page.match(/^const esc = .*$/m)[0];
+  // Saving an answer fails: the error shows with Try again (the same answer) and Close.
+  const fb = { innerHTML: "" }, opts = [0, 1, 2, 3].map(() => ({ disabled: false, classList: { add() {} } })), sent = [], toasts = [];
+  let down = true;
+  const quiz = new Function("api", "toast", "track", "$", "document", "setTimeout", "nextStep", `${escSrc}
+    let QZ = { quizId: "q1", contestId: "c1", i: 0, correct: 0, answered: false, total: 2, log: [],
+      questions: [{ question: "Q1?", options: ["a", "b", "c", "d"], category: "general" }, { question: "Q2?", options: ["a", "b", "c", "d"], category: "general" }] };
+    ${pageFunction("app/index.html", "answer")}
+    ${pageFunction("app/index.html", "retryAnswer")}
+    return { answer, retryAnswer, QZ: () => QZ };`)(
+    async (p, body) => { sent.push(body); if (down) throw new Error("Network error"); return { correct: true, correctIndex: 1, explanation: "because" }; },
+    (m) => toasts.push(m), () => {}, (id) => (id === "qfeedback" ? fb : id.startsWith("opt") ? opts[Number(id.slice(3))] : null),
+    { querySelectorAll: () => opts }, () => 0, () => {});
+  await quiz.answer(1);
+  assert.deepEqual(toasts, ["Network error"]);
+  assert.match(fb.innerHTML, /Network error/); assert.match(fb.innerHTML, /onclick="retryAnswer\(1\)"/); assert.match(fb.innerHTML, /onclick="closeQuiz\(\)"/);
+  down = false;
+  await quiz.retryAnswer(1);
+  assert.deepEqual(sent.map((b) => b.choice), [1, 1], "Try again sends the same answer");
+  assert.equal(quiz.QZ().correct, 1); assert.match(fb.innerHTML, /Correct/);
+  // Getting the results fails: Try again works, and so does See results.
+  const modal = [];
+  let finishDown = true;
+  const fin = new Function("api", "toast", "track", "refresh", "C", "quizModal", `${escSrc}
+    let QZ = { quizId: "q1", contestId: "c1", moving: true, log: [] };
+    ${pageFunction("app/index.html", "finishQuiz")}
+    ${pageFunction("app/index.html", "retryFinish")}
+    return { finishQuiz, retryFinish, QZ: () => QZ };`)(
+    async () => { if (finishDown) throw new Error("Signed out"); return { correct: 2, total: 2, perfect: true, points: 20, playsLeft: 1 }; },
+    () => {}, () => {}, () => {}, () => ({ id: "c1", name: "Cup" }), (html) => modal.push(html));
+  await fin.finishQuiz();
+  assert.equal(fin.QZ().moving, false, "See results works again");
+  assert.match(modal.at(-1), /Signed out/); assert.match(modal.at(-1), /onclick="retryFinish\(\)"/);
+  finishDown = false;
+  await fin.retryFinish();
+  assert.match(modal.at(-1), /Perfect score/);
+  // Scratch card bought, not scratched yet: the balance shown is the new one, and live updates wait only while it's on screen.
+  let gamesShown = true;
+  const els = { bal: { textContent: "" }, "s-games": { classList: { contains: (c) => c === "on" && gamesShown } } };
+  const g = new Function("api", "toast", "render", "scratchCard", "$", "fmt", "document", `
+    let D = { me: { coins: 100 }, games: [{ id: "scratch", segments: [] }] }, GM = null, wheelTurn = 0, QZ = null, AD = null;
+    ${pageFunction("app/index.html", "playGame")}
+    ${page.match(/^const busy = .*$/m)[0]}
+    return { playGame, busy, D: () => D, GM: () => GM };`)(
+    async () => ({ index: 1, prize: { kind: "coins", coins: 5 }, me: { coins: 103 }, games: [] }), () => {}, () => {}, () => {},
+    (id) => els[id] || null, String, { hidden: false, activeElement: null });
+  await g.playGame("scratch");
+  assert.equal(g.D().me.coins, 103, "a re-render before the card is scratched shows the balance after the play");
+  assert.ok(g.GM(), "the card is still to be scratched");
+  assert.ok(g.busy(), "live updates wait while the card is on screen");
+  gamesShown = false;
+  assert.ok(!g.busy(), "but not once the player has gone to another screen");
+});
+
+test("player page (B1-15): live updates the server refuses (too many open pages) catch up and try again later", () => {
+  const made = [], timers = [], refreshed = [];
+  class FakeES { constructor(url) { this.url = url; this.readyState = 0; made.push(this); } addEventListener() {} }
+  FakeES.CLOSED = 2;
+  new Function("window", "EventSource", "document", "$", "setTimeout", "liveRefresh", `let liveWaiting = false;
+    ${pageFunction("app/index.html", "startLive")}
+    startLive();`)({ EventSource: FakeES }, FakeES, { addEventListener() {} }, () => null, (f, ms) => timers.push({ f, ms }), () => refreshed.push(1));
+  assert.equal(made.length, 1);
+  made[0].readyState = 0; made[0].onerror(); // dropped: the browser reconnects by itself
+  assert.equal(timers.length, 0);
+  made[0].readyState = FakeES.CLOSED; made[0].onerror(); // refused (429): the browser never retries that
+  assert.equal(timers.length, 1, "the page tries again itself");
+  assert.ok(timers[0].ms >= 30_000 && timers[0].ms <= 120_000, `in about a minute, not at once (${timers[0].ms} ms)`);
+  timers[0].f();
+  assert.equal(refreshed.length, 1, "and catches up on what changed meanwhile");
+  assert.deepEqual(made.map((e) => e.url), ["/api/live", "/api/live"]);
+});
 // Last: STORE_VERIFY checks that the server marked each changed player, session and review.
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {
   await new Promise((r) => setTimeout(r, 300));

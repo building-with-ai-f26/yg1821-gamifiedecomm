@@ -781,7 +781,7 @@ function editProduct(id) {
   $("productform").innerHTML = `<div class="card"><form onsubmit="saveProduct(event)"><h2 style="margin-top:0">${id ? "Edit " + esc(p.name) : "Add a product"}</h2><div class="grid">
    <label>Name<input id="pr-name" required value="${esc(p.name)}"></label>
    <label>Emoji<input id="pr-emoji" maxlength="4" value="${esc(p.emoji)}"></label>
-   <label>Price (${O.brand.symbol})<input id="pr-price" type="number" min="0" value="${p.price}"></label>
+   <label>Price (${O.brand.symbol})<input id="pr-price" type="number" min="0" step="0.01" value="${p.price}"></label>
    <label>Category<input id="pr-cat" value="${esc(p.category)}"></label></div>
    <label style="margin-top:10px">Details the quiz may use (size, ingredients, how to use…)<textarea id="pr-details" rows="3">${esc(p.details)}</textarea></label>
    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">${id ? "Save product" : "Add product"}</button><button type="button" class="btn ghost" onclick="editingProduct=null;render()">Cancel</button></div></form></div>`;

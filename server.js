@@ -185,9 +185,16 @@ function seed() {
 const STORE_VERIFY = process.env.STORE_VERIFY === "1";
 const store = await createStore({ file: DB_FILE, databaseUrl: process.env.DATABASE_URL, verify: STORE_VERIFY });
 let db;
+// A new database: the seed, every demo brand's contests, and the logs (coin ledger, AI totals) set up. Used on first
+// start and by "Reset demo data", so a reset works like a first start (B3-5: it had no coin ledger and no AI totals).
+async function freshDb() {
+  db = seed();
+  for (const make of NEW_DEMO_BRANDS) db.contests.push(...demoContests(db.brands[make().id]));
+  await loadLogs();
+}
 async function load() {
   db = await store.load();
-  if (!db) { db = seed(); for (const make of NEW_DEMO_BRANDS) db.contests.push(...demoContests(db.brands[make().id])); await loadLogs(); save(); return; }
+  if (!db) { await freshDb(); save(); return; }
   // Upgrade older demo data: brand profile + brand-only quiz topics.
   if (!db.brands) {
     if (!Array.isArray(db.brand?.facts)) db.brand = glowcartProfile();
@@ -785,6 +792,9 @@ function playerAtBrand(u, B) {
   };
   return { stats, done, since: W.openedAt ?? W.history.at(-1)?.t ?? null };
 }
+// Coins this wallet won as contest prizes: the history lines that start with "Prize" (game wins never do). The Rewards
+// board and My Profile's "Coins won in prizes" both count this (B1-16: the profile counted every coin earned).
+const prizeCoins = (W) => W.history.filter((h) => h.what.startsWith("Prize")).reduce((s, h) => s + (h.coins || 0), 0);
 function publicUser(u, B) {
   if (!u) return null;
   const W = walletOf(u, B), here = playerAtBrand(u, B);
@@ -794,7 +804,7 @@ function publicUser(u, B) {
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
   // The internal user key is never sent: the page uses the per-brand player id (pid), the same id the client API shows.
-  return { pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: here.stats, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
+  return { pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -949,7 +959,7 @@ function endContest(c, how = "manual") {
     markUser(u);
     const coins = p.prize.coins || 0, note = prizeNote(p.prize.note);
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
-    const code = note ? "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase() : null;
+    const code = note ? newCouponCode(brandOf(c), "WIN") : null;
     if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
     if (coins) moveCoins(u, brandOf(c), coins, "prize", `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, c.id);
     else W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name} ${note}`, coins: 0 });
@@ -1091,17 +1101,37 @@ async function deliver(B, event, attempt = 1) {
 async function sendWebhook(B, type, data) { return deliver(B, { id: "evt_test_" + crypto.randomBytes(4).toString("hex"), seq: null, type, created: Date.now(), brandId: B.id, brandExternalId: B.externalId || null, player: null, context: null, data }); }
 
 // ---- Coupons: Rewards Shop (CRX-) and prize (WIN-) codes, checked and redeemed by the brand's checkout ----
-function findCoupon(B, code) {
-  const c = String(code || "").trim().toUpperCase();
-  if (!/^(CRX|WIN)-[0-9A-F]{6}$/.test(c)) return null;
-  for (const u of brandPlayers(B)) { const k = u.wallets[B.id].coupons.find((x) => x.code === c); if (k) return { u, k }; }
-  return null;
+// Every coupon at this brand with this code. Since Dec 24 a code is never given twice at a brand (newCouponCode), so
+// more than one means an older code that two players both got by chance (B1-6).
+function couponsWithCode(B, code) {
+  const c = String(code || "").trim().toUpperCase(), found = [];
+  if (!/^(CRX|WIN)-[0-9A-F]{6}$/.test(c)) return found;
+  for (const u of brandPlayers(B)) for (const k of u.wallets[B.id].coupons) if (k.code === c) found.push({ u, k });
+  return found;
+}
+// A new Rewards Shop (CRX-) or prize (WIN-) code that no coupon at this brand has: the store's checkout knows only the
+// code, so it must lead to one player's coupon (B1-6).
+function newCouponCode(B, prefix) {
+  let code;
+  do code = `${prefix}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`; while (couponsWithCode(B, code).length);
+  return code;
+}
+// The coupon a store's checkout means. For an older code two players share: the one already used on this order (a
+// retry), else the one not used yet. Two unused ones can't be told apart, so that is refused, never a guess.
+function findCoupon(B, code, orderId) {
+  const all = couponsWithCode(B, code);
+  if (all.length <= 1) return all[0] || null;
+  const retry = orderId && all.find((x) => x.k.status === "used" && x.k.orderId === orderId);
+  if (retry) return retry;
+  const open = all.filter((x) => x.k.status !== "used");
+  if (open.length > 1) fail(409, "This code belongs to more than one League coupon: don't apply it, and ask Credexon support");
+  return open[0] || all[0];
 }
 const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used", status: k.status || "issued", source: k.game ? "game" : k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
   issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
 const money = (x) => { if (x === undefined || x === null || x === "") return null; const n = Number(x); if (!(n >= 0 && n < 1e8)) fail(400, "amount must be a number"); return Math.round(n * 100) / 100; };
 function redeemCoupon(B, code, orderId, amount, test) {
-  const found = findCoupon(B, code) || fail(404, "Coupon not found for this brand");
+  const found = findCoupon(B, code, orderId) || fail(404, "Coupon not found for this brand");
   const { u, k } = found;
   if (k.status === "used") { if (orderId && k.orderId === orderId) return { ...couponView(B, found), duplicate: true }; fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`); }
   if (test) return { ...couponView(B, found), status: "used", valid: false, test: true };
@@ -1175,7 +1205,7 @@ const v1Routes = {
       const email = auth.normalizeEmail(b.email) || fail(400, "email, playerId or externalId is required");
       u = userByEmail(email); if (!u?.wallets?.[B.id]) u = null;
     }
-    if (b.couponCode && !findCoupon(B, b.couponCode)) fail(404, "couponCode isn't a coupon of this brand");
+    if (b.couponCode && !couponsWithCode(B, b.couponCode).length) fail(404, "couponCode isn't a coupon of this brand");
     const line = `${orderId}:${p.id}`;
     B.api.orders ??= [];
     // Order lines are remembered per brand (last 5,000) and on the shopper's wallet (last 2,000 of theirs), so an old
@@ -1770,13 +1800,19 @@ const routes = {
   "POST /api/redeem": (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B);
     const item = B.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
+    // The page sends a new requestId with each tap. The same one again (a double tap, or a request the browser sent
+    // twice) answers with the coupon it already bought and takes no coins (B1-5).
+    const requestId = b.requestId ? cleanText(String(b.requestId), 40) : null;
+    const bought = requestId && W.coupons.find((k) => k.requestId === requestId && k.itemId === item.id);
+    if (bought) return { me: publicUser(u, B), code: bought.code, repeat: true };
     if (isPilotSafe(B) && item.grantsPass) fail(400, "Contest passes aren't available here: every contest is free to enter");
+    if (item.grantsPass && W.hasVipPass) fail(400, "You already have a VIP pass: it isn't used up, so one is enough"); // B1-5
     if (item.stock <= 0) fail(400, "Out of stock");
     if (W.coins < item.cost) fail(400, `Need ${item.cost - W.coins} more coins`);
-    const code = "CRX-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+    const code = newCouponCode(B, "CRX");
     moveCoins(u, B, -item.cost, "redeem", `Redeemed: ${item.name}`, code);
     item.stock--;
-    W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued" });
+    W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued", ...(requestId ? { requestId } : {}) });
     if (item.grantsPass) W.hasVipPass = true;
     log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, item: item.name, coins: item.cost, code });
     save();
@@ -1789,7 +1825,7 @@ const routes = {
 const joinedAt = (u, B) => Object.entries(u.joined).filter(([id]) => contestBrand.get(id) === B.id).map(([, j]) => j);
 const PLAYER_BOARDS = {
   mostPoints: (u, B) => joinedAt(u, B).reduce((s, j) => s + (j.points || 0), 0),
-  rewards: (u, B) => u.wallets[B.id].history.filter((h) => h.what.startsWith("Prize")).reduce((s, h) => s + (h.coins || 0), 0), // coins won from contest prizes
+  rewards: (u, B) => prizeCoins(u.wallets[B.id]), // coins won from contest prizes
   mostQuizPlays: (u, B) => joinedAt(u, B).reduce((s, j) => s + (j.plays || 0), 0),
   longestStreak: (u, B) => u.wallets[B.id].streak?.best || 0,
 };
@@ -2236,7 +2272,7 @@ Object.assign(routes, {
       B.gameDay.coins[id] = paidToday + seg.coins; st.coinsOut += seg.coins;
     } else if (seg.kind === "coupon") {
       const pool = seg.pool && pools[seg.pool];
-      code = pool ? pool.codes[pool.given++] : "WIN-" + crypto.randomBytes(3).toString("hex").toUpperCase();
+      code = pool ? pool.codes[pool.given++] : newCouponCode(B, "WIN");
       W.coupons.unshift({ code, name: seg.coupon, game: id, cost: 0, t: Date.now(), status: "issued" });
       st.coupons++;
     }
@@ -2546,7 +2582,7 @@ Object.assign(routes, {
     const B = ctx.brand;
     const name = cleanText(String(b.name || "").trim(), 60) || fail(400, "Product needs a name");
     const fields = {
-      name, emoji: cleanText(b.emoji || "🛍️", 4), price: num(b.price),
+      name, emoji: cleanText(b.emoji || "🛍️", 4), price: num(Number(b.price) * 100) / 100, // whole cents, like the client API's catalog (B2-11)
       category: cleanText(String(b.category || "Products").trim(), 30), details: cleanText(String(b.details || "").trim(), 400),
     };
     if (b.id) Object.assign(B.products.find((x) => x.id === b.id) || fail(404, "Product not found"), fields);
@@ -2736,10 +2772,10 @@ Object.assign(routes, {
   },
 
   // Demo reset wipes everything, so it only works locally.
-  "POST /api/admin/reset": (_, b, ctx) => {
+  "POST /api/admin/reset": async (_, b, ctx) => {
     if (IS_PROD) fail(403, "Reset is disabled on the live site");
     if (!ctx.staff) fail(403, "Only Credexon staff can reset demo data");
-    db = seed(); idx = null; boardEpoch++; save(); store.checkAll(true); return { ok: true };
+    await freshDb(); idx = null; boardEpoch++; save(); store.checkAll(true); return { ok: true };
   },
 });
 
