@@ -1336,8 +1336,9 @@ const v1Routes = {
 const routes = {
   // failedSaves: saves the database refused since start (all tried again); rowsSetAside: rows or log lines it refused for
   // good (each is logged by kind and id). Both should stay 0: anything else needs a look at the log (B3-1).
-  "GET /api/health": () => ({ ok: true, storage: store.kind, failedSaves: store.stats.failed, rowsSetAside: store.stats.setAside,
-    ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
+  "GET /api/health": (q, b, ctx) => ({ ok: true, storage: store.kind, failedSaves: store.stats.failed, rowsSetAside: store.stats.setAside,
+    ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}),
+    ...(/staging/.test(process.env.RENDER_SERVICE_NAME || "") ? { diag: ctx.hdrDiag } : {}) }), // TEMP (Dec 24): staging-only proxy check, remove after
 
   "GET /api/state": (q, b, ctx) => {
     const me = ctx.user || null, B = ctx.brand;
@@ -2873,6 +2874,14 @@ function send(req, res, status, body, headers = {}) {
   res.writeHead(status, headers); res.end(buf);
 }
 
+// TEMP (Dec 24): counts only, no addresses. Where the address Cloudflare saw sits in X-Forwarded-For, counted from the end.
+function xffDiag(req) {
+  const xff = String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const at = (v) => (v ? xff.lastIndexOf(String(v)) - xff.length : null);
+  return { hops: xff.length, cfConnectingIp: at(req.headers["cf-connecting-ip"]), trueClientIp: at(req.headers["true-client-ip"]),
+    xRealIp: at(req.headers["x-real-ip"]), hasCf: Boolean(req.headers["cf-connecting-ip"]), hasTci: Boolean(req.headers["true-client-ip"]),
+    cfEqTci: req.headers["cf-connecting-ip"] ? req.headers["cf-connecting-ip"] === req.headers["true-client-ip"] : null };
+}
 function clientIp(req) {
   const hops = TRUST_PROXY ? String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean) : [];
   return hops[Math.max(0, hops.length - TRUST_PROXY)] || req.socket.remoteAddress || "unknown"; // the entry our proxy added
@@ -2912,7 +2921,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (!handler) { res.writeHead(404); return res.end(JSON.stringify({ error: "Not found" })); }
     const cookies = [];
-    const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c),
+    const ctx = { ip: clientIp(req), hdrDiag: xffDiag(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c),
       brand: brandById(String(req.headers["x-brand"] || url.searchParams.get("brand") || "")) }; // which brand's League this page is
     // A shopper signed in from a brand's own store (client API) plays only that brand's League: on player routes the
     // store's brand always wins over X-Brand / ?brand, and contests of other brands are refused (playerContest).
