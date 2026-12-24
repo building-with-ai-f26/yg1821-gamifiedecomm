@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { hashPassword, verifyPassword, hashToken, SESSION_COOKIE } from "../lib/auth.js";
 import { quotaFor, pickQuestions } from "../lib/quiz.js";
 import { readFileDb, createStore } from "../lib/store.js";
+import * as storeLib from "../lib/store.js";
 import * as brandApiLib from "../lib/brandapi.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -3461,4 +3462,244 @@ test("admin Reports labels coin activity with the selected brand time zone", () 
     assert.ok(days.includes(timeZone), `coin activity shows ${timeZone}`);
     assert.ok(!days.includes("India time"));
   }
+});
+
+// ----- Data safety (Dec 24 review: B3-1, B3-4, B2-10, B2-13, B2-14, B1-14) -----
+// Postgres refuses a NUL character and half of a 2-part character (a lone surrogate, e.g. what .slice() leaves when it
+// cuts an emoji in two). One such value in one row used to make every save fail until the next restart lost them all.
+// JSON.stringify writes those two as \u0000 and \ud8xx-\udfxx escapes: none may ever reach the database.
+const hasBadText = (v) => /\\u(?:0000|d[89a-f][0-9a-f]{2})/i.test(JSON.stringify(v));
+const ASTRAL = "\u{20000}"; // a rare Chinese letter: 1 character, 2 JavaScript characters
+const CODER = "\u{1F469}‍\u{1F4BB}"; // the woman-technologist emoji: 3 characters, 5 JavaScript characters
+async function savedRow(kind, id) {
+  await new Promise((r) => setTimeout(r, 300)); // saves are written in batches
+  if (PG) return (await pgQuery("select data from app_row where kind = $1 and id = $2", [kind, id])).rows[0]?.data;
+  const db = readFileDb(DB_FILE);
+  return kind === "brand" ? db.brands[id] : kind === "user" ? db.users[id] : db.contests.find((c) => c.id === id);
+}
+
+test("data safety: names and admin text keep whole characters, never a NUL or half an emoji, and survive a restart", async () => {
+  const shopper = await player("text-safety@test.local"), other = await player("text-safety-2@test.local");
+  const named = await call("/api/profile", { name: "a" + ASTRAL.repeat(12) }, shopper);
+  assert.equal(named.status, 200, JSON.stringify(named.data));
+  assert.equal(named.data.name, "a" + ASTRAL.repeat(12), "13 characters fit in 24: cut by characters, never in half");
+  const brand = (await call("/api/super/brand/new", { name: "Text Safety", industry: "Tech\u0000 gear", market: "m".repeat(39) + "😀" }, admin)).data.id;
+  const ok = async (p, body) => { const r = await call(p, body, admin, brand); assert.equal(r.status, 200, `${p}: ${JSON.stringify(r.data)}`); };
+  await ok("/api/admin/brand", { name: "Text Safety", industry: "Tech", market: "US", currency: "USD", facts: ["Fact one\u0000", "Fact two " + "😀".repeat(130), "Fact three"], tagline: "t".repeat(79) + "😀" });
+  await ok("/api/admin/product", { name: "Coding Kit", emoji: CODER, price: 10, category: "k".repeat(29) + "😀", details: "d".repeat(399) + "😀" });
+  await ok("/api/admin/shop", { name: "Sticker\u0000", emoji: CODER, category: "x".repeat(19) + "😀", cost: 10, stock: 5 });
+  await ok("/api/admin/ad", { name: "a".repeat(59) + "😀", creative: { type: "card", emoji: CODER, headline: "h".repeat(59) + "😀", body: "b".repeat(159) + "😀", cta: "c".repeat(23) + "😀", url: "https://example.com/" } });
+  await ok("/api/admin/contest", { name: "Cup\u0000 Final", desc: "x".repeat(199) + "😀", days: 7, prizes: [{ upTo: 1, coins: 10, note: "a" + "🏆".repeat(40) }], scoring: { rating: 3 } });
+  await ok("/api/admin/codes", { name: "p".repeat(39) + "😀", codes: "CODE-1 CODE-2 CODE-3" });
+  const st = await state(other, brand), ov = (await call("/api/admin/overview", null, admin, brand)).data;
+  assert.ok(!hasBadText(st) && !hasBadText(ov), "nothing the player page or admin panel gets has a NUL or half a character");
+  const product = st.products.find((p) => p.name === "Coding Kit"), contest = st.contests.find((c) => c.name === "Cup Final");
+  assert.equal(product.emoji, CODER, "the emoji is kept whole (it used to keep 4 JavaScript characters: half of the last one)");
+  assert.equal(product.details, "d".repeat(399) + "😀");
+  assert.equal(st.shop[0].emoji, CODER); assert.equal(st.shop[0].name, "Sticker");
+  assert.equal(contest.desc, "x".repeat(199) + "😀");
+  assert.equal(contest.prizes[0].note, "a" + "🏆".repeat(40));
+  assert.equal(st.brand.facts[0], "Fact one"); assert.equal(st.brand.facts[1], "Fact two " + "😀".repeat(130));
+  assert.equal(ov.ads[0].creative.emoji, CODER);
+  // Another player acts after the bad text: on Postgres, every save used to fail from here on, and a restart lost it all.
+  assert.equal((await call("/api/join", { contestId: contest.id }, other, brand)).status, 200);
+  const rated = await call("/api/action", { type: "rating", productId: product.id, stars: 4 }, other, brand);
+  assert.equal(rated.status, 200, JSON.stringify(rated.data));
+  assert.equal(rated.data.me.joined[contest.id].points, 3);
+  for (const [kind, id] of [["brand", brand], ["contest", contest.id], ["user", await userKey("text-safety@test.local")]]) {
+    const row = await savedRow(kind, id);
+    assert.ok(row, `${kind} ${id} was saved`);
+    assert.ok(!hasBadText(row), `${kind} ${id} has no NUL or half character`);
+  }
+  await stop(); await start();
+  const again = await state(other, brand);
+  assert.equal(again.me.joined[contest.id]?.points, 3, "the other player's join and points survive a restart");
+  assert.equal(again.products.find((p) => p.id === product.id).emoji, CODER);
+  assert.equal((await me(shopper)).name, "a" + ASTRAL.repeat(12));
+});
+
+test("data safety: the client API stores whole characters (catalog, order ids, metadata, key labels)", async () => {
+  const brand = (await call("/api/super/brand/new", { name: "Api Text Safety" }, admin)).data.id;
+  const key = (await call("/api/admin/api/key/new", { label: "l".repeat(39) + "😀" }, admin, brand)).data.key;
+  const sync = await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "kit-1", name: "Kit\u0000", emoji: CODER, price: 5, category: "c".repeat(29) + "😀", details: "d".repeat(399) + "😀" }] });
+  assert.equal(sync.status, 200, JSON.stringify(sync.data));
+  const buy = await v1("POST", "/api/v1/brand/purchases", key, { orderId: "o".repeat(79) + "😀", email: "nobody-text@test.local", productId: "kit-1" });
+  assert.equal(buy.status, 200, JSON.stringify(buy.data));
+  const link = await v1("POST", "/api/v1/brand/shoppers/token", key, { email: "api-text@test.local", metadata: { note: "a\u0000b", tag: "x\ud835" } });
+  assert.equal(link.status, 200, JSON.stringify(link.data));
+  const cookie = (await call("/api/auth/verify", { token: new URL(link.data.url).searchParams.get("token") })).cookie;
+  assert.ok(cookie, "signed in from the store link");
+  const row = await savedRow("brand", brand);
+  assert.ok(row, "the brand was saved");
+  assert.ok(!hasBadText(row), "no NUL or half character in the brand's row");
+  assert.equal(row.products[0].emoji, CODER); assert.equal(row.products[0].name, "Kit");
+  assert.equal(row.products[0].details, "d".repeat(399) + "😀");
+  assert.equal(row.api.orders[0], "o".repeat(79) + "😀:kit-1", "the order id is cut by whole characters");
+  const u = await savedUser("api-text@test.local");
+  assert.deepEqual(u.wallets[brand].ext.metadata, { note: "ab", tag: "x�" }, "metadata text has no NUL or half character");
+});
+
+test("data safety: sign-in refuses an email with a NUL or half a character (it could stop every save)", async () => {
+  for (const email of ["nul\u0000x@test.local", "half\ud835@test.local"]) {
+    const r = await call("/api/auth/request", { email });
+    assert.equal(r.status, 400, `${JSON.stringify(email)}: ${JSON.stringify(r.data)}`);
+  }
+});
+
+test("data safety: storage never writes a NUL or half a character, whatever the server hands it", async () => {
+  const file = path.join(DIR, "safety-net.json");
+  const s = await createStore({ file });
+  await s.load();
+  const db = { users: { u_net: { key: "u_net", name: "a\ud835", ["note\u0000"]: "x\u0000y", list: ["\udc00ok"] } }, sessions: {}, reviews: {}, brands: {}, pools: {}, contests: [],
+    loginCodes: { "nul\u0000@x.test": { tries: 0 } }, version: 18 };
+  s.save(db); s.checkAll(true);
+  await s.close();
+  const text = fs.readFileSync(file, "utf8");
+  assert.ok(!/\\u(?:0000|d[89a-f])/i.test(text), "the saved file has no NUL or lone half character");
+  const back = readFileDb(file);
+  assert.deepEqual(back.users.u_net, { key: "u_net", name: "a�", note: "xy", list: ["�ok"] });
+  assert.deepEqual(Object.keys(back.loginCodes), ["nul@x.test"]);
+  assert.equal(db.users.u_net.name, "a\ud835", "the server's own copy in memory is left as it is");
+});
+
+test("data safety: a row the database refuses is set aside alone; every other row is still saved", async () => {
+  assert.equal(typeof storeLib.rowStore, "function", "lib/store.js exports rowStore for this test");
+  const dataError = () => Object.assign(new Error("invalid input syntax for type json"), { code: "22P02" });
+  const writes = [];
+  let down = false;
+  const s = storeLib.rowStore(async (changes, lines) => {
+    if (down) throw new Error("connection refused"); // not a data error: nothing is set aside, all of it is tried again
+    if (changes.some(([, id]) => id === "u_bad") || lines.some(([, r]) => r.bad)) throw dataError();
+    writes.push(...changes.map(([k, id]) => `${k}:${id}`), ...lines.map(([k]) => `log:${k}`));
+  }, false);
+  const db = { users: { u_ok: { n: 1 }, u_bad: { n: 1 }, u_ok2: { n: 1 } }, sessions: {}, reviews: {}, brands: {}, pools: {}, contests: [] };
+  s.attach(db);
+  for (const id of ["u_ok", "u_bad", "u_ok2"]) s.mark("user", id);
+  s.append("events", { ok: 1 }); s.append("events", { bad: 1 });
+  await s.sync();
+  assert.deepEqual(writes.sort(), ["log:events", "user:u_ok", "user:u_ok2"], "the good rows and log line are saved");
+  assert.equal(s.stats.failed, 1); assert.equal(s.stats.setAside, 2, "the bad row and the bad log line are set aside");
+  writes.length = 0;
+  s.mark("user", "u_ok"); db.users.u_ok.n = 2;
+  await s.sync();
+  assert.deepEqual(writes, ["user:u_ok"], "the set-aside row isn't tried again until it changes");
+  // A database that is down is not a bad row: everything is kept and saved once it's back.
+  writes.length = 0; down = true;
+  db.users.u_ok2.n = 2; s.mark("user", "u_ok2");
+  await s.sync();
+  assert.equal(s.stats.setAside, 2, "nothing more set aside");
+  down = false;
+  await s.sync();
+  assert.deepEqual(writes, ["user:u_ok2"], "saved once the database is back");
+});
+
+test("data safety: /api/health shows failed saves and set-aside rows", async () => {
+  const h = (await call("/api/health")).data;
+  assert.equal(h.failedSaves, 0); assert.equal(h.rowsSetAside, 0);
+});
+
+test("data safety (Postgres): a row Postgres refuses is set aside and the rest of the batch is saved", { skip: !PG && "needs TEST_DATABASE_URL" }, async () => {
+  await stop();
+  const s = await createStore({ databaseUrl: PG });
+  try {
+    const db = await s.load();
+    // Row ids are made by the server, so this never happens in the app; Postgres refuses a NUL in a text column whatever
+    // the JSON holds, which makes it a real "bad row" for the test.
+    db.users.u_setaside_ok = { key: "u_setaside_ok", name: "ok" };
+    db.users["u_setaside\u0000bad"] = { key: "bad", name: "bad" };
+    s.mark("user", "u_setaside_ok"); s.mark("user", "u_setaside\u0000bad");
+    await s.sync();
+    assert.equal(s.stats.setAside, 1);
+    assert.equal((await pgQuery("select count(*)::int as n from app_row where kind = 'user' and id = 'u_setaside_ok'")).rows[0].n, 1, "the good row was saved");
+  } finally {
+    await s.close();
+    await pgQuery("delete from app_row where kind = 'user' and id = 'u_setaside_ok'");
+    await start();
+  }
+});
+
+test("deploy overlap (Postgres): rows the old copy saves while the new copy starts are taken in before it goes live", { skip: !PG && "needs TEST_DATABASE_URL" }, async () => {
+  await stop();
+  const s = await createStore({ databaseUrl: PG });
+  try {
+    await s.load();
+    // The old copy saves a row (and announces it) after the new copy read every row, before it starts listening.
+    const row = { key: "u_gapcheck", name: "Saved by the old copy" };
+    const { default: pg } = await import("pg");
+    const c = new pg.Client({ connectionString: PG }); await c.connect();
+    await c.query("begin");
+    await c.query("insert into app_row (kind, id, data) values ('user', 'u_gapcheck', $1::jsonb) on conflict (kind, id) do update set data = excluded.data", [JSON.stringify(row)]);
+    await c.query("select pg_notify('crx_rows', $1)", [JSON.stringify({ from: "oldcopy", rows: [["user", "u_gapcheck"]] })]);
+    await c.query("commit");
+    await c.end();
+    await new Promise((r) => setTimeout(r, 300));
+    const heard = [];
+    await s.listen((rows) => heard.push(...rows));
+    assert.deepEqual(heard, [["user", "u_gapcheck", row]], "the new copy took in the old copy's row when it started listening");
+  } finally {
+    await s.close();
+    await pgQuery("delete from app_row where kind = 'user' and id = 'u_gapcheck'");
+    await start();
+  }
+});
+
+test("built-in names (B2-10): a catalog product id like 'constructor' is refused and never breaks the brand's page", async () => {
+  const brand = (await call("/api/super/brand/new", { name: "Proto Catalog" }, admin)).data.id;
+  const key = (await call("/api/admin/api/key/new", { label: "Store" }, admin, brand)).data.key;
+  for (const id of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
+    const r = await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id, name: "Odd", price: 1 }, { id: "shoe-1", name: "Shoe", price: 2 }] });
+    assert.equal(r.status, 400, `${id}: ${JSON.stringify(r.data)}`);
+    assert.equal((await call("/api/state", null, null, brand)).status, 200, `${id}: the League page still works`);
+  }
+  assert.equal((await call("/api/admin/overview", null, admin, brand)).status, 200);
+});
+
+test("built-in names (B2-13): a brand name like 'constructor' is 'League not found', with no junk wallet", async () => {
+  const shopper = await player("proto-brand@test.local");
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.equal((await call("/api/redeem", { itemId: "s1" }, shopper, name)).status, 404, `${name}: redeem`);
+    assert.equal((await call("/api/checkin", {}, shopper, name)).status, 404, `${name}: check-in`);
+    assert.equal((await call(`/api/state?brand=${encodeURIComponent(name)}`, null, shopper)).status, 404, `${name}: state`);
+  }
+  assert.equal((await fetch(BASE + "/b/constructor")).status, 404, "/b/constructor is the 'League not found' page");
+  assert.equal((await fetch(BASE + "/embed/constructor")).status, 404);
+  const u = await savedUser("proto-brand@test.local");
+  assert.deepEqual(Object.keys(u.wallets || {}).filter((b) => !/^[a-z0-9-]+$/.test(b)), [], "no wallet named 'undefined'");
+  assert.ok(!("undefined" in (u.wallets || {})));
+  // Admin choices from a fixed list ignore built-in names too.
+  const brand = (await call("/api/super/brand/new", { name: "Proto Choices" }, admin)).data.id;
+  assert.equal((await call("/api/admin/brand", { name: "Proto Choices", industry: "x", market: "y", currency: "constructor", facts: ["a", "b", "c"] }, admin, brand)).status, 200);
+  assert.equal((await state(null, brand)).brand.currency, "USD", "currency 'constructor' isn't taken");
+  assert.equal((await call("/api/admin/contest", { name: "Proto Quiz", days: 7, quiz: { enabled: true, topic: "toString" } }, admin, brand)).status, 200);
+  const c = (await state(null, brand)).contests.find((x) => x.name === "Proto Quiz");
+  assert.ok(Object.hasOwn((await state(null, brand)).topics, c.quiz.topic), `topic ${c.quiz.topic} is a real topic`);
+  assert.equal((await call("/api/admin/reviews/delete", { id: "constructor" }, admin, brand)).status, 404);
+  assert.equal((await call("/api/health")).data.unmarked, 0, "every player these tests changed was marked");
+});
+
+test("player page (B2-14): a product's emoji is escaped like every other field", () => {
+  const page = readPage("app/index.html");
+  const card = page.match(/<div class="card prod"><div class="img">\$\{([^}]*)\}<\/div>/);
+  assert.ok(card, "the product card");
+  assert.equal(card[1], "esc(p.emoji)");
+});
+
+test("player page (B1-14): a Rewards Shop category with an apostrophe opens its tab and runs nothing else", () => {
+  const page = readPage("app/index.html");
+  const esc = page.match(/^const esc = .*$/m)[0];
+  const tab = page.match(/cats\.map\(\(k\) => (`[^`]*`)\)\.join\(""\)/)?.[1];
+  assert.ok(tab, "the category tab template");
+  const make = new Function("cats", "shopCat", `${esc}\nreturn cats.map((k) => ${tab});`);
+  const cats = ["All", "Men's", "x';redeem('s5')//"];
+  const decode = (s) => s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  make(cats, "All").forEach((html, i) => {
+    const attrs = Object.fromEntries([...html.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, decode(v)]));
+    const dataset = Object.fromEntries(Object.entries(attrs).filter(([k]) => k.startsWith("data-")).map(([k, v]) => [k.slice(5), v]));
+    const calls = [], scope = { shopCat: "All" };
+    // The browser runs onclick with `this` = the button; shopCat, render and redeem are the page's.
+    assert.doesNotThrow(() => new Function("scope", "render", "redeem", `with (scope) { ${attrs.onclick} }`)
+      .call({ dataset }, scope, () => calls.push("render"), () => calls.push("redeem")), cats[i]);
+    assert.equal(scope.shopCat, cats[i], `the tab opens ${cats[i]}`);
+    assert.deepEqual(calls, ["render"], `${cats[i]}: only render() runs`);
+  });
 });

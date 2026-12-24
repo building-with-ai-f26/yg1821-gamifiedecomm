@@ -14,6 +14,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
 import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
+import { cleanText } from "./lib/text.js";
 import * as auth from "./lib/auth.js";
 import { hit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
@@ -190,7 +191,7 @@ async function load() {
     if (t) t.desc = "Quiz contest: AI-written questions about GlowCart, the beauty & e-commerce industry, and general knowledge. Only quiz points count.";
     db.version = 3;
   }
-  for (const c of db.contests) if (!TOPICS[c.quiz.topic]) c.quiz.topic = DEFAULT_TOPIC;
+  for (const c of db.contests) if (!Object.hasOwn(TOPICS, c.quiz.topic)) c.quiz.topic = DEFAULT_TOPIC;
   // v4: sign-in. Older name-only demo players stay on leaderboards but can't sign in.
   db.loginTokens ??= {};
   db.loginCodes ??= {};
@@ -424,7 +425,8 @@ await load();
 // Objects are updated in place, so a request in progress keeps working on the same player, brand or contest.
 // This is for that overlap only: two copies taking traffic for long could still both change one row at once.
 function replaceInPlace(target, data) { for (const k of Object.keys(target)) delete target[k]; return Object.assign(target, data); }
-store.listen((rows) => {
+// Started at the end of this file, just before the server goes live (see store.listen there).
+function takeInOtherCopy(rows) {
   for (const [kind, id, data] of rows) {
     if (kind === "meta") {
       Object.assign(db, data.state);
@@ -441,7 +443,7 @@ store.listen((rows) => {
   }
   idx = null; boardEpoch++; changes++; notifyLive();
   console.log(`[store] took in ${rows.length} row(s) saved by another copy of the app`);
-});
+}
 
 const adViews = new Map(); // viewId -> { user, adId, t, playedAt, clicked, done } (in memory: a view lasts minutes)
 // Open quizzes (Dec 9 bug sheet: a refresh used up a play). A started quiz is kept on the player's own row,
@@ -535,7 +537,9 @@ const isSuperAdmin = (u) => isStaff(u) && SUPER_ADMIN_EMAILS.has(u.email); // br
 // ---------- Brands (Post-Demo Day Step 1) ----------
 // Each request works on one brand: the player app and admin send it in the X-Brand header (from the page's ?brand=
 // link); without one, the default brand. Contests belong to the brand in their brandId.
-const brandById = (id) => db.brands[id] || db.brands[db.defaultBrand] || Object.values(db.brands)[0];
+// hasBrand: only real brands, never a built-in name such as "constructor" or "__proto__" (B2-13).
+const hasBrand = (id) => Object.hasOwn(db.brands, String(id));
+const brandById = (id) => (hasBrand(id) ? db.brands[id] : null) || db.brands[db.defaultBrand] || Object.values(db.brands)[0];
 const brandOf = (c) => brandById(c.brandId);
 const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
 // The demo brands seeded by the app (GlowCart, Apple and the demo stores) carry a "demo" note in the player app's
@@ -554,6 +558,9 @@ const scoringFor = (B, scoring) => isPilotSafe(B) ? { ...scoring, ...Object.from
 const scoringOf = (c) => scoringFor(brandOf(c), c.scoring); // what the contest really scores now: use this, not c.scoring
 const adAllowed = (B, ad) => !(isPilotSafe(B) && ad.source === "network");
 const shopFor = (B) => isPilotSafe(B) ? B.shop.filter((i) => !i.grantsPass) : B.shop;
+// A product's review, rating and purchase counts. Own entries only: a product id such as "constructor" must never read a
+// built-in JavaScript value (B2-10); a product without counts yet has none.
+const statsOf = (B, id) => (Object.hasOwn(B.productStats, id) ? B.productStats[id] : { reviews: 0, ratings: [], purchases: 0 });
 const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
@@ -1015,7 +1022,8 @@ function cleanExt(b) {
       if (typeof v === "string") { if (v.length > 200) fail(400, `metadata.${k}: text can be at most 200 characters`); }
       else if (!(typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)))) fail(400, `metadata.${k} must be text, a number or true/false`);
     }
-    out.metadata = Object.fromEntries(entries); // {} is kept: it clears the stored metadata at the next sign-in
+    // {} is kept: it clears the stored metadata at the next sign-in. Text is cleaned so the database can store it (B3-1).
+    out.metadata = Object.fromEntries(entries.map(([k, v]) => [k, typeof v === "string" ? cleanText(v) : v]));
   }
   return Object.keys(out).length ? out : null;
 }
@@ -1114,16 +1122,17 @@ const v1Routes = {
       if (!id) fail(400, `${what}: id is missing`);
       if (id.length > 40) fail(400, `${what}: id is ${id.length} characters; at most 40`);
       if (!/^[\w.-]+$/.test(id)) fail(400, `${what}: id may have letters, numbers and _ . - only`);
+      if (id in {}) fail(400, `${what}: ${id} is a reserved word; use another id`); // e.g. constructor, __proto__ (B2-10)
       if (seen.has(id)) fail(400, `${what}: id ${id} is repeated`); seen.add(id);
-      const name = String(x.name || "").trim().slice(0, 60) || fail(400, `products[${i}].name is missing`);
+      const name = cleanText(String(x.name || "").trim(), 60) || fail(400, `products[${i}].name is missing`);
       const price = Number(x.price);
       if (!(price >= 0 && price < 1e7)) fail(400, `products[${i}].price must be a number`);
       const url = x.url ? brandApi.checkWebhookUrl(x.url) || fail(400, `products[${i}].url must be a public https:// link`) : undefined;
-      return { id, name, emoji: String(x.emoji || "🛍️").slice(0, 4), price: Math.round(price * 100) / 100, category: String(x.category || "Products").trim().slice(0, 30), details: String(x.details || "").trim().slice(0, 400), ...(url ? { url } : {}) };
+      return { id, name, emoji: cleanText(x.emoji || "🛍️", 4), price: Math.round(price * 100) / 100, category: cleanText(String(x.category || "Products").trim(), 30), details: cleanText(String(x.details || "").trim(), 400), ...(url ? { url } : {}) };
     });
     if (ctx.apiTest) return { ok: true, products: products.length, test: true };
     B.products = products;
-    B.productStats = Object.fromEntries(products.map((p) => [p.id, B.productStats[p.id] || { reviews: 0, ratings: [], purchases: 0 }]));
+    B.productStats = Object.fromEntries(products.map((p) => [p.id, statsOf(B, p.id)]));
     clearPools(B);
     log("catalog_synced", { brandId: B.id, products: products.length });
     save();
@@ -1134,7 +1143,7 @@ const v1Routes = {
   // amount (the line's value) and couponCode (a League coupon used on the order) feed the brand's tracked sales.
   "POST /api/v1/brand/purchases": (q, b, ctx) => {
     const B = ctx.brand;
-    const orderId = String(b.orderId || "").trim().slice(0, 80) || fail(400, "orderId is required");
+    const orderId = cleanText(String(b.orderId || "").trim(), 80) || fail(400, "orderId is required");
     const p = B.products.find((x) => x.id === String(b.productId || "")) || fail(404, "productId isn't in your catalog");
     const amount = money(b.amount);
     let u = null;
@@ -1170,7 +1179,7 @@ const v1Routes = {
   "GET /api/v1/brand/coupons": (q, b, ctx) => couponView(ctx.brand, findCoupon(ctx.brand, q.code) || fail(404, "Coupon not found for this brand")),
   // Mark it used when the order is placed. Same orderId again = safe retry; another order = 409.
   "POST /api/v1/brand/coupons/redeem": (q, b, ctx) => {
-    const orderId = String(b.orderId || "").trim().slice(0, 80) || null;
+    const orderId = cleanText(String(b.orderId || "").trim(), 80) || null;
     const out = redeemCoupon(ctx.brand, b.code, orderId, money(b.amount), ctx.apiTest);
     if (!ctx.apiTest && !out.duplicate) save();
     return out;
@@ -1268,7 +1277,10 @@ const v1Routes = {
 
 // ---------- Player API ----------
 const routes = {
-  "GET /api/health": () => ({ ok: true, storage: store.kind, ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
+  // failedSaves: saves the database refused since start (all tried again); rowsSetAside: rows or log lines it refused for
+  // good (each is logged by kind and id). Both should stay 0: anything else needs a look at the log (B3-1).
+  "GET /api/health": () => ({ ok: true, storage: store.kind, failedSaves: store.stats.failed, rowsSetAside: store.stats.setAside,
+    ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
 
   "GET /api/state": (q, b, ctx) => {
     const me = ctx.user || null, B = ctx.brand;
@@ -1283,7 +1295,7 @@ const routes = {
         ...c, scoring: scoringOf(c), seedPlayers: undefined, tally: undefined, winners: c.winners?.map((w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: B.products.map((p) => {
-        const s = B.productStats[p.id];
+        const s = statsOf(B, p.id);
         return { ...p, reviews: s.reviews, avgRating: Math.round(avg(s.ratings) * 10) / 10, ratingCount: s.ratings.length, purchases: s.purchases };
       }),
       shop: shopFor(B),
@@ -1432,7 +1444,7 @@ const routes = {
 
   "POST /api/profile": (_, b, ctx) => {
     const u = requireUser(ctx);
-    const name = String(b.name || "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 24);
+    const name = cleanText(String(b.name || "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim(), 24); // whole letters only (B3-1)
     if (name.length < 2) fail(400, "Pick a name of 2–24 letters or numbers");
     if (/^player\s*\d+$/i.test(name)) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
     // No impersonation on leaderboards: a name already used by another player (real or demo) is taken.
@@ -1754,7 +1766,7 @@ function generalLeaderboard(me = null, B) {
     const { list, rankOf } = g.boards[name(fn)], i = rankOf.get(me.key);
     return i === undefined ? { rank: null, value: me.wallets?.[B.id] ? fn(me, B) : 0, of: list.length } : { rank: i + 1, value: list[i].value, of: list.length };
   };
-  const prods = B.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: B.productStats[p.id] }));
+  const prods = B.products.map((p) => ({ name: `${p.emoji} ${p.name}`, s: statsOf(B, p.id) }));
   return {
     ...Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, top(fn)])),
     mine: me ? Object.fromEntries(Object.entries(PLAYER_BOARDS).map(([k, fn]) => [k, mine(fn)])) : null,
@@ -1845,16 +1857,17 @@ function brandExternalId(v, B) {
 // the same rules. The id comes from the name; a clash is 409, never renamed. market, currency and timeZone are optional
 // (default: the United States, USD, America/New_York); a currency or time zone we don't know is 400.
 function newBrandDraft(b) {
-  const name = String(b.name || "").trim().slice(0, 40) || fail(400, "Brand needs a name");
+  const name = cleanText(String(b.name || "").trim(), 40) || fail(400, "Brand needs a name");
   const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
-  if (db.brands[id]) fail(409, `A brand with this name already exists (id ${id})`);
+  if (id in {}) fail(400, `"${id}" can't be a brand's name here: add a word to it`); // a built-in name (B2-13)
+  if (hasBrand(id)) fail(409, `A brand with this name already exists (id ${id})`);
   const externalId = brandExternalId(b.externalId, null);
   const currency = String(b.currency || "").trim().toUpperCase() || "USD";
-  if (!CURRENCIES[currency]) fail(400, `currency must be one of ${Object.keys(CURRENCIES).join(", ")}`);
+  if (!Object.hasOwn(CURRENCIES, currency)) fail(400, `currency must be one of ${Object.keys(CURRENCIES).join(", ")}`);
   const timeZone = String(b.timeZone || "").trim() || "America/New_York";
   if (!validTz(timeZone)) fail(400, "timeZone must be a time zone name like Europe/London");
-  return { id, slug: id, real: false, tagline: "", name, ...(externalId ? { externalId } : {}), industry: String(b.industry || "").trim().slice(0, 100) || "Retail",
-    market: String(b.market || "").trim().slice(0, 40) || "the United States", currency, timeZone,
+  return { id, slug: id, real: false, tagline: "", name, ...(externalId ? { externalId } : {}), industry: cleanText(String(b.industry || "").trim(), 100) || "Retail",
+    market: cleanText(String(b.market || "").trim(), 40) || "the United States", currency, timeZone,
     theme: {}, facts: [`${name} is a brand running Credexon League contests.`], products: [{ id: "p1", name: "First product", emoji: "🛍️", price: 0, category: "Products", details: "" }],
     productStats: { p1: { reviews: 0, ratings: [], purchases: 0 } }, shop: [], ads: [],
     pilotSafe: { on: true, at: Date.now(), by: null, reason: "New brand" } };
@@ -1888,7 +1901,7 @@ function parseCsv(text) {
 function addApiKey(B, { test = false, label = "" } = {}) {
   B.api ??= { keys: [] };
   const key = brandApi.newApiKey(test);
-  const k = { id: "key_" + crypto.randomBytes(4).toString("hex"), hash: brandApi.hashKey(key), last4: key.slice(-4), label: String(label || "").trim().slice(0, 40), test, createdAt: Date.now(), lastUsedAt: null };
+  const k = { id: "key_" + crypto.randomBytes(4).toString("hex"), hash: brandApi.hashKey(key), last4: key.slice(-4), label: cleanText(String(label || "").trim(), 40), test, createdAt: Date.now(), lastUsedAt: null };
   B.api.keys.push(k);
   return { key, k };
 }
@@ -2012,7 +2025,7 @@ const superRoutes = {
   // contests keep their end dates and still pay earned prizes; the store's purchases are still tracked (no points).
   "POST /api/super/brand/pause": (_, b, ctx) => {
     const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
-    if (b.paused) B.paused = { at: Date.now(), reason: String(b.reason || "").trim().slice(0, 200) };
+    if (b.paused) B.paused = { at: Date.now(), reason: cleanText(String(b.reason || "").trim(), 200) };
     else delete B.paused;
     log(b.paused ? "brand_paused" : "brand_resumed", { brandId: B.id, by: ctx.user.key });
     save();
@@ -2023,7 +2036,7 @@ const superRoutes = {
   "POST /api/super/brand/pilot-safe": (_, b, ctx) => {
     const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
     if (typeof b.on !== "boolean") fail(400, "on must be true or false");
-    const reason = String(b.reason || "").trim().slice(0, 200);
+    const reason = cleanText(String(b.reason || "").trim(), 200);
     if (!b.on && !reason) fail(400, "Give a reason for switching pilot-safe mode off");
     if (b.on) {
       const paid = brandContests(B).filter((c) => c.status === "live" && c.entry.type !== "free").map((c) => c.name);
@@ -2187,7 +2200,7 @@ Object.assign(routes, {
   },
   // The brand's own coupon codes for game prizes: pasted in, one per line. Up to 20 pools of 5,000 codes each.
   "POST /api/admin/codes": (_, b, ctx) => {
-    const B = ctx.brand, name = String(b.name || "").trim().slice(0, 40);
+    const B = ctx.brand, name = cleanText(String(b.name || "").trim(), 40);
     const id = slugOf(b.poolId || name) || fail(400, "Give the code pool a name");
     B.codePools ??= {};
     if (!Object.hasOwn(B.codePools, id) && Object.keys(B.codePools).length >= 20) fail(400, "A brand can have up to 20 code pools");
@@ -2310,17 +2323,17 @@ Object.assign(routes, {
   "POST /api/admin/contest": (_, b, ctx) => {
     const isNew = !b.id;
     const c = isNew ? null : brandContest(b.id, ctx.brand);
-    const name = String(b.name || "").trim() || fail(400, "Contest needs a name");
-    const topic = TOPICS[b.quiz?.topic] ? b.quiz.topic : DEFAULT_TOPIC;
+    const name = cleanText(String(b.name || "").trim()) || fail(400, "Contest needs a name");
+    const topic = Object.hasOwn(TOPICS, String(b.quiz?.topic)) ? b.quiz.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
     if (isPilotSafe(ctx.brand) && entryType !== "free") fail(400, "Contests for this brand are free to enter (pilot-safe mode)");
-    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: prizeNote(p.note).slice(0, 60) }))
+    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: cleanText(prizeNote(p.note), 60) }))
       .filter((p) => p.coins > 0 || p.note).sort((a, x) => a.upTo - x.upTo);
     const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])])));
     const days = Math.min(90, Math.max(1, num(b.days, 7)));
     const fields = {
-      name, desc: String(b.desc || "").slice(0, 200),
+      name, desc: cleanText(b.desc || "", 200),
       entry: { type: entryType, fee: entryType === "coins" ? num(b.entry?.fee, 50) : 0 },
       prizes: prizes.length ? prizes : [{ upTo: 1, coins: 500 }],
       scoring,
@@ -2396,15 +2409,15 @@ Object.assign(routes, {
   "POST /api/admin/brand": (_, b, ctx) => {
     const B = ctx.brand;
     const facts = (Array.isArray(b.facts) ? b.facts : String(b.facts || "").split("\n"))
-      .map((f) => String(f).trim().slice(0, 240)).filter(Boolean).slice(0, 40);
+      .map((f) => cleanText(String(f).trim(), 240)).filter(Boolean).slice(0, 40);
     if (facts.length < 3) fail(400, "Add at least 3 brand facts (one per line)");
-    B.name = String(b.name || "").trim().slice(0, 40) || B.name;
-    B.industry = String(b.industry || "").trim().slice(0, 100) || B.industry;
-    if (CURRENCIES[b.currency]) B.currency = b.currency;
+    B.name = cleanText(String(b.name || "").trim(), 40) || B.name;
+    B.industry = cleanText(String(b.industry || "").trim(), 100) || B.industry;
+    if (Object.hasOwn(CURRENCIES, String(b.currency))) B.currency = b.currency;
     if (b.timeZone && validTz(b.timeZone)) B.timeZone = b.timeZone;
-    B.market = String(b.market || "").trim().slice(0, 40) || B.market;
+    B.market = cleanText(String(b.market || "").trim(), 40) || B.market;
     if (b.theme) B.theme = cleanTheme(b.theme);
-    if (b.tagline !== undefined) B.tagline = String(b.tagline || "").trim().slice(0, 80);
+    if (b.tagline !== undefined) B.tagline = cleanText(String(b.tagline || "").trim(), 80);
     B.facts = facts;
     clearPools(B);
     log("brand_updated", { brandId: B.id, facts: facts.length });
@@ -2469,10 +2482,10 @@ Object.assign(routes, {
 
   "POST /api/admin/product": (_, b, ctx) => {
     const B = ctx.brand;
-    const name = String(b.name || "").trim().slice(0, 60) || fail(400, "Product needs a name");
+    const name = cleanText(String(b.name || "").trim(), 60) || fail(400, "Product needs a name");
     const fields = {
-      name, emoji: String(b.emoji || "🛍️").slice(0, 4), price: num(b.price),
-      category: String(b.category || "Products").trim().slice(0, 30), details: String(b.details || "").trim().slice(0, 400),
+      name, emoji: cleanText(b.emoji || "🛍️", 4), price: num(b.price),
+      category: cleanText(String(b.category || "Products").trim(), 30), details: cleanText(String(b.details || "").trim(), 400),
     };
     if (b.id) Object.assign(B.products.find((x) => x.id === b.id) || fail(404, "Product not found"), fields);
     else {
@@ -2504,8 +2517,8 @@ Object.assign(routes, {
 
   "POST /api/admin/shop": (_, b, ctx) => {
     const B = ctx.brand;
-    const name = String(b.name || "").trim() || fail(400, "Item needs a name");
-    const fields = { name, category: String(b.category || "Products").slice(0, 20), emoji: String(b.emoji || "🎁").slice(0, 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
+    const name = cleanText(String(b.name || "").trim()) || fail(400, "Item needs a name");
+    const fields = { name, category: cleanText(b.category || "Products", 20), emoji: cleanText(b.emoji || "🎁", 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
     if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
     if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
     else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
@@ -2542,14 +2555,14 @@ Object.assign(routes, {
   "POST /api/admin/ad": (_, b, ctx) => {
     const B = ctx.brand;
     const https = (v, what) => { const x = String(v || "").trim(); if (!x) return ""; try { const u = new URL(x); if (u.protocol !== "https:") throw 0; return u.href; } catch { fail(400, `${what} must be an https:// link`); } };
-    const name = String(b.name || "").trim().slice(0, 60) || fail(400, "Campaign needs a name");
+    const name = cleanText(String(b.name || "").trim(), 60) || fail(400, "Campaign needs a name");
     const source = b.source === "network" ? "network" : "own";
     if (!adAllowed(B, { source })) fail(400, "Ad network campaigns are off for this brand (pilot-safe mode). Run your own ad instead.");
     const c = b.creative || {};
     const type = ["card", "image", "video"].includes(c.type) ? c.type : "card";
     const creative = {
-      type, emoji: String(c.emoji || "📣").slice(0, 4), headline: String(c.headline || name).trim().slice(0, 60), body: String(c.body || "").trim().slice(0, 160),
-      cta: String(c.cta || "Learn more").trim().slice(0, 24), url: https(c.url, "The ad's link"), media: type === "card" ? "" : https(c.media, "The image or video link"),
+      type, emoji: cleanText(c.emoji || "📣", 4), headline: cleanText(String(c.headline || name).trim(), 60), body: cleanText(String(c.body || "").trim(), 160),
+      cta: cleanText(String(c.cta || "Learn more").trim(), 24), url: https(c.url, "The ad's link"), media: type === "card" ? "" : https(c.media, "The image or video link"),
       color: /^#[0-9a-f]{6}$/i.test(c.color || "") ? c.color : "#7c5cff",
     };
     if (type !== "card" && !creative.media) fail(400, "Add the https link of the image or video");
@@ -2579,7 +2592,7 @@ Object.assign(routes, {
   },
 
   "POST /api/admin/reviews/delete": async (_, b, ctx) => {
-    const review = typeof b.id === "string" && db.reviews[b.id];
+    const review = typeof b.id === "string" && Object.hasOwn(db.reviews, b.id) && db.reviews[b.id];
     if (!review || review.brandId !== ctx.brand.id) fail(404, "Review not found");
     // Removing the text never reverses points, counts or the once-per-product limit.
     dropReview(review.id);
@@ -2642,7 +2655,7 @@ Object.assign(routes, {
   // Let the brand preview what the AI writes for a topic/difficulty before launching.
   "POST /api/admin/quiz-preview": async (_, b, ctx) => {
     limit(`preview:${ctx.user.key}`, 10, 60 * 60_000);
-    const topic = TOPICS[b.topic] ? b.topic : DEFAULT_TOPIC;
+    const topic = Object.hasOwn(TOPICS, String(b.topic)) ? b.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.difficulty) ? b.difficulty : "mixed";
     const questions = await generateQuiz({ brand: ctx.brand, topic, difficulty, count: Math.min(10, Math.max(3, num(b.questions, 5))), purpose: "admin_preview" });
     return { questions };
@@ -2786,14 +2799,14 @@ const server = http.createServer(async (req, res) => {
     // Admin, super and client API routes choose their brand themselves (and a store session never counts as an admin).
     const playerRoute = !/^\/api\/(admin|super|v1)\//.test(url.pathname);
     if (ctx.brandScope && playerRoute) {
-      if (!db.brands[ctx.brandScope]) ctx.user = null; // the store's brand is gone: treat as signed out
+      if (!hasBrand(ctx.brandScope)) ctx.user = null; // the store's brand is gone: treat as signed out
       else ctx.brand = db.brands[ctx.brandScope];
     }
     try {
       limit(`api:ip:${ctx.ip}`, API_PER_IP_PER_MIN, 60_000); // general cap per connection (a class shares one)
       // A brand named in the page's link that doesn't exist: "League not found", never another brand's League (L-12).
       const asked = String(req.headers["x-brand"] || url.searchParams.get("brand") || "");
-      if (asked && !db.brands[asked] && !/^\/api\/(v1|super|auth|health)\b/.test(url.pathname)) fail(404, "League not found");
+      if (asked && !hasBrand(asked) && !/^\/api\/(v1|super|auth|health)\b/.test(url.pathname)) fail(404, "League not found");
       if (req.method === "POST" || req.method === "PUT") {
         // CSRF defence: only accept JSON posted from our own pages.
         if (!String(req.headers["content-type"] || "").startsWith("application/json")) fail(415, "Send JSON");
@@ -2867,7 +2880,7 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
   // websites the brand listed in admin → Developers (any https site while the list is empty; it is read-only).
   const embed = /^\/embed\/([a-z0-9-]+)\/?$/.exec(url.pathname);
   const pageBrand = embed?.[1] || (/^\/b\/([a-z0-9-]+)\/?$/.exec(url.pathname) || [])[1];
-  if (pageBrand && !db.brands[pageBrand]) { res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" }); return res.end(NOT_FOUND_PAGE); }
+  if (pageBrand && !hasBrand(pageBrand)) { res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" }); return res.end(NOT_FOUND_PAGE); }
   if (embed) {
     const origins = db.brands[embed[1]]?.api?.embedOrigins || [];
     securityHeaders(res, origins.length ? origins.join(" ") : IS_PROD ? "https:" : "https: http://localhost:* http://127.0.0.1:*");
@@ -2907,6 +2920,9 @@ server.on("error", (err) => {
   throw err;
 });
 
+// Take in the rows the other copy saved while this one started up (a deploy overlaps the two; the store has listened
+// since load(), B3-4), then hear its changes from now on. Before the first auto-end and the first request.
+await store.listen(takeInOtherCopy);
 autoEndContests();
 server.listen(PORT, HOST, () => {
   console.log(`Credexon League running (${IS_PROD ? "production" : "development"}, storage: ${store.kind}):\n  Player app:  ${APP_URL}\n  Brand admin: ${APP_URL}/admin`);

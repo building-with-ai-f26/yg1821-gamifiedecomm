@@ -678,7 +678,7 @@ function render() {
     $("shopbody").innerHTML = (prompt ? `<div class="card">${prompt}</div>` : "")
       + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
       + `<div class="grid">${D.products.map((p) => { PS[p.id] ??= { open: false, stars: 0 }; const s = PS[p.id];
-        return `<div class="card prod"><div class="img">${p.emoji}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
+        return `<div class="card prod"><div class="img">${esc(p.emoji)}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
          ${p.url ? `<a class="mut" style="font-size:13px" href="${esc(shopLink(p))}" target="_blank" rel="noopener">Shop at ${esc(D.brand.name)} ↗</a>` : ""}
          <button class="btn acc" style="width:100%;margin-top:8px" onclick="PS['${p.id}'].open=!PS['${p.id}'].open;render()">${s.open ? "▲ Hide" : "▼ Earn points on this product"}</button>
          ${s.open ? `<div style="margin-top:10px">
@@ -694,7 +694,7 @@ function render() {
          </div>` : ""}</div>`; }).join("")}</div>`;
   } else {
     const cats = ["All", ...new Set(D.shop.map((i) => i.category))];
-    $("shopbody").innerHTML = `<div class="tabs">${cats.map((k) => `<button class="${shopCat === k ? "on" : ""}" onclick="shopCat='${esc(k)}';render()">${esc(k)}</button>`).join("")}</div>
+    $("shopbody").innerHTML = `<div class="tabs">${cats.map((k) => `<button class="${shopCat === k ? "on" : ""}" data-cat="${esc(k)}" onclick="shopCat=this.dataset.cat;render()">${esc(k)}</button>`).join("")}</div>
      <div class="grid">${D.shop.filter((i) => shopCat === "All" || i.category === shopCat).map((i) => { const bal = me ? me.coins : 0;
       return `<div class="card item"><div class="img">${esc(i.emoji)}</div><b>${esc(i.name)}</b><p class="mut" style="margin:4px 0 10px">${esc(i.category)} · ${i.stock} left</p>
        <div class="row"><span class="price">🪙 ${fmt(i.cost)}</span><button class="btn ${bal < i.cost || !i.stock ? "ghost" : ""}" ${!i.stock ? "disabled" : ""} onclick="redeem('${i.id}')">${!i.stock ? "Sold out" : bal < i.cost ? `Need ${fmt(i.cost - bal)}` : "Redeem"}</button></div></div>`; }).join("")}</div>`;

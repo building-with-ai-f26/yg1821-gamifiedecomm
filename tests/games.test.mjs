@@ -68,3 +68,15 @@ test("validateGameConfig cleans what it keeps", () => {
 test("cleanCodes keeps valid codes once, upper-cased, and skips ones the pool already has", () => {
   assert.deepEqual(cleanCodes("save10, save10\nSAVE20 x  bad code! ab GOOD_1;GOOD-2", ["SAVE20"]), ["SAVE10", "BAD", "GOOD_1", "GOOD-2"]); // "x", "ab" (too short) and "code!" are skipped
 });
+
+test("validateGameConfig never keeps a NUL or half a character in prize text (the database refuses them)", () => {
+  const c = structuredClone(defaultGames(true).scratch);
+  c.segments[0].label = "Try\u0000 again";
+  c.segments.push({ label: "Gift \ud83c", kind: "coupon", coupon: "a" + "🎁".repeat(60), weight: 1, stock: 5 });
+  const { config, error } = validateGameConfig(c);
+  assert.equal(error, undefined);
+  assert.equal(config.segments[0].label, "Try again");
+  const gift = config.segments.at(-1);
+  assert.equal(gift.label, "Gift �");
+  assert.equal(gift.coupon, "a" + "🎁".repeat(59), "cut at 60 whole characters, never half an emoji");
+});

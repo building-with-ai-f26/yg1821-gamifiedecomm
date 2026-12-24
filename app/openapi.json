@@ -1430,7 +1430,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[\\w.-]{1,40}$"
+            "pattern": "^[\\w.-]{1,40}$",
+            "description": "Your product id; not a built-in JavaScript name such as constructor or __proto__"
           },
           "name": {
             "type": "string",
