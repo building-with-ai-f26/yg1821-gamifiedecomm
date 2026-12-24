@@ -16,7 +16,7 @@ import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DE
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import { cleanText } from "./lib/text.js";
 import * as auth from "./lib/auth.js";
-import { hit } from "./lib/ratelimit.js";
+import { hit, peek } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
 import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "./lib/games.js";
 
@@ -32,8 +32,12 @@ const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).trim().repla
 // Brand admins: comma-separated emails allowed into /admin and /api/admin/*.
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // password sign-ins last 12 hours (magic-link sessions: 30 days)
 const ADMIN_EMAILS = new Set(String(process.env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean));
-// Behind Render's proxy the real visitor IP is in X-Forwarded-For.
-const TRUST_PROXY = process.env.TRUST_PROXY === "1" || IS_PROD;
+// Behind Render's proxy the real visitor IP is in X-Forwarded-For. Each proxy *adds* the address it got the request from
+// to the end of that header, and everything before it is whatever the caller sent (anyone can make it up). So only the
+// last entry, the one Render's proxy added, is trusted (B2-6: the first entry let anyone get around every per-connection
+// limit). TRUST_PROXY = how many proxies in front of the app add an entry: 1 in production (Render); set a bigger number
+// only if another proxy is put in front, 0 to ignore the header. Locally the header is ignored unless TRUST_PROXY is set.
+const TRUST_PROXY = /^\d+$/.test(process.env.TRUST_PROXY || "") ? Number(process.env.TRUST_PROXY) : IS_PROD ? 1 : 0;
 // Safety cap on AI spend: max quiz generations per day across all players.
 const AI_DAILY_LIMIT = Number(process.env.AI_DAILY_LIMIT) || 300;
 const MODEL = process.env.ANTHROPIC_MODEL || "claude-haiku-5-5";
@@ -48,6 +52,9 @@ const PRICES = {
 // All API calls per connection per minute. A class on one Wi-Fi shares an IP, and 50 open pages reloading
 // leaderboards after live changes make ~1,000 calls a minute between them.
 const API_PER_IP_PER_MIN = 3000;
+// Sign-in emails a day (B2-7), on top of 150 per 15 minutes per connection and 3 per 15 minutes per address:
+// a class or office sharing one connection signs in many times a day, but nobody needs thousands.
+const EMAILS_PER_CONNECTION_DAY = 500, EMAILS_PER_ADDRESS_DAY = 10; // the address cap counts per address and connection
 const MAX_ACTIVE_CONTESTS = 5; // a player can be in at most 5 live contests at once
 const WELCOME_COINS = 500; // demo starting balance so the Rewards Shop and coin-entry contests are usable
 
@@ -658,12 +665,13 @@ function userByEmail(email) { const u = db.users[index().email.get(email)]; retu
 function userByExternalId(B, id) { const u = db.users[index().ext.get(B.id)?.get(id)]; return u?.wallets?.[B.id]?.ext?.externalId === id ? u : null; }
 // Names never come from the email (Dec 9 QA, L-02): a new player is "Player 12345" until they pick a name. Players who
 // signed up before that still have the part of their email before the @ stored as their name; publicName() shows them
-// as "Player 12345" too (nothing stored changes), until they pick a name in My Profile.
+// as "Player 12345" too (nothing stored changes), until they pick a name in My Profile. A name the player picked
+// (nameChosen, B1-9) is always shown, even if it happens to be the first part of their own email.
 const defaultName = (key) => "Player " + (parseInt(crypto.createHash("sha256").update(key).digest("hex").slice(0, 8), 16) % 90000 + 10000);
 const emailName = (email) => String(email).split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
-const publicName = (u) => (u.email && u.name === emailName(u.email) ? defaultName(u.key) : u.name);
-// A saved winner's name, hidden the same way if it was the email-based one.
-const winnerName = (w) => { const u = w.user && db.users[w.user]; return u?.email && w.name === emailName(u.email) ? defaultName(u.key) : w.name; };
+const publicName = (u) => (u.email && !u.nameChosen && u.name === emailName(u.email) ? defaultName(u.key) : u.name);
+// A saved winner's name, hidden the same way if it was the email-based one (and not a name the player picked).
+const winnerName = (w) => { const u = w.user && db.users[w.user]; return u?.email && w.name === emailName(u.email) && !(u.nameChosen && u.name === w.name) ? defaultName(u.key) : w.name; };
 function newUser(email) {
   const key = "u_" + crypto.randomBytes(8).toString("hex");
   const name = defaultName(key);
@@ -1065,13 +1073,16 @@ async function deliver(B, event, attempt = 1) {
   if (!url || !B.api.webhookSecret) return { sent: false, error: "No webhook URL" };
   const body = JSON.stringify(event), t0 = Date.now();
   let status = 0, error = null;
+  // The address is checked again on every send (one saved before the B2-8 checks, or whose DNS changed since), and
+  // postWebhook connects only to public addresses: nothing is ever sent to Credexon's own machine or network.
+  const checked = brandApi.checkWebhookUrl(url, { allowLocalHttp: !IS_PROD });
   try {
-    const r = await fetch(url, { method: "POST", body, redirect: "manual", signal: AbortSignal.timeout(5000),
+    if (!checked) throw Object.assign(new Error("Not a public https address"), { code: "EPRIVATE" });
+    status = await brandApi.postWebhook(checked, { body, local: checked.startsWith("http:"), // http: only to this machine, locally
       headers: { "Content-Type": "application/json", "User-Agent": "Credexon-Webhooks/1", "X-Credexon-Event": event.type, "X-Credexon-Delivery": `${event.id}-${attempt}`, "X-Credexon-Signature": brandApi.signWebhook(B.api.webhookSecret, body) } });
-    status = r.status;
-  } catch (e) { error = e.name; }
+  } catch (e) { error = e.code === "EPRIVATE" ? "private address refused" : e.code || e.name; }
   const ok = status >= 200 && status < 300;
-  B.api.deliveries = [{ id: event.id, type: event.type, attempt, status, ok, ms: Date.now() - t0, t: Date.now() }, ...(B.api.deliveries || [])].slice(0, 30);
+  B.api.deliveries = [{ id: event.id, type: event.type, attempt, status, ok, ms: Date.now() - t0, t: Date.now(), ...(error ? { error } : {}) }, ...(B.api.deliveries || [])].slice(0, 30);
   keepLog("events", { t: Date.now(), type: "webhook", brandId: B.id, event: event.type, status, attempt });
   if (!ok && attempt <= RETRY_MS.length && event.type !== "webhook.test") setTimeout(() => deliver(B, event, attempt + 1), RETRY_MS[attempt - 1]).unref();
   return { sent: ok, status, error };
@@ -1322,8 +1333,17 @@ const routes = {
     // while invalid/junk requests (bots, scripts) get a strict one. Each email is limited separately too.
     const email = auth.normalizeEmail(b.email);
     if (!email) { limit(`login:bad:${ctx.ip}`, 5, 15 * 60_000); fail(400, "Enter a valid email address"); }
+    // Daily caps (B2-7): before, one connection could send 14,400 sign-in emails a day to any addresses. They count only
+    // requests that get this far (each sends an email), so a refused click never uses up the day. The address cap is per
+    // address *and* connection: someone else asking for your address can't use up your own allowance (B2-5).
+    const daily = [[`login:day:ip:${ctx.ip}`, EMAILS_PER_CONNECTION_DAY, "from this connection"], [`login:day:email:${email}|${ctx.ip}`, EMAILS_PER_ADDRESS_DAY, "to this address"]];
+    for (const [key, max, what] of daily) {
+      const used = peek(key);
+      if (used.count >= max) tooMany(`Too many sign-in emails ${what} today. Try again in ${Math.ceil(used.retryAfterSec / 3600)} h.`, used.retryAfterSec);
+    }
     limit(`login:ip:${ctx.ip}`, 150, 15 * 60_000); // a class of 50 on one Wi-Fi, with room for resends
     limit(`login:email:${email}`, 3, 15 * 60_000);
+    for (const [key, max] of daily) hit(key, max, DAY);
     // Housekeeping: forget expired links and sessions.
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.exp < Date.now()) delete db.loginTokens[k];
     for (const [k, v] of Object.entries(db.loginCodes)) if (v.exp < Date.now()) delete db.loginCodes[k];
@@ -1338,27 +1358,40 @@ const routes = {
     // Always "Credexon League" in the email: a real company's name (e.g. Apple) from our sending address looks like
     // impersonation to spam filters, and the code might never arrive.
     try { ({ sent } = await auth.sendMagicLink({ to: email, link, code, brand: "Credexon" })); }
-    catch { fail(502, "We couldn't send the sign-in email right now. Please try again in a minute."); }
+    catch {
+      // Nobody got this code or link, so drop them: a code left waiting could still be guessed (B2-3).
+      if (db.loginCodes[email]?.hash === auth.hashCode(email, code)) delete db.loginCodes[email];
+      delete db.loginTokens[auth.hashToken(token)];
+      save();
+      fail(502, "We couldn't send the sign-in email right now. Please try again in a minute.");
+    }
     // Local development only: hand the code and link back so you can test without an email service.
     return { ok: true, sent, ...(!sent && !IS_PROD ? { devLink: link, devCode: code } : {}) };
   },
 
-  // Step 2 (code): the player types the 4-digit code from the email. 5 wrong tries and the code is void;
-  // with 3 code requests per email per 15 minutes, a guesser gets at most ~15 of 10,000 codes per 15 minutes.
+  // Step 2 (code): the player types the 4-digit code from the email. 5 wrong tries and the code is void, and at most
+  // CODE_WRONG_PER_DAY wrong codes per email per day across all its codes (B1-7): before, a fresh code every 5 minutes
+  // allowed 1,440 guesses a day, about a 13% chance a day of getting into a chosen account (admins included). After that
+  // the email's codes are refused, even the right one, for the rest of the day. The link in the same email still signs
+  // in, so its owner is never locked out (B2-5), and the message says so.
   "POST /api/auth/code": (_, b, ctx) => {
     limit(`code:ip:${ctx.ip}`, 150, 15 * 60_000); // per-email: 3 codes per 15 min x 5 tries each still applies
     const email = auth.normalizeEmail(b.email);
     const code = String(b.code ?? "").trim();
     if (!email || !/^\d{4}$/.test(code)) fail(400, "Enter the 4-digit code from the email");
+    const wrongKey = `code:wrong:${email}`, codesOff = "Too many wrong codes for this email today. To sign in, tap the link in the email we sent you.";
+    const wrong = peek(wrongKey);
+    if (wrong.count >= auth.CODE_WRONG_PER_DAY) tooMany(codesOff, wrong.retryAfterSec);
     const entry = db.loginCodes[email];
     if (!entry || entry.exp < Date.now()) { delete db.loginCodes[email]; save(); fail(400, "This code has expired. Request a new one."); }
     if (!auth.sameHash(entry.hash, auth.hashCode(email, code))) {
       entry.tries++;
-      const left = auth.CODE_TRIES - entry.tries;
-      if (left <= 0) delete db.loginCodes[email];
+      hit(wrongKey, auth.CODE_WRONG_PER_DAY, DAY);
+      const left = auth.CODE_TRIES - entry.tries, dayOver = peek(wrongKey).count >= auth.CODE_WRONG_PER_DAY;
+      if (left <= 0 || dayOver) delete db.loginCodes[email];
       log("signin_code_wrong", {});
       save();
-      fail(400, left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Too many wrong tries. Request a new code.");
+      fail(400, dayOver ? `Wrong code. ${codesOff}` : left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Too many wrong tries. Request a new code.");
     }
     delete db.loginCodes[email]; // one-time use
     for (const [k, v] of Object.entries(db.loginTokens)) if (v.email === email) delete db.loginTokens[k]; // the emailed link is used up too
@@ -1446,9 +1479,13 @@ const routes = {
   },
 
   // { admin: true } signs out of the admin panel only; otherwise out of the player app only.
+  // An admin who signed in on the player app reaches /admin through that player session (B2-4). Sign out in /admin then
+  // takes /admin away from that session too (adminOff), but leaves it signed in on the player app: Sign out in /admin
+  // means "leave the admin panel", and the player app has its own Sign out.
   "POST /api/auth/logout": (_, b, ctx) => {
     const hash = b.admin ? ctx.admin.sessionHash : ctx.sessionHash;
     if (hash) { dropSession(hash); save(); }
+    if (b.admin && db.sessions[ctx.sessionHash] && isAdmin(ctx.user) && !ctx.adminOff) { setSession(ctx.sessionHash, { ...db.sessions[ctx.sessionHash], adminOff: true }); save(); }
     ctx.setCookie(auth.sessionCookie("", { secure: IS_PROD, maxAgeMs: 0, name: b.admin ? auth.ADMIN_COOKIE : auth.SESSION_COOKIE }));
     return { ok: true };
   },
@@ -1458,11 +1495,13 @@ const routes = {
     const name = cleanText(String(b.name || "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim(), 24); // whole letters only (B3-1)
     if (name.length < 2) fail(400, "Pick a name of 2–24 letters or numbers");
     if (/^player\s*\d+$/i.test(name)) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
-    // No impersonation on leaderboards: a name already used by another player (real or demo) is taken.
+    // No impersonation on leaderboards: a name already shown for another player (real or demo) is taken. Compared with
+    // the names others see (publicName), never the stored ones: an older player's hidden email-based name must not
+    // answer "taken", or anyone could test which email first parts play here (B1-8).
     const taken = (n) => n.toLowerCase() === name.toLowerCase();
-    if (Object.values(db.users).some((x) => x.key !== u.key && taken(x.name)) || db.contests.some((c) => c.seedPlayers.some((p) => taken(p.name))))
+    if (Object.values(db.users).some((x) => x.key !== u.key && taken(publicName(x))) || db.contests.some((c) => c.seedPlayers.some((p) => taken(p.name))))
       fail(409, "That name is taken. Pick another one.");
-    u.name = name;
+    u.name = name; u.nameChosen = true;
     boardEpoch++; // the name shows on every board this player is on
     save();
     return publicUser(u, ctx.brand);
@@ -1649,7 +1688,7 @@ const routes = {
     for (const [id, v] of adViews) if (Date.now() - v.t > 30 * 60_000) adViews.delete(id); // forget stale views
     adViews.set(viewId, { user: u.key, brandId: B.id, adId: ad.id, t: Date.now(), playedAt: null, clicked: false, done: false });
     ad.stats.impressions++;
-    log("ad_served", { user: u.key, adId: ad.id });
+    log("ad_served", { user: u.key, brandId: B.id, adId: ad.id });
     save();
     const points = activeJoins(u, B).map((id) => contestById(id)).filter((c) => (c.scoring.ad || 0) > 0).map((c) => ({ contest: c.name, points: c.scoring.ad }));
     return { viewId, seconds: ad.seconds, points, ad: { name: ad.name, source: ad.source, network: ad.network || null, creative: ad.creative } };
@@ -1668,7 +1707,7 @@ const routes = {
     if (v.user !== u.key) fail(403, "This isn't your ad view");
     checkScope(ctx, v.brandId);
     const ad = brandById(v.brandId).ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
-    if (!v.clicked) { v.clicked = true; ad.stats.clicks++; log("ad_clicked", { user: u.key, adId: ad.id }); save(); }
+    if (!v.clicked) { v.clicked = true; ad.stats.clicks++; log("ad_clicked", { user: u.key, brandId: v.brandId, adId: ad.id }); save(); }
     return { url: ad.creative.url };
   },
   "POST /api/ads/complete": (_, b, ctx) => {
@@ -2280,9 +2319,9 @@ Object.assign(routes, {
   "GET /api/admin/overview": (q, b, ctx) => {
     const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
     const users = brandPlayers(B); // this brand's players only
-    const mine = new Set(users.map((u) => u.key));
-    // This brand's activity: its contests, events naming it, and brand-less events (sign-ins) of its own players only.
-    const ev = db.events.filter((e) => e.contestId ? ids.has(e.contestId) : e.brandId ? e.brandId === B.id : Boolean(e.user && mine.has(e.user)));
+    // This brand's activity only: its contests and events naming it (B2-15). Events with no brand (sign-ins, sign-ups)
+    // say what a shared player did elsewhere, or that they are an admin of another brand, so they are left out.
+    const ev = brandEvents(B);
     const count = (t) => ev.filter((e) => e.type === t).length;
     const ai = db.aiUsage.filter((a) => a.brandId === B.id || (!a.brandId && ctx.staff)); // old unbranded calls: staff only
     const quizDone = ev.filter((e) => e.type === "quiz_completed");
@@ -2592,7 +2631,7 @@ Object.assign(routes, {
     const fields = { name, source, network: source === "network" ? "Demo Ad Network (simulated)" : null, seconds: Math.min(30, Math.max(5, num(b.seconds, 15))), ecpm: source === "network" ? Math.min(50, Number(b.ecpm) >= 0 ? Number(b.ecpm) : 8) : 0, creative };
     if (b.id) Object.assign(B.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found"), fields);
     else B.ads.unshift({ id: "ad-" + crypto.randomBytes(4).toString("hex"), status: "active", stats: { impressions: 0, plays: 0, completions: 0, clicks: 0 }, createdAt: Date.now(), ...fields });
-    log(b.id ? "ad_updated" : "ad_launched", { name });
+    log(b.id ? "ad_updated" : "ad_launched", { brandId: B.id, name });
     save();
     return { ok: true };
   },
@@ -2600,7 +2639,7 @@ Object.assign(routes, {
     const ad = ctx.brand.ads.find((a) => a.id === b.id) || fail(404, "Campaign not found");
     if (b.status !== "paused" && !adAllowed(ctx.brand, ad)) fail(400, "Ad network campaigns are off for this brand (pilot-safe mode)");
     ad.status = b.status === "paused" ? "paused" : "active";
-    log("ad_" + ad.status, { name: ad.name });
+    log("ad_" + ad.status, { brandId: ctx.brand.id, name: ad.name });
     save();
     return { ok: true };
   },
@@ -2745,8 +2784,9 @@ const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/
 // Throws 429 when a key goes over its limit (see lib/ratelimit.js).
 function limit(key, max, windowMs) {
   const r = hit(key, max, windowMs);
-  if (!r.ok) { const e = new HttpError(429, `Too many requests. Try again in ${r.retryAfterSec} s.`); e.retryAfter = r.retryAfterSec; throw e; }
+  if (!r.ok) tooMany(`Too many requests. Try again in ${r.retryAfterSec} s.`, r.retryAfterSec);
 }
+function tooMany(message, retryAfterSec) { const e = new HttpError(429, message); e.retryAfter = retryAfterSec; throw e; }
 
 // Browser security headers on every response.
 // frameAncestors: who may show this page in a frame. Only the embed widget (/embed/<brand>) is ever framed.
@@ -2779,8 +2819,8 @@ function send(req, res, status, body, headers = {}) {
 }
 
 function clientIp(req) {
-  if (TRUST_PROXY && req.headers["x-forwarded-for"]) return String(req.headers["x-forwarded-for"]).split(",")[0].trim();
-  return req.socket.remoteAddress || "unknown";
+  const hops = TRUST_PROXY ? String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean) : [];
+  return hops[Math.max(0, hops.length - TRUST_PROXY)] || req.socket.remoteAddress || "unknown"; // the entry our proxy added
 }
 
 // Who is calling: looks up the session cookie (hashed) and drops expired sessions.
@@ -2790,7 +2830,7 @@ function sessionUser(req, cookie = auth.SESSION_COOKIE) {
   const h = auth.hashToken(token);
   const s = db.sessions[h];
   if (!s || s.exp < Date.now() || !db.users[s.user]) { if (s) { dropSession(h); save(); } return {}; }
-  return { user: db.users[s.user], sessionHash: h, brandScope: s.brand || null };
+  return { user: db.users[s.user], sessionHash: h, brandScope: s.brand || null, adminOff: Boolean(s.adminOff) };
 }
 
 function readBody(req) {
@@ -2839,9 +2879,10 @@ const server = http.createServer(async (req, res) => {
         if (origin && new URL(origin).host !== req.headers.host) fail(403, "Cross-site request blocked");
       }
       if (url.pathname.startsWith("/api/admin/")) {
-        // The admin cookie wins; a player session of an admin email also works (sign-in link opened as a player).
+        // The admin cookie wins; a player session of an admin email also works (sign-in link opened as a player),
+        // until the admin clicks Sign out in /admin (adminOff, B2-4).
         if (ctx.admin.user && isAdmin(ctx.admin.user)) ctx.user = ctx.admin.user;
-        else if (ctx.brandScope) ctx.user = null; // a brand's store sign-in session never opens the admin panel
+        else if (ctx.brandScope || ctx.adminOff) ctx.user = null; // a brand's store sign-in session never opens the admin panel
         if (!ctx.user) fail(401, "Sign in to use the admin panel");
         if (!isAdmin(ctx.user)) fail(403, "This account isn't a brand admin");
         // A brand admin works only on their own brands. Asking for another brand is refused; with no brand asked,
@@ -2855,7 +2896,7 @@ const server = http.createServer(async (req, res) => {
       }
       // Super admin: admin sign-in, and the email must also be in SUPER_ADMIN_EMAILS. Store-locked sessions never count.
       if (url.pathname.startsWith("/api/super/")) {
-        const u = ctx.admin.user && isAdmin(ctx.admin.user) ? ctx.admin.user : ctx.brandScope ? null : ctx.user;
+        const u = ctx.admin.user && isAdmin(ctx.admin.user) ? ctx.admin.user : ctx.brandScope || ctx.adminOff ? null : ctx.user;
         if (!u) fail(401, "Sign in at /admin first");
         if (!isSuperAdmin(u)) fail(403, "This account isn't a Credexon super admin");
         ctx.user = u;

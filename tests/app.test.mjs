@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import net from "node:net";
 import { hashPassword, verifyPassword, hashToken, SESSION_COOKIE } from "../lib/auth.js";
 import { quotaFor, pickQuestions } from "../lib/quiz.js";
 import { readFileDb, createStore } from "../lib/store.js";
@@ -100,7 +101,7 @@ async function sideServer(dir, { env = {}, preload = "" } = {}) {
   srv.stderr.on("data", (d) => { errOut += d; });
   await new Promise((ok, no) => { srv.stdout.on("data", (d) => String(d).includes("running") && ok()); srv.on("exit", (code) => no(new Error(`side server exited (${code}):\n${errOut.slice(0, 800)}`))); });
   const stopSide = () => new Promise((r) => { srv.removeAllListeners("exit"); srv.on("exit", r); srv.kill("SIGTERM"); });
-  return { base, stop: stopSide, admin: async () => (await call("/api/auth/admin-login", { email: ADMIN, password: ADMIN_PW }, null, null, base)).cookie };
+  return { base, stop: stopSide, signal: (sig) => srv.kill(sig), admin: async () => (await call("/api/auth/admin-login", { email: ADMIN, password: ADMIN_PW }, null, null, base)).cookie };
 }
 
 let admin, alice, bob, brandAdmin, notAdminSuper, quizId, demoId, bigId;
@@ -2741,10 +2742,11 @@ test("shopper API: store sign-out ends only this brand's store sessions; context
   const atA2 = await signIn(keyA, { email }); // a second device
   const atB = await signIn(keyB, { email, externalId: "sb-1" });
   const onlyA = await signIn(keyA, { email: "shopper-api-only-a@test.local", externalId: "oa-1" });
-  // The shown name (publicName), never a stored name that came from the email.
+  // The shown name (publicName). A name the shopper picked is shown, even their email's first part (B1-9); a stored
+  // email-based name they never picked stays hidden (checked in "names (B1-8, B1-9)").
   assert.equal((await call("/api/profile", { name: "shopper-api" }, own)).status, 200);
   const meA = (await state(atA)).me, pidA = meA.pid;
-  assert.match(meA.name, /^Player \d+$/);
+  assert.equal(meA.name, "shopper-api");
 
   // ---- Lookup: by playerId, externalId or email; the same object events carry, with the full context ----
   const wantA = { id: pidA, email, name: meA.name, externalId: "sa-1", vendorId: "v-a", adminId: null, metadata: { tier: "gold" } };
@@ -2803,7 +2805,7 @@ test("shopper API: store sign-out ends only this brand's store sessions; context
   for (const e of evA) assert.deepEqual(e.player, now, e.type);
   const feedB = JSON.stringify((await v1("GET", "/api/v1/brand/events?limit=500", keyB)).data);
   for (const s of ["sa-1", "sa-2", "v-a", "seller-9", "oa-1", pidA]) assert.ok(!feedB.includes(s), `B's events never show ${s}`);
-  assert.ok(!feedB.includes('"shopper-api"'), "never the raw stored name");
+  // (The shopper's own pick "shopper-api" is their shown name, so B's events may show it: B1-9.)
 
   // ---- Sign-out ----
   for (const ck of [atA, atA2, atB, own, onlyA]) assert.ok(await signedIn(ck));
@@ -3859,4 +3861,173 @@ test("player page (B1-14): a Rewards Shop category with an apostrophe opens its 
     assert.equal(scope.shopCat, cats[i], `the tab opens ${cats[i]}`);
     assert.deepEqual(calls, ["render"], `${cats[i]}: only render() runs`);
   });
+});
+
+// ----- Sign-in and admin fixes (Dec 24 review: B1-7, B2-3, B2-4, B2-6, B2-7, B2-8, B1-8, B1-9, B2-15) -----
+const sideDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+test("sign-in code (B1-7, B2-3): 10 wrong codes in a day turn codes off for that email; the emailed link still signs in", async () => {
+  const email = "code-cap@test.local";
+  const ask = async () => (await call("/api/auth/request", { email })).data;
+  const wrongFor = (code) => String((Number(code) + 1) % 10000).padStart(4, "0");
+  let last;
+  for (let n = 0; n < 2; n++) { // two codes, 5 wrong tries each
+    const r = await ask();
+    for (let i = 0; i < 5; i++) last = await call("/api/auth/code", { email, code: wrongFor(r.devCode) });
+  }
+  assert.equal(last.status, 400);
+  assert.match(last.data.error, /link in the email/, "the 10th wrong code tells the player to use the link");
+  const r = await ask(); // a third code, still within the 3 per 15 minutes
+  const right = await call("/api/auth/code", { email, code: r.devCode });
+  assert.equal(right.status, 429, "even the right code is refused for the rest of the day: no more guessing");
+  assert.match(right.data.error, /link in the email/);
+  const v = await call("/api/auth/verify", { token: new URL(r.devLink).searchParams.get("token") });
+  assert.equal(v.status, 200, "the emailed link still signs in: nobody is locked out");
+  assert.equal((await me(v.cookie)).email, email);
+  const other = (await call("/api/auth/request", { email: "code-cap-other@test.local" })).data;
+  assert.equal((await call("/api/auth/code", { email: "code-cap-other@test.local", code: other.devCode })).status, 200, "other emails' codes still work");
+});
+
+test("sign-in (B2-3): when the sign-in email can't be sent, its code is dropped, so there's nothing to guess", async () => {
+  const dir = sideDir();
+  // A key with no sender address fails before any network call (lib/auth.js), like a Brevo outage.
+  const side = await sideServer(dir, { env: { BREVO_API_KEY: "not-a-real-key", MAIL_FROM: "" } });
+  try {
+    assert.equal((await call("/api/auth/request", { email: "unsent@test.local" }, null, null, side.base)).status, 502);
+    const guess = await call("/api/auth/code", { email: "unsent@test.local", code: "1234" }, null, null, side.base);
+    assert.equal(guess.status, 400);
+    assert.match(guess.data.error, /expired/, "no code waiting for guesses");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("per-connection limits (B2-6): only the last X-Forwarded-For entry (added by Render's proxy) counts; a made-up first entry changes nothing", async () => {
+  const dir = sideDir();
+  const side = await sideServer(dir, { env: { TRUST_PROXY: "1" } }); // as in production
+  const login = (i, xff) => fetch(side.base + "/api/auth/admin-login", { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": xff },
+    body: JSON.stringify({ email: `nobody${i}@test.local`, password: "wrong" }) }).then((r) => r.status);
+  try {
+    const forged = [];
+    for (let i = 0; i < 6; i++) forged.push(await login(i, `10.9.8.${i}, 203.0.113.50`));
+    assert.deepEqual(forged, [401, 401, 401, 401, 401, 429], "a new made-up first entry each time doesn't get around the 5-tries limit");
+    assert.equal(await login(9, "10.9.8.1, 203.0.113.51"), 401, "another real connection has its own allowance");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("sign-in emails (B2-7): at most 10 a day to one address from one connection and 500 a day from one connection; the owner can still get one", { skip: process.platform === "win32" && "moves the server's clock with SIGUSR2" }, async () => {
+  const dir = sideDir();
+  // SIGUSR2 moves the server's clock 16 minutes on, past each 15-minute window.
+  const clock = `let shift = 0; const real = Date.now; Date.now = () => real() + shift; process.on("SIGUSR2", () => { shift += 16 * 60_000; });`;
+  const side = await sideServer(dir, { env: { TRUST_PROXY: "1" }, preload: clock });
+  const later = async () => { side.signal("SIGUSR2"); await new Promise((r) => setTimeout(r, 150)); };
+  const ask = (email, ip) => fetch(side.base + "/api/auth/request", { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": ip }, body: JSON.stringify({ email }) })
+    .then(async (r) => ({ status: r.status, error: (await r.json()).error }));
+  try {
+    // One connection asking for one address: 3 per 15 minutes as before, and now at most 10 a day.
+    const st = [];
+    for (let w = 0; w < 4; w++) { for (let i = 0; i < 3; i++) st.push((await ask("inbox@test.local", "198.51.100.1")).status); await later(); }
+    assert.deepEqual(st, [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 429, 429]);
+    const capped = await ask("inbox@test.local", "198.51.100.1");
+    assert.equal(capped.status, 429); assert.match(capped.error, /to this address today/);
+    assert.equal((await ask("inbox@test.local", "198.51.100.2")).status, 200, "the owner, on their own connection, still gets a sign-in email");
+    // One connection asking for many addresses: 150 per 15 minutes as before, and now at most 500 a day.
+    let sent = 0, refused;
+    for (let w = 0; w < 4 && !refused; w++) {
+      for (let i = 0; i < 150; i++) {
+        const r = await ask(`many${w}-${i}@test.local`, "198.51.100.9");
+        if (r.status === 200) sent++; else { assert.equal(r.status, 429); if (/today/.test(r.error)) { refused = r; break; } }
+      }
+      await later();
+    }
+    if (!refused) refused = await ask("many-last@test.local", "198.51.100.9");
+    assert.equal(sent, 500);
+    assert.equal(refused.status, 429); assert.match(refused.error, /from this connection today/);
+    assert.equal((await ask("someone@test.local", "198.51.100.10")).status, 200, "other connections are unaffected");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("admin Sign out (B2-4): ends /admin for an admin who signed in on the player app, and keeps the player app signed in", async () => {
+  const pc = await player(ADMIN); // signed in on the player app: only the player cookie
+  assert.equal((await call("/api/admin/overview", null, pc)).status, 200, "an admin's player sign-in opens /admin");
+  assert.equal((await call("/api/super/overview", null, pc)).status, 200);
+  assert.equal((await call("/api/auth/logout", { admin: true }, pc)).status, 200); // Sign out in /admin
+  assert.equal((await call("/api/admin/overview", null, pc)).status, 401, "/admin is signed out");
+  assert.equal((await call("/api/super/overview", null, pc)).status, 401);
+  assert.equal((await me(pc)).email, ADMIN, "the player app stays signed in");
+  const r = await call("/api/auth/request", { email: ADMIN });
+  const back = await call("/api/auth/code", { email: ADMIN, code: r.data.devCode, admin: true });
+  assert.equal((await call("/api/admin/overview", null, `${pc}; ${back.cookie}`)).status, 200, "signing in to /admin again works as usual");
+});
+
+test("webhooks (B2-8): loopback, private, link-local and metadata addresses and local names are refused; host names are checked when sending", async () => {
+  const bad = ["https://127.0.0.2/", "https://0x7f000002/", "https://2130706434/", "https://127.1/", "https://[::1]/", "https://[::]/", "https://[::ffff:127.0.0.1]/",
+    "https://[::ffff:a9fe:a9fe]/", "https://169.254.169.254/latest", "https://[fd00::1]/", "https://[fe80::1]/", "https://0.0.0.0/", "https://100.64.0.1/",
+    "https://192.168.1.1/", "https://172.16.0.1/", "https://10.0.0.5/", "https://224.0.0.1/", "https://localhost/", "https://localhost./", "https://foo.localhost/",
+    "https://printer.local/", "https://metadata.google.internal/", "https://intranet/", "http://example.com/hook"];
+  for (const u of bad) assert.equal(brandApiLib.checkWebhookUrl(u), null, u);
+  for (const u of ["https://example.com/hook", "https://8.8.8.8/x", "https://[2606:4700:4700::1111]/x", "https://hooks.example.co.uk/x"]) assert.ok(brandApiLib.checkWebhookUrl(u), u);
+  assert.ok(brandApiLib.checkWebhookUrl("http://127.0.0.1:4000/h", { allowLocalHttp: true }), "local http only when testing on this machine");
+  // A host name is checked at the addresses it resolves to, each time a webhook is sent (its DNS can change after saving).
+  const resolveTo = (addrs) => new Promise((ok) => brandApiLib.makeSafeLookup((h, o, cb) => cb(null, addrs))("hooks.example.com", { all: true }, (err, list) => ok(err ? err.code : list)));
+  assert.equal(await resolveTo([{ address: "10.0.0.5", family: 4 }]), "EPRIVATE");
+  assert.equal(await resolveTo([{ address: "93.184.216.34", family: 4 }, { address: "::ffff:7f00:1", family: 6 }]), "EPRIVATE", "any private address refuses the host");
+  assert.deepEqual(await resolveTo([{ address: "93.184.216.34", family: 4 }]), [{ address: "93.184.216.34", family: 4 }]);
+  // The real sender: localhost resolves to this machine, so it never connects.
+  assert.equal(await brandApiLib.postWebhook("https://localhost:9/hook", { body: "{}", headers: {} }).then(() => "sent", (e) => e.code), "EPRIVATE");
+  for (const url of ["https://127.0.0.2/hook", "https://localhost./hook", "https://[::ffff:a9fe:a9fe]/"]) assert.equal((await call("/api/admin/api/webhook", { url }, admin, "amazon")).status, 400, url);
+  // An address saved before this check is checked again when sending, and never connected to.
+  let hits = 0;
+  const tcp = net.createServer((s) => { hits++; s.destroy(); });
+  await new Promise((r) => tcp.listen(0, "127.0.0.1", r));
+  try {
+    await stop();
+    await editDb((db) => { db.brands.amazon.api ??= { keys: [] }; Object.assign(db.brands.amazon.api, { webhookUrl: `https://127.0.0.1:${tcp.address().port}/hook`, webhookSecret: "whsec_test" }); });
+    await start();
+    const t = await call("/api/admin/api/webhook/test", {}, admin, "amazon");
+    assert.equal(t.status, 200); assert.equal(t.data.sent, false);
+    assert.equal(hits, 0, "the server never connected to it");
+  } finally {
+    tcp.close();
+    await call("/api/admin/api/webhook", { url: "" }, admin, "amazon");
+  }
+});
+
+test("names (B1-8, B1-9): the name check never reveals an older player's email name; a player may pick their own email's first part", async () => {
+  const old = await player("old.timer@test.local"), prober = await player("name-prober@test.local"), own = await player("own.part@test.local");
+  const pick = await call("/api/profile", { name: "own.part" }, own);
+  assert.equal(pick.status, 200);
+  assert.equal(pick.data.name, "own.part", "the name they picked, not Player 12345");
+  await me(old);
+  await stop();
+  await editDb((db) => { Object.values(db.users).find((u) => u.email === "old.timer@test.local").name = "old.timer"; }); // from before Dec 9
+  await start();
+  assert.match((await me(old)).name, /^Player \d{5}$/, "the old email-based name stays hidden");
+  assert.equal((await me(own)).name, "own.part", "a picked name is still shown after a restart");
+  const probe = await call("/api/profile", { name: "old.timer" }, prober);
+  assert.equal(probe.status, 200, "'That name is taken' would reveal that someone with that email plays here");
+  assert.equal((await call("/api/profile", { name: "own.part" }, prober)).status, 409, "a picked name is taken like any other");
+  const id = await launch(admin, "Picked Names");
+  assert.equal((await call("/api/join", { contestId: id }, own)).status, 200);
+  const { products } = (await call("/api/state", null, own)).data;
+  await call("/api/action", { type: "rating", productId: products[0].id, stars: 5 }, own);
+  const board = (await call("/api/state", null, prober)).data.contests.find((c) => c.id === id).leaderboard;
+  assert.ok(board.some((p) => p.name === "own.part"), "other players see the picked name");
+  // The client API shows the brand the same names players see: the old email-based one stays hidden there too.
+  const key = (await call("/api/admin/api/key/new", { test: true }, admin, "glowcart")).data.key;
+  assert.match((await v1("GET", "/api/v1/brand/players?email=old.timer@test.local", key)).data.name, /^Player \d{5}$/);
+  assert.equal((await v1("GET", "/api/v1/brand/players?email=own.part@test.local", key)).data.name, "own.part");
+});
+
+test("activity feed (B2-15): a brand admin sees only their brand's events, never what shared players did at other brands", async () => {
+  const p = await player("two-brands@test.local");
+  await call("/api/state", null, p, "amazon"); // opens an Amazon wallet, so Amazon's admin sees this player
+  const ad = await call("/api/ads/start", {}, p, "glowcart");
+  assert.equal(ad.status, 200, JSON.stringify(ad.data));
+  await call("/api/ads/click", { viewId: ad.data.viewId }, p, "glowcart");
+  const name = (await me(p)).name;
+  const feed = async (brand) => (await call("/api/admin/overview", null, admin, brand)).data.recentEvents.filter((e) => e.user === name).map((e) => e.type);
+  const amazon = await feed("amazon");
+  assert.ok(amazon.includes("wallet_opened"), "Amazon's own events are there");
+  assert.deepEqual(amazon.filter((t) => t !== "wallet_opened"), [], "no ads, sign-ins or registrations from elsewhere");
+  const glow = await feed("glowcart");
+  assert.ok(glow.includes("ad_served") && glow.includes("ad_clicked"), "GlowCart sees its own ad events");
+  assert.equal((await call("/api/health")).data.unmarked, 0, "every player and session these tests changed was marked");
 });

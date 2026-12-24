@@ -389,7 +389,7 @@ async function renderDev() {
    <div class="row" style="gap:8px"><input id="wh-url" style="flex:1" placeholder="https://your-store.com/credexon/webhook" value="${esc(A.webhookUrl)}"><button class="btn" onclick="saveHook()">Save</button><button class="btn ghost" onclick="testHook()" ${A.webhookUrl ? "" : "disabled"}>Send a test event</button></div>
    <div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0">${A.eventTypes.map((e) => `<label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" class="wh-ev" value="${e}" ${A.webhookEvents.includes(e) ? "checked" : ""}><code>${e}</code></label>`).join("")}</div>
    ${A.webhookSecret ? `<p>Signing secret: <code style="user-select:all">${esc(A.webhookSecret)}</code> <button class="btn ghost sm" onclick="saveHook(true)">New secret</button></p>` : ""}
-   <h3>Recent deliveries</h3>${A.deliveries.length ? `<table><tr><th>When</th><th>Event</th><th>Try</th><th>Answer</th></tr>${A.deliveries.map((d) => `<tr><td>${ago(d.t)}</td><td><code>${esc(d.type)}</code> <small class="mut">${esc(d.id)}</small></td><td>${d.attempt}</td><td>${d.ok ? "✅" : "⚠️"} ${d.status || "no answer"} <small class="mut">${d.ms} ms</small></td></tr>`).join("")}</table>` : '<p class="mut">None yet.</p>'}</div>`;
+   <h3>Recent deliveries</h3>${A.deliveries.length ? `<table><tr><th>When</th><th>Event</th><th>Try</th><th>Answer</th></tr>${A.deliveries.map((d) => `<tr><td>${ago(d.t)}</td><td><code>${esc(d.type)}</code> <small class="mut">${esc(d.id)}</small></td><td>${d.attempt}</td><td>${d.ok ? "✅" : "⚠️"} ${d.status || esc(d.error || "no answer")} <small class="mut">${d.ms} ms</small></td></tr>`).join("")}</table>` : '<p class="mut">None yet.</p>'}</div>`;
 }
 async function makeKey(test) {
   const label = prompt(`Label for this ${test ? "test" : "live"} key (e.g. 'Shopify store'):`, "") ?? null;
@@ -420,7 +420,7 @@ async function go(s) {
 }
 
 const EVENT_TEXT = {
-  registered: (e) => `${e.user} registered`, joined: (e) => `${e.user} joined ${cname(e.contestId)}${e.fee ? ` (paid ${e.fee} coins)` : ""}`,
+  registered: (e) => `${e.user} registered`, wallet_opened: (e) => `${e.user} joined this League (+${e.coins} welcome coins)`, joined: (e) => `${e.user} joined ${cname(e.contestId)}${e.fee ? ` (paid ${e.fee} coins)` : ""}`,
   points: (e) => `${e.user} +${e.points} pts in ${cname(e.contestId)} · ${e.reason}`, action: (e) => `${e.user}: ${e.action} on ${e.productId}`,
   quiz_started: (e) => `${e.user} started quiz play ${e.play} in ${cname(e.contestId)}${e.source === "pool" ? " (instant, from pool)" : ""}`, quiz_answer: (e) => `${e.user} answered a quiz question (${e.correct ? "right" : "wrong"})`,
   quiz_completed: (e) => `${e.user} finished a quiz: ${e.correct}/${e.total} → +${e.points} pts`, redeemed: (e) => `${e.user} redeemed an item for ${e.coins} coins`,
