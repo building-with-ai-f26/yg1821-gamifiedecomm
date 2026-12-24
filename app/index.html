@@ -472,7 +472,8 @@ async function redeem(itemId) {
 // ---------- Quiz ----------
 // A started quiz stays open on the server: Play again (after a refresh, or after ✕ Close) brings back the same questions
 // and answers so far, with no play used. Each question has a countdown (the server keeps the real time): when it runs
-// out the answer counts as wrong.
+// out the answer counts as wrong. The server sends the questions answered so far and the one on screen (QZ.questions),
+// never the ones after it (B1-3): each next question comes from /api/quiz/next when it is shown. QZ.total = how many.
 let QZ = null, quizLoading = null; // quizLoading: the start in progress (✕ while loading cancels showing it)
 function quizModal(html) { $("quizcard").innerHTML = html; $("quizmodal").style.display = "flex"; }
 function closeQuiz() { quizLoading = null; if (QZ) { clearInterval(QZ.tick); clearTimeout(QZ.timer); } $("quizmodal").style.display = "none"; QZ = null; liveWaiting = false; refresh(); }
@@ -489,7 +490,7 @@ async function startQuiz(id) {
     QZ = { ...q, contestId: id, i: q.answered.length, correct: q.answered.filter((a) => a.correct).length, answered: false,
       log: q.answered.map((a, i) => ({ question: q.questions[i].question, correct: a.correct, answer: q.questions[i].options[a.correctIndex], explanation: a.explanation })) };
     track(q.resumed ? "quiz_resumed" : "quiz_started", { contest_id: id, topic: c.quiz.topic, difficulty: c.quiz.difficulty, play: q.play, answered: q.answered.length, generation_ms: Math.round(performance.now() - t0) });
-    if (QZ.i >= QZ.questions.length) { QZ.moving = true; return finishQuiz(); }
+    if (QZ.i >= QZ.total) { QZ.moving = true; return finishQuiz(); }
     showQuestion(q.secondsLeft);
   } catch (e) {
     if (quizLoading !== ticket && !QZ) return; // closed while loading
@@ -498,7 +499,7 @@ async function startQuiz(id) {
   }
 }
 function showQuestion(seconds = QZ.secondsPerQuestion) {
-  const q = QZ.questions[QZ.i], n = QZ.questions.length;
+  const q = QZ.questions[QZ.i], n = QZ.total;
   QZ.answered = false;
   const cat = { brand: `🏷️ ${D.brand.name}`, industry: "🛍️ Industry", general: "🌍 General knowledge" }[q.category] || "";
   quizModal(`<div class="row"><b>Question ${QZ.i + 1} of ${n}</b><span>${cat ? `<span class="pill">${esc(cat)}</span> ` : ""}<span class="pill">${esc(q.difficulty)}</span><span class="qclock" id="qclock" title="Time left for this question">⏱ ${seconds}s</span><button class="qx" onclick="closeQuiz()" title="Close: your quiz stays open, Play again to carry on" aria-label="Close quiz">✕</button></span></div>
@@ -528,7 +529,7 @@ async function answer(k) {
     if (r.correct) QZ.correct++;
     $("opt" + r.correctIndex).classList.add("right"); if (!r.correct && k >= 0) $("opt" + k).classList.add("wrong");
     track("quiz_answered", { contest_id: QZ.contestId, question_index: QZ.i, correct: r.correct, timed_out: Boolean(r.timedOut), category: QZ.questions[QZ.i].category });
-    const last = QZ.i === QZ.questions.length - 1;
+    const last = QZ.i === QZ.total - 1;
     QZ.log.push({ question: QZ.questions[QZ.i].question, correct: r.correct, answer: QZ.questions[QZ.i].options[r.correctIndex], explanation: r.explanation });
     $("qfeedback").innerHTML = `<p class="${r.correct ? "up" : "down"}"><b>${r.correct ? "✓ Correct!" : r.timedOut ? "⏱ Time's up." : "✗ Not quite."}</b> <span class="mut">${esc(r.explanation)}</span></p><button class="btn" onclick="nextStep()">${last ? "See results" : "Next question →"}</button>`;
     // Moves on by itself after a moment (no Next tap needed); every explanation is on the results screen.
@@ -545,12 +546,14 @@ async function nextStep() {
   if (!QZ || QZ.moving) return;
   clearTimeout(QZ.timer);
   QZ.moving = true;
-  if (QZ.i === QZ.questions.length - 1) return finishQuiz();
-  // The server starts the next question's clock when it is shown, so time on this result isn't taken from it.
-  const qz = QZ; let seconds;
-  try { seconds = (await api("/api/quiz/next", { quizId: qz.quizId, index: qz.i + 1 })).secondsLeft; } catch {}
+  if (QZ.i === QZ.total - 1) return finishQuiz();
+  // The server sends the next question and starts its clock when it is shown, so time on this result isn't taken from it.
+  const qz = QZ; let next;
+  try { next = await api("/api/quiz/next", { quizId: qz.quizId, index: qz.i + 1 }); }
+  catch (e) { if (QZ === qz) { QZ.moving = false; toast(e.message, true); } return; } // the Next button stays to try again
   if (QZ !== qz) return; // closed meanwhile
-  QZ.moving = false; QZ.i++; showQuestion(seconds);
+  QZ.questions[QZ.i + 1] = next.question;
+  QZ.moving = false; QZ.i++; showQuestion(next.secondsLeft);
 }
 async function finishQuiz() {
   try {

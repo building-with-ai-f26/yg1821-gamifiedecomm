@@ -135,7 +135,12 @@ async function vu(n, sessions, until) {
       const c = st.contests.find((x) => x.quiz?.enabled && st.me?.joined?.[x.id]) || st.contests.find((x) => x.quiz?.enabled);
       const q = await call("quiz/start", "/api/quiz/start", { ...o(), body: { contestId: c.id } });
       if (q.status === 200) {
-        for (let i = 0; i < q.data.questions.length; i++) await pause(), await call("quiz/answer", "/api/quiz/answer", { ...o(), body: { quizId: q.data.quizId, index: i, choice: Math.random() < 0.7 ? q.data.questions[i].options.indexOf("Right") : 1 } });
+        // Each next question comes from /api/quiz/next, as on the page (older commits sent them all at the start).
+        for (let i = 0; i < (q.data.total ?? q.data.questions.length); i++) {
+          let cur = q.data.questions[i];
+          if (!cur) cur = (await call("quiz/next", "/api/quiz/next", { ...o(), body: { quizId: q.data.quizId, index: i } })).data?.question;
+          await pause(); await call("quiz/answer", "/api/quiz/answer", { ...o(), body: { quizId: q.data.quizId, index: i, choice: Math.random() < 0.7 ? cur?.options.indexOf("Right") ?? 0 : 1 } });
+        }
         await call("quiz/finish", "/api/quiz/finish", { ...o(), body: { quizId: q.data.quizId } });
       }
     } else if (r < 78) await call("join", "/api/join", { ...o(), body: { contestId: st.contests[Math.floor(Math.random() * st.contests.length)].id } });

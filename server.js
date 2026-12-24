@@ -484,12 +484,17 @@ function showNextQuestion(qz) {
   return true;
 }
 function openQuiz(u, quizId) { return Object.values(u.quizzes || {}).find((q) => q.id === quizId) || null; }
-// What the page gets for an open quiz: questions without the answer key, the answers so far, and time left.
+// A question as the page gets it: no answer key.
+const publicQuestion = ({ question, options, difficulty, category }) => ({ question, options, difficulty, category });
+// What the page gets for an open quiz: the questions answered so far and the one on screen, never the ones after it, so
+// they can't be read or looked up before their clock starts (B1-3); how many there are; the answers so far; time left.
+// Each next question comes from POST /api/quiz/next when the page shows it.
 function quizView(u, c, qz) {
   return {
     quizId: qz.id, play: qz.play, maxPlays: c.quiz.maxPlays, topic: TOPICS[c.quiz.topic], difficulty: c.quiz.difficulty,
     pointsPerCorrect: c.scoring.quiz_correct, perfectBonus: c.scoring.quiz_perfect, secondsPerQuestion: QUIZ_SECONDS,
-    questions: qz.questions.map(({ question, options, difficulty, category }) => ({ question, options, difficulty, category })),
+    total: qz.questions.length,
+    questions: qz.questions.slice(0, qz.answers.length + 1).map(publicQuestion),
     answered: qz.answers.map((choice, i) => ({ choice, correct: choice === qz.questions[i].correct, correctIndex: qz.questions[i].correct, explanation: qz.questions[i].explanation })),
     secondsLeft: quizSecondsLeft(qz),
   };
@@ -1665,14 +1670,15 @@ const routes = {
     return { correct, timedOut, correctIndex: q.correct, explanation: q.explanation };
   },
 
-  // The page shows the next question after an answer's result: that question's clock starts now.
+  // The page shows the next question after an answer's result: that question's clock starts now, and the page gets the
+  // question only now (B1-3).
   "POST /api/quiz/next": (_, b, ctx) => {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
     playerContest(ctx, qz.contestId);
     if (Number(b.index) !== qz.answers.length || !qz.questions[qz.answers.length]) fail(400, "Answer the questions in order");
     if (showNextQuestion(qz)) save();
-    return { secondsLeft: quizSecondsLeft(qz) };
+    return { secondsLeft: quizSecondsLeft(qz), question: publicQuestion(qz.questions[qz.answers.length]) };
   },
 
   "POST /api/quiz/finish": (_, b, ctx) => {
@@ -2794,8 +2800,12 @@ async function startQuiz(u, c, ctx) {
   if (!questions && refilling.has(c.id)) { await refilling.get(c.id); questions = takeFromPool(c, avoid); }
   const source = questions ? "pool" : "live";
   if (!questions) {
+    // The pool this set is written for. If the brand's facts or catalog change while the AI writes (about 17 s), the
+    // pool is cleared and a new one replaces it; a quiz setting change gives it a new key. Either way the set is from
+    // old facts or settings and stays out of the new pool, as in refillPool (B3-3). This player still gets it.
+    const pool = poolFor(c);
     questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
-    addToPool(c, questions);
+    if (db.pools[c.id] === pool && pool.key === poolKey(c)) addToPool(c, questions);
   }
   refillPool(c); // background top-up, not awaited
   // A play is used only once questions were generated successfully.

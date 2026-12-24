@@ -267,14 +267,14 @@ test("quiz: points only for correct answers, perfect bonus, plays limited, answe
   assert.equal((await call("/api/join", { contestId: quizId }, bob)).status, 200);
   const s = await call("/api/quiz/start", { contestId: quizId }, bob);
   assert.equal(s.status, 200, JSON.stringify(s.data));
-  assert.ok(s.data.questions.every((q) => !("correct" in q)), "no answer key sent to the browser");
-  for (const [i, q] of s.data.questions.entries()) await call("/api/quiz/answer", { quizId: s.data.quizId, index: i, choice: q.options.indexOf("RIGHT") }, bob);
+  const shown = await answerAll(bob, s.data, (q) => q.options.indexOf("RIGHT"));
+  assert.ok([...s.data.questions, ...shown].every((q) => !("correct" in q)), "no answer key sent to the browser");
   const f = await call("/api/quiz/finish", { quizId: s.data.quizId }, bob);
   assert.deepEqual([f.data.correct, f.data.perfect, f.data.points], [3, true, 3 * 10 + 5]);
   // Second play: all wrong = 0 points.
   const s2 = await call("/api/quiz/start", { contestId: quizId }, bob);
-  assert.ok(s2.data.questions.every((q) => !q.question.match(/question [123]\?/)), "never repeats questions a player has seen");
-  for (const [i, q] of s2.data.questions.entries()) await call("/api/quiz/answer", { quizId: s2.data.quizId, index: i, choice: q.options.findIndex((o) => o !== "RIGHT") }, bob);
+  const shown2 = await answerAll(bob, s2.data, (q) => q.options.findIndex((o) => o !== "RIGHT"));
+  assert.ok(shown2.every((q) => !q.question.match(/question [123]\?/)), "never repeats questions a player has seen");
   const f2 = await call("/api/quiz/finish", { quizId: s2.data.quizId }, bob);
   assert.deepEqual([f2.data.correct, f2.data.points], [0, 0]);
   assert.equal((await call("/api/quiz/start", { contestId: quizId }, bob)).status, 400, "max 2 plays");
@@ -1889,7 +1889,8 @@ test("quiz: a refresh brings back the same quiz with answers so far, no play use
   assert.equal((await call("/api/quiz/answer", { quizId: s1.data.quizId, index: 0, choice: RIGHT(s1.data.questions[0]) }, p)).data.correct, true);
   const s2 = await call("/api/quiz/start", { contestId: quizId }, p); // what a refresh + Play (or Resume) does
   assert.equal(s2.data.resumed, true); assert.equal(s2.data.quizId, s1.data.quizId);
-  assert.deepEqual(s2.data.questions, s1.data.questions, "same questions, same order");
+  assert.deepEqual(s2.data.questions[0], s1.data.questions[0], "same questions, same order");
+  assert.equal(s2.data.questions.length, 2, "the answered question and the one now on screen, nothing after it (B1-3)");
   assert.equal(s2.data.answered.length, 1); assert.equal(s2.data.answered[0].correct, true);
   const st = (await call("/api/state", null, p)).data;
   assert.equal(st.me.joined[quizId].plays, 1, "no play used by resuming"); assert.equal(st.me.joined[quizId].openQuiz, true);
@@ -1899,7 +1900,8 @@ test("quiz: a refresh brings back the same quiz with answers so far, no play use
   await stop(); await start();
   const s3 = await call("/api/quiz/start", { contestId: quizId }, p);
   assert.equal(s3.data.quizId, s1.data.quizId, "still open after a restart"); assert.equal(s3.data.answered.length, 1);
-  for (const i of [1, 2]) await call("/api/quiz/answer", { quizId: s1.data.quizId, index: i, choice: RIGHT(s3.data.questions[i]) }, p);
+  assert.deepEqual(s3.data.questions, s2.data.questions, "the same question on screen");
+  await answerAll(p, s3.data, RIGHT);
   const f = await call("/api/quiz/finish", { quizId: s1.data.quizId }, p);
   assert.equal(f.status, 200); assert.equal(f.data.correct, 3);
   assert.equal((await call("/api/quiz/finish", { quizId: s1.data.quizId }, p)).status, 404, "finished once");
@@ -1918,13 +1920,15 @@ test("quiz: each question has a timer; time's up or a late answer counts as wron
   await new Promise((r) => setTimeout(r, 6000));
   assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 2 }, p)).status, 400, "only the next question");
   assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 1 }, bigCookies[5])).status, 404, "only your own quiz");
-  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 1 }, p)).data.secondsLeft, 2);
-  const read = (await call("/api/quiz/answer", { quizId: s.quizId, index: 1, choice: RIGHT(s.questions[1]) }, p)).data;
+  const n1 = (await call("/api/quiz/next", { quizId: s.quizId, index: 1 }, p)).data;
+  assert.equal(n1.secondsLeft, 2);
+  const read = (await call("/api/quiz/answer", { quizId: s.quizId, index: 1, choice: RIGHT(n1.question) }, p)).data;
   assert.equal(read.correct, true, "reading the result didn't use up question 2's time");
   // Once a question is shown its clock runs: 2 s + the 2 s grace later, the right answer is too late.
-  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 2 }, p)).data.secondsLeft, 2);
+  const n2 = (await call("/api/quiz/next", { quizId: s.quizId, index: 2 }, p)).data;
+  assert.equal(n2.secondsLeft, 2);
   await new Promise((r) => setTimeout(r, 4300));
-  const late = (await call("/api/quiz/answer", { quizId: s.quizId, index: 2, choice: RIGHT(s.questions[2]) }, p)).data;
+  const late = (await call("/api/quiz/answer", { quizId: s.quizId, index: 2, choice: RIGHT(n2.question) }, p)).data;
   assert.equal(late.timedOut, true); assert.equal(late.correct, false, "the right answer, too late, is wrong");
   assert.equal((await call("/api/quiz/finish", { quizId: s.quizId }, p)).data.correct, 1);
 });
@@ -3428,7 +3432,7 @@ test("a contest closes at its end time, not up to a minute later: no joining, ea
   // finished after the end time (as before for a quiz finished after the contest ended).
   const r = await call("/api/quiz/start", { contestId: id }, early);
   assert.equal(r.status, 200); assert.equal(r.data.resumed, true);
-  for (const i of [1, 2]) await call("/api/quiz/answer", { quizId: s.quizId, index: i, choice: RIGHT(s.questions[i]) }, early);
+  await answerAll(early, r.data, RIGHT);
   const f = await call("/api/quiz/finish", { quizId: s.quizId }, early);
   assert.deepEqual([f.status, f.data.correct, f.data.points], [200, 3, 0]);
   assert.equal(f.data.me.joined[id].points, 3, "only the points scored before the end time");
@@ -3494,7 +3498,7 @@ test("paused brand (B1-11): an open quiz can be resumed and finished, no new one
     assert.equal((await me(viewer)).joined[id].points, 0);
     const back = await call("/api/quiz/start", { contestId: quizId }, quizzer); // what Resume quiz calls
     assert.equal(back.status, 200, JSON.stringify(back.data)); assert.equal(back.data.resumed, true); assert.equal(back.data.quizId, s.quizId);
-    for (const i of [1, 2]) await call("/api/quiz/answer", { quizId: s.quizId, index: i, choice: RIGHT(s.questions[i]) }, quizzer);
+    await answerAll(quizzer, back.data, RIGHT);
     assert.equal((await call("/api/quiz/finish", { quizId: s.quizId }, quizzer)).data.correct, 3);
     const fresh = await call("/api/quiz/start", { contestId: quizId }, quizzer);
     assert.equal(fresh.status, 423, "a new quiz still can't start while paused"); assert.equal((await me(quizzer)).joined[quizId].plays, 1);
@@ -4312,4 +4316,133 @@ test("activity feed (B2-15): a brand admin sees only their brand's events, never
   const glow = await feed("glowcart");
   assert.ok(glow.includes("ad_served") && glow.includes("ad_clicked"), "GlowCart sees its own ad events");
   assert.equal((await call("/api/health")).data.unmarked, 0, "every player and session these tests changed was marked");
+});
+
+// ----- Quiz: one question at a time (B1-3), no set from old facts in a cleared pool (B3-3) -----
+// Answers an open quiz to the end the way the page does: the question on screen, then POST /api/quiz/next for the next
+// one, which the server sends only when its clock starts (B1-3). pick(question) -> choice. Returns the questions shown.
+async function answerAll(cookie, s, pick, base = BASE) {
+  const shown = [];
+  for (let i = s.answered.length; i < s.total; i++) {
+    const q = i === s.answered.length ? s.questions[i] : (await call("/api/quiz/next", { quizId: s.quizId, index: i }, cookie, null, base)).data.question;
+    shown.push(q);
+    const r = await call("/api/quiz/answer", { quizId: s.quizId, index: i, choice: pick(q) }, cookie, null, base);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  }
+  return shown;
+}
+test("quiz: the page gets each question only when its clock starts, so later questions can't be read ahead (B1-3)", async () => {
+  const p = bigCookies[13];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const texts = (x) => JSON.stringify(x).match(/Test question \d+\?/g) || [];
+  const s = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  assert.equal(s.total, 3, "the page knows how many questions there are");
+  assert.deepEqual(texts(s), [s.questions[0].question], "only the first question at the start");
+  const a0 = (await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: RIGHT(s.questions[0]) }, p)).data;
+  assert.equal(a0.correct, true); assert.deepEqual(texts(a0), [], "an answer's result doesn't carry the next question");
+  assert.equal((await call("/api/quiz/next", { quizId: s.quizId, index: 2 }, p)).status, 400, "not the question after the next");
+  // The next question comes with its clock, without its answer key.
+  const n1 = (await call("/api/quiz/next", { quizId: s.quizId, index: 1 }, p)).data;
+  assert.equal(n1.secondsLeft, 2);
+  assert.deepEqual(Object.keys(n1.question).sort(), ["category", "difficulty", "options", "question"]);
+  assert.notEqual(n1.question.question, s.questions[0].question);
+  // Play again, a refresh or close and come back: the questions answered and the one on screen, nothing after it.
+  const back = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  assert.equal(back.resumed, true); assert.equal(back.total, 3); assert.equal(back.answered.length, 1);
+  assert.deepEqual(back.questions, [s.questions[0], n1.question]);
+  assert.deepEqual(texts(back), [s.questions[0].question, n1.question.question]);
+  assert.equal((await call("/api/quiz/answer", { quizId: s.quizId, index: 1, choice: (RIGHT(n1.question) + 1) % 4 }, p)).data.correct, false);
+  // A resume counts as showing the next question: it comes back with its clock started.
+  const back2 = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  assert.equal(back2.questions.length, 3); assert.ok(back2.secondsLeft > 0 && back2.secondsLeft <= 2);
+  assert.equal((await call("/api/quiz/answer", { quizId: s.quizId, index: 2, choice: RIGHT(back2.questions[2]) }, p)).data.correct, true);
+  const f = await call("/api/quiz/finish", { quizId: s.quizId }, p);
+  assert.deepEqual([f.status, f.data.correct, f.data.total, f.data.points], [200, 2, 3, 20]);
+});
+test("player page (B1-3): the quiz shows each question as the server sends it, carries on after Close and Play again, and ends on the score screen", async () => {
+  const page = readPage("app/index.html");
+  const section = page.slice(page.indexOf("// ---------- Quiz ----------"), page.indexOf("// ---------- Rendering ----------"));
+  const esc = page.match(/^const esc = .*$/m)[0];
+  const p = bigCookies[14];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  // The page's own quiz code, with its screen and server calls stood in for (api() calls the test server as this player).
+  const el = {}, toasts = [], sent = [];
+  const $ = (id) => (el[id] ??= { style: {}, classList: { add() {}, toggle() {} }, innerHTML: "", textContent: "" });
+  const api = async (url, body) => {
+    sent.push(url);
+    const r = await call(url, body, p);
+    if (r.status !== 200) throw new Error(r.data?.error || "Something went wrong");
+    return r.data;
+  };
+  const D = { topics: { general: "General knowledge" }, brand: { name: "GlowCart" }, contests: [{ id: quizId, name: "Quiz Test", quiz: { topic: "general", difficulty: "easy" } }] };
+  const ui = new Function("$", "document", "api", "track", "toast", "refresh", "D", "C",
+    `${esc}\nlet liveWaiting = false;\n${section}\nreturn { startQuiz, answer, nextStep, closeQuiz, qz: () => QZ };`)(
+    $, { querySelectorAll: () => [] }, api, () => {}, (m) => toasts.push(m), () => {}, D, (id) => D.contests.find((c) => c.id === id));
+  const card = () => el.quizcard.innerHTML, shown = () => card().match(/<h2[^>]*>(.*?)<\/h2>/)[1];
+  const option = (right) => { const o = ui.qz().questions[ui.qz().i].options; return right ? o.indexOf("RIGHT") : o.findIndex((x) => x !== "RIGHT"); };
+  try {
+    await ui.startQuiz(quizId);
+    assert.match(card(), /Question 1 of 3/); assert.match(card(), /⏱ 2s/);
+    const q1 = shown();
+    await ui.answer(option(true));
+    assert.match(el.qfeedback.innerHTML, /Correct!/); assert.match(el.qfeedback.innerHTML, /Next question/);
+    await ui.nextStep();
+    assert.match(card(), /Question 2 of 3/); assert.match(card(), /⏱ 2s/, "a full clock after reading the result");
+    const q2 = shown();
+    assert.notEqual(q2, q1);
+    // ✕ Close, then Play again: the same question comes back, with the first answer kept.
+    ui.closeQuiz();
+    await ui.startQuiz(quizId);
+    assert.match(card(), /Question 2 of 3/); assert.equal(shown(), q2);
+    await ui.answer(option(false));
+    assert.match(el.qfeedback.innerHTML, /Not quite/);
+    await ui.nextStep();
+    assert.match(card(), /Question 3 of 3/);
+    const q3 = shown();
+    assert.ok(![q1, q2].includes(q3));
+    await ui.answer(option(true));
+    assert.match(el.qfeedback.innerHTML, /See results/);
+    await ui.nextStep();
+    assert.match(card(), /Quiz complete/); assert.match(card(), /<b>2\/3<\/b>correct/); assert.match(card(), /\+20<\/b>points/);
+    for (const q of [q1, q2, q3]) assert.ok(card().includes(q), `${q} in Review your answers`);
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(sent, ["/api/quiz/start", "/api/quiz/answer", "/api/quiz/next", "/api/quiz/start", "/api/quiz/answer", "/api/quiz/next", "/api/quiz/answer", "/api/quiz/finish"]);
+  } finally { ui.closeQuiz(); }
+});
+test("question pool: a set the AI wrote from old brand facts never goes into the pool the change cleared (B3-3)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  // A stand-in for the AI service (no network, no cost): each question says which facts it was written from, and a set
+  // from the first facts takes 1.5 s, so the admin can change the facts while it is being written.
+  const fakeAi = `let n = 0;
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input?.url ?? input);
+  if (!url.startsWith("http://ai.test.invalid/")) throw new Error("no network in tests: " + url);
+  const v = String(init.body).includes("FACT-V2") ? "V2" : "V1", call = ++n;
+  await new Promise((r) => setTimeout(r, v === "V1" ? 1500 : 20));
+  const q = (cat, i) => ({ question: "[" + v + "] set " + call + " " + cat + " question " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
+  const out = { questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("general", 1)] };
+  const msg = { id: "msg_" + call, type: "message", role: "assistant", model: "test", content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
+  return new Response(JSON.stringify(msg), { status: 200, headers: { "content-type": "application/json" } });
+};`;
+  const side = await sideServer(dir, { env: { ANTHROPIC_API_KEY: "test-not-a-real-key", ANTHROPIC_BASE_URL: "http://ai.test.invalid" }, preload: fakeAi });
+  try {
+    const sb = side.base, sadmin = await side.admin();
+    const B = (await call("/api/admin/overview", null, sadmin, "glowcart", sb)).data.brand;
+    const setFacts = (v) => call("/api/admin/brand", { name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone,
+      facts: [`${v}: GlowCart was founded in 2019.`, `${v}: GlowCart ships across India.`, `${v}: GlowCart's best-seller is its serum.`] }, sadmin, "glowcart", sb);
+    assert.equal((await setFacts("FACT-V1")).status, 200);
+    const p1 = await player("pool1@test.local", sb), p2 = await player("pool2@test.local", sb);
+    for (const p of [p1, p2]) assert.equal((await call("/api/join", { contestId: "trivia" }, p, "glowcart", sb)).status, 200);
+    const first = call("/api/quiz/start", { contestId: "trivia" }, p1, "glowcart", sb); // empty pool: a set is written now
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal((await setFacts("FACT-V2")).status, 200, "the admin changes the facts meanwhile");
+    const s1 = await first;
+    assert.equal(s1.status, 200, JSON.stringify(s1.data));
+    assert.match(s1.data.questions[0].question, /^\[V1\]/, "the player who started it still gets their quiz");
+    const s2 = await call("/api/quiz/start", { contestId: "trivia" }, p2, "glowcart", sb);
+    assert.equal(s2.status, 200, JSON.stringify(s2.data));
+    assert.match(s2.data.questions[0].question, /^\[V2\]/, "a player starting after the change gets questions from the new facts");
+    const pool = (await call("/api/admin/questions?id=trivia", null, sadmin, "glowcart", sb)).data.sets.flatMap((s) => s.questions.map((q) => q.question));
+    assert.ok(pool.length > 0 && pool.every((q) => q.startsWith("[V2]")), `only sets from the new facts: ${pool.filter((q) => !q.startsWith("[V2]")).slice(0, 2)}`);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
