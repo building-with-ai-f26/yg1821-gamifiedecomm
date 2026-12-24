@@ -56,6 +56,7 @@ main{max-width:1120px;margin:0 auto;padding:24px 20px 60px}
 .note{color:${t.mut};font-size:14px}
 footer{border-top:1px solid ${t.line};color:${t.mut};font-size:13px;text-align:center;padding:24px}
 footer a{color:inherit}
+@media(max-width:640px){.bar nav{display:none}.name{white-space:nowrap}.hero{padding:26px 22px}.hero h1{font-size:34px}.grid{grid-template-columns:1fr 1fr;gap:12px}.p{padding:14px}}
 </style></head><body>
 <div class="demo">${b.real ? `Mock store made by Credexon for a sales demo. Not affiliated with or endorsed by ${esc(b.name)}.` : `<b>Demo store, not a customer.</b> ${esc(b.name)} is a made-up brand by Credexon.`} Nothing here is for sale. The contests below are the real, live Credexon League.</div>
 <header><div class="bar"><span class="name">${esc(b.name)}<small>demo store</small></span>
