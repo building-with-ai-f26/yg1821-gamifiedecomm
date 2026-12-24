@@ -82,7 +82,7 @@ Limits that remain: memory grows with players (Render's free plan has 512 MB, en
 | `APP_URL` | Public address used in sign-in links (`https://credexon-league.onrender.com` live) | Render; `.env` |
 | `AI_DAILY_LIMIT` | Max AI quiz generations per day (default 300) | Render (optional) |
 | `QUIZ_PROMPT_VERSION` | `v2` (default) or `v1` to roll the quiz prompt back | Render (optional) |
-| `NODE_ENV=production`, `TRUST_PROXY` | Production mode (secure cookies, HSTS, no dev sign-in links). `TRUST_PROXY` (optional) = how many proxies in front of the app add an `X-Forwarded-For` entry: production defaults to 1 (Render), so the visitor's IP for per-connection limits is the **last** entry, the one Render adds; earlier entries are whatever the caller sent and are ignored (B2-6). `0` ignores the header; locally it is ignored unless set | Render (`TRUST_PROXY` not set: default 1) |
+| `NODE_ENV=production`, `TRUST_PROXY` | Production mode (secure cookies, HSTS, no dev sign-in links). `TRUST_PROXY` (optional) = how many entries Render's edge adds to `X-Forwarded-For`: production defaults to 3 (measured on staging, 24 Dec: the visitor's address as Cloudflare saw it, then two proxy addresses), so the visitor's IP for per-connection limits is the 3rd entry from the end; earlier entries are whatever the caller sent and are ignored (B2-6). `0` ignores the header; locally it is ignored unless set | Render (`TRUST_PROXY` not set: default 3) |
 
 Rules: `.env` is git-ignored and must never be committed; `.env.example` lists every variable with placeholder values. Never paste keys in chat, issues or commits.
 

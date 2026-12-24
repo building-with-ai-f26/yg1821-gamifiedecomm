@@ -81,7 +81,7 @@ From the client's 7 integration problems (Dec 11). Each one changes a product or
 Findings in the review of 7f10a9d that this branch did not fix, and the parts the fixes left out.
 - [ ] **Check production for V1-1 (read-only):** during the 24 Dec deploy the old copy may have let players repeat product actions. Run `select id from app_row where kind='user' and data->'done' <> '{}'::jsonb;` in Neon; if rows come back, add a v19 upgrade that runs `migrateProductActions()` again.
 - [ ] **Rollback safety (V1-3, B3-10):** docs now say never deploy older than 9971af7 and restore the Neon backup instead. Optional code fix: keep writing `u.done` beside `wallet.done` for a release so older code still sees actions.
-- [ ] **Check `TRUST_PROXY` on staging** with the steps in SECURITY.md (R2-1) before this branch goes to production.
+- [x] **Check `TRUST_PROXY` on staging** (24 Dec): Render's edge adds 3 entries, so the default on Render is now 3 (SECURITY.md). Re-check on production after the deploy with the live security tests.
 - [ ] **Code lock-out (R1-3, R2-2):** anyone can turn codes off for a chosen email for a day (the link still works). Owner decision: per-email-and-connection cap with a looser per-email cap, or 6-digit codes, or link-only sign-in for admin emails (B2-3 part).
 - [ ] **Sign-in email abuse, rest of B2-7:** a per-address ceiling across all connections, a global hourly cap or alert, a bot check, a separate Brevo key for staging (new service or Render settings: ask first).
 - [ ] **B2-4 rest:** limit /admin reached through a player-app sign-in to 12 hours (changes how long admins stay signed in).
