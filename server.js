@@ -73,6 +73,9 @@ const dayIn = (tz, t = Date.now()) => {
   if (!dayFormat.has(tz)) dayFormat.set(tz, new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }));
   return dayFormat.get(tz).format(t); // "2026-11-30"
 };
+// The calendar day before a "YYYY-MM-DD" day. Not dayIn(tz, now - 24 hours): on the days clocks change, 24 hours back
+// is two days back or still today, which reset login streaks in US and UK time zones (B1-12).
+const dayBefore = (day) => { const d = new Date(`${day}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); };
 const validTz = (tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
 
 // Quiz topics the brand admin can pick per contest. Default is a mix: mostly brand questions, plus industry and general knowledge.
@@ -477,7 +480,8 @@ function quizView(u, c, qz) {
     secondsLeft: quizSecondsLeft(qz),
   };
 }
-// Scores an open quiz (unanswered questions count as wrong) and closes it.
+// Scores an open quiz (unanswered questions count as wrong) and closes it. Points only while the contest is open: a quiz
+// finished (or closed after 30 minutes) past the contest's end time shows its score but adds no points (B1-2).
 function scoreQuiz(u, qz, how = "finished") {
   const c = contestById(qz.contestId), j = u.joined[c.id];
   delete u.quizzes[qz.contestId];
@@ -485,7 +489,7 @@ function scoreQuiz(u, qz, how = "finished") {
   const correct = qz.questions.filter((q, i) => qz.answers[i] === q.correct).length;
   const total = qz.questions.length;
   const perfect = correct === total;
-  const points = c.status === "live" ? correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0) : 0;
+  const points = isLive(c) ? correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0) : 0;
   if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`, "quiz");
   u.stats.quizCorrect += correct;
   if (j) j.correct = (j.correct ?? j.bestQuiz ?? 0) + correct; // this contest's right answers (brand stats); before Dec 11 only the best play was kept
@@ -504,6 +508,9 @@ function closeOldQuizzes(u) {
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const fail = (status, msg) => { throw new HttpError(status, msg); };
 const contestById = (id) => db.contests.find((c) => c.id === id) || fail(404, "Contest not found");
+// Open for play: live and its end time not passed. autoEndContests() ends and pays a contest up to a minute after its end
+// time; from the end time on it takes no joins, Earn, streak or ad points, and no quiz starts or quiz points (B1-2).
+const isLive = (c) => c.status === "live" && (!c.endsAt || c.endsAt > Date.now());
 // Admin routes: the contest must belong to the brand being managed, so a brand admin can't touch another brand's contest.
 // Admin routes change contests through this (prizes, demo players, dates), so its board is redone (touchBoard).
 const brandContest = (id, B) => { const c = contestById(id); if (c.brandId !== B.id) fail(404, "Contest not found"); touchBoard(c); return c; };
@@ -675,7 +682,7 @@ function log(type, data = {}) {
 }
 // Live contests of brand B the player has joined (the 5-contest limit and Earn actions are per brand).
 function activeJoins(u, B) {
-  return Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id && c.status === "live" && c.brandId === B.id));
+  return Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id && isLive(c) && c.brandId === B.id));
 }
 // Contest leaderboard (Build 5 rules):
 // - Real players are ranked 1, 2, 3… by points. On equal points, whoever reached that score first ranks higher.
@@ -924,7 +931,11 @@ function clearPools(B) { for (const c of brandContests(B)) delete db.pools[c.id]
 const prizeNote = (s) => String(s || "").replace(/^[\s+]+/, "");
 function endContest(c, how = "manual") {
   const paid = [];
-  for (const p of standings(c)) {
+  // Ranked now, never from the cached board: that can be up to BOARD_REFRESH_MS old, so points scored in the last
+  // second went unpaid and the old leader took the prize (B1-1). Kept as the cached board too.
+  const board = buildStandings(c);
+  boardCache.set(c.id, board);
+  for (const p of board.rows) {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user], W = walletOf(u, brandOf(c));
     markUser(u);
@@ -1461,7 +1472,7 @@ const routes = {
     const u = requireUser(ctx), c = playerContest(ctx, b.contestId), B = brandOf(c);
     refusePaused(B); // the contest's brand, whatever brand the page named
     const W = walletOf(u, B);
-    if (c.status !== "live") fail(400, "This contest has ended");
+    if (!isLive(c)) fail(400, "This contest has ended");
     if (u.joined[c.id]) return publicUser(u, B);
     if (isPilotSafe(B) && c.entry.type !== "free") fail(400, "This contest can't be joined: contests here are free to enter");
     if (activeJoins(u, B).length >= MAX_ACTIVE_CONTESTS) fail(400, `You can be in at most ${MAX_ACTIVE_CONTESTS} live contests at a time`);
@@ -1552,13 +1563,15 @@ const routes = {
 
   "POST /api/quiz/start": async (_, b, ctx) => {
     const u = requireUser(ctx), c = playerContest(ctx, b.contestId);
-    refusePaused(brandOf(c)); // the contest's brand, whatever brand the page named
     closeOldQuizzes(u);
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
     if (quizStarting.has(key)) await quizStarting.get(key).catch(() => {});
     const open = u.quizzes?.[c.id];
     if (open) { if (showNextQuestion(open)) save(); return { ...quizView(u, c, open), resumed: true }; } // the page shows the next question now
+    // A paused brand starts no new quiz (the contest's brand, whatever brand the page named). Resuming one above still
+    // works, so a started quiz can be finished during a pause (B1-11); that's why this route isn't in PAUSED_BLOCKS.
+    refusePaused(brandOf(c));
     const job = startQuiz(u, c, ctx);
     quizStarting.set(key, job);
     try { return await job; } finally { quizStarting.delete(key); }
@@ -1606,7 +1619,7 @@ const routes = {
   // Streak points go to every joined live contest that scores the streak (like Rewards Shop actions).
   "POST /api/checkin": (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B), st = W.streak;
-    const today = dayIn(B.timeZone), yesterday = dayIn(B.timeZone, Date.now() - 86_400_000);
+    const today = dayIn(B.timeZone), yesterday = dayBefore(today);
     if (st.last === today) return { already: true, day: st.day, credited: [], me: publicUser(u, B) };
     st.day = st.last === yesterday ? (st.day % 7) + 1 : 1;
     st.last = today;
@@ -1665,6 +1678,7 @@ const routes = {
     checkScope(ctx, v.brandId);
     if (v.done) fail(400, "Points for this ad were already added");
     const B = brandById(v.brandId), W = walletOf(u, B);
+    refusePaused(B); // an ad started before the brand was paused earns nothing during the pause (B1-11)
     const ad = B.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
     if (!adAllowed(B, ad)) fail(400, "This ad doesn't earn points here"); // pilot-safe mode came on while it played
     if (!v.playedAt || Date.now() - v.playedAt < ad.seconds * 1000 - 500) fail(400, "Watch the ad to the end to earn points");
@@ -2135,6 +2149,15 @@ function adminGames(B) {
   };
 }
 const slugOf = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
+// A new contest's id: its name in Latin letters and digits ("contest" for a name with none, e.g. in Hindi) plus 10 random
+// hex characters, never one any brand's contest already has. Before (B2-2) it was 4 hex characters with no check, so a
+// relaunched contest name could get a used id: joins found the old ended contest and its players' points came back.
+function newContestId(name) {
+  const base = slugOf(name) || "contest";
+  let id;
+  do id = `${base}-${crypto.randomBytes(5).toString("hex")}`; while (db.contests.some((c) => c.id === id));
+  return id;
+}
 const NO_GAMES = "Games of chance are off for this brand (pilot-safe mode)";
 function superGames() {
   return {
@@ -2341,7 +2364,7 @@ Object.assign(routes, {
     };
     fields.tag = `${entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS"} · ${days} day${days === 1 ? "" : "s"}`;
     if (isNew) {
-      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) + "-" + crypto.randomBytes(2).toString("hex");
+      const id = newContestId(name);
       db.contests.push({ id, brandId: ctx.brand.id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
       touchBrandBoards(ctx.brand);
       log("contest_launched", { contestId: id });
@@ -2686,7 +2709,7 @@ async function startQuiz(u, c, ctx) {
   limit(`quiz:user:${u.key}`, 10, 10 * 60_000);
   limit(`quiz:ip:${ctx.ip}`, 400, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
   const j = u.joined[c.id] || fail(400, "Join this contest first");
-  if (c.status !== "live") fail(400, "This contest has ended");
+  if (!isLive(c)) fail(400, "This contest has ended");
   if (!c.quiz.enabled) fail(400, "This contest has no quiz");
   if (j.plays >= c.quiz.maxPlays) fail(400, `No quiz plays left (max ${c.quiz.maxPlays})`);
   const avoid = (u.seen[c.id] || []).slice(-60); // every question this player saw in this contest (5 plays x 5 = 25)
@@ -2715,7 +2738,9 @@ async function startQuiz(u, c, ctx) {
 const TYPES = { ".mp4": "video/mp4", ".json": "application/json", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".mjs": "text/javascript; charset=utf-8", ".py": "text/x-python; charset=utf-8", ".ts": "application/typescript; charset=utf-8" };
 
 // What a paused brand refuses (423). Reading, signing in, finishing a quiz already started and the store's coupons still work.
-const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/quiz/start", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem", "POST /api/games/play"]);
+// Two more are refused inside their routes, by the brand they act on: a new quiz (POST /api/quiz/start, which also resumes
+// an open quiz) and finishing an ad (POST /api/ads/complete, the ad's brand).
+const PAUSED_BLOCKS = new Set(["POST /api/join", "POST /api/action", "POST /api/checkin", "POST /api/ads/start", "POST /api/redeem", "POST /api/games/play"]);
 
 // Throws 429 when a key goes over its limit (see lib/ratelimit.js).
 function limit(key, max, windowMs) {

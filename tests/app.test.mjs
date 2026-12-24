@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashPassword, verifyPassword, hashToken, SESSION_COOKIE } from "../lib/auth.js";
 import { quotaFor, pickQuestions } from "../lib/quiz.js";
 import { readFileDb, createStore } from "../lib/store.js";
@@ -68,10 +68,10 @@ async function call(p, body, cookie, brand, base = BASE) {
   });
   return { status: res.status, data: await res.json().catch(() => null), cookie: (res.headers.get("set-cookie") || "").split(";")[0] };
 }
-async function player(email) {
-  const r = await call("/api/auth/request", { email });
+async function player(email, base = BASE) {
+  const r = await call("/api/auth/request", { email }, null, null, base);
   const token = new URL(r.data.devLink).searchParams.get("token");
-  return (await call("/api/auth/verify", { token })).cookie;
+  return (await call("/api/auth/verify", { token }, null, null, base)).cookie;
 }
 const me = async (cookie) => (await call("/api/state", null, cookie)).data.me;
 // The page never gets the internal user key (Batch 0c), so tests that need it read it from the saved database.
@@ -82,10 +82,25 @@ async function savedUser(email) {
 }
 const userKey = async (email) => (await savedUser(email)).key;
 // A contest launched by the admin for one test (no demo players, so ranks are predictable).
-async function launch(admin, name, extra = {}) {
-  const r = await call("/api/admin/contest", { name, days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 300 }, { upTo: 2, coins: 100 }], scoring: { review: 10, rating: 3 }, quiz: { enabled: false }, ...extra }, admin);
+async function launch(admin, name, extra = {}, base = BASE) {
+  const r = await call("/api/admin/contest", { name, days: 7, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 300 }, { upTo: 2, coins: 100 }], scoring: { review: 10, rating: 3 }, quiz: { enabled: false }, ...extra }, admin, null, base);
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  return (await call("/api/state", null, admin)).data.contests.find((c) => c.name === name).id;
+  return (await call("/api/state", null, admin, null, base)).data.contests.find((c) => c.name === name).id;
+}
+// A second server for one test: its own port and throwaway database (in dir, kept across its restarts), with settings
+// the main test server doesn't use. preload: module source run before server.js (a fake clock, fixed random draws).
+async function sideServer(dir, { env = {}, preload = "" } = {}) {
+  const port = PORT + 300, base = `http://127.0.0.1:${port}`, args = ["server.js"];
+  if (preload) { const f = path.join(dir, "preload.mjs"); fs.writeFileSync(f, preload); args.unshift("--import", pathToFileURL(f).href); }
+  const srv = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: {
+    ...process.env, PORT: String(port), HOST: "127.0.0.1", DB_FILE: path.join(dir, "db.json"), NODE_ENV: "test", APP_URL: base, DATABASE_URL: "",
+    ANTHROPIC_API_KEY: "", BREVO_API_KEY: "", ADMIN_EMAILS: ADMIN, ADMIN_PASSWORD_HASH: hashPassword(ADMIN_PW), SUPER_ADMIN_EMAILS: ADMIN, STORE_VERIFY: "1", ...env,
+  } });
+  let errOut = "";
+  srv.stderr.on("data", (d) => { errOut += d; });
+  await new Promise((ok, no) => { srv.stdout.on("data", (d) => String(d).includes("running") && ok()); srv.on("exit", (code) => no(new Error(`side server exited (${code}):\n${errOut.slice(0, 800)}`))); });
+  const stopSide = () => new Promise((r) => { srv.removeAllListeners("exit"); srv.on("exit", r); srv.kill("SIGTERM"); });
+  return { base, stop: stopSide, admin: async () => (await call("/api/auth/admin-login", { email: ADMIN, password: ADMIN_PW }, null, null, base)).cookie };
 }
 
 let admin, alice, bob, brandAdmin, notAdminSuper, quizId, demoId, bigId;
@@ -3359,6 +3374,148 @@ test("pilot-safe: the demo brands are unchanged", async () => {
   for (const k of ["purchase", "referral", "photo"]) assert.ok(k in glow.actions, k);
   assert.ok(glow.shop.some((i) => i.grantsPass)); assert.ok(glow.contests.some((c) => c.entry.type === "pass"));
   assert.deepEqual((await gamesOf(alice, "apple")).map((g) => g.id), ["spin", "scratch"]);
+});
+// ----- Contests and prizes (Dec 24 review: B1-1, B1-2, B2-2, B1-11, B1-12) -----
+test("contest end pays from the board as it is at that moment, never a cached one up to 1 s old (B1-1)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  const side = await sideServer(dir, { env: { BOARD_REFRESH_MS: "1000" } }); // the live setting (the main test server uses 0)
+  try {
+    const sb = side.base, sadmin = await side.admin();
+    const id = await launch(sadmin, "Last Second", {}, sb); // rating 3 points; prizes #1 300 coins, #2 100 coins
+    const a = await player("first@test.local", sb), b = await player("second@test.local", sb);
+    for (const p of [a, b]) assert.equal((await call("/api/join", { contestId: id }, p, null, sb)).status, 200);
+    const products = (await call("/api/state", null, null, null, sb)).data.products;
+    await call("/api/action", { type: "rating", productId: products[0].id, stars: 5 }, a, null, sb); // A: 3 points
+    const before = { a: (await call("/api/state", null, a, null, sb)).data.me, b: (await call("/api/state", null, b, null, sb)).data.me }; // A's page loads the board: A first
+    for (const p of products.slice(0, 2)) await call("/api/action", { type: "rating", productId: p.id, stars: 5 }, b, null, sb); // B: 6 points, now first
+    const end = await call("/api/admin/contest/end", { id }, sadmin, null, sb); // well within the same second
+    assert.equal(end.status, 200, JSON.stringify(end.data));
+    assert.deepEqual(end.data.paid.map((w) => [w.rank, w.name, w.coins]), [[1, before.b.name, 300], [2, before.a.name, 100]], "paid by the points at the end");
+    assert.equal((await call("/api/state", null, b, null, sb)).data.me.coins, before.b.coins + 300);
+    assert.equal((await call("/api/state", null, a, null, sb)).data.me.coins, before.a.coins + 100);
+    const c = (await call("/api/state", null, a, null, sb)).data.contests.find((x) => x.id === id);
+    assert.equal(c.leaderboard[0].name, before.b.name, "the final board's #1 is the player paid as #1");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test("a contest closes at its end time, not up to a minute later: no joining, earning or new quizzes, and a quiz finished after it scores no points (B1-2)", async () => {
+  const id = await launch(admin, "Ends Soon", { scoring: { rating: 3, streak: 5, quiz_correct: 10 }, quiz: { enabled: true, topic: "general", difficulty: "easy", questions: 3, maxPlays: 2 } });
+  const early = bigCookies[8], late = bigCookies[10];
+  assert.equal((await call("/api/join", { contestId: id }, early)).status, 200);
+  const products = (await call("/api/state")).data.products;
+  assert.equal((await call("/api/action", { type: "rating", productId: products[3].id, stars: 4 }, early)).data.credited.find((x) => x.contestId === id)?.points, 3);
+  // The end time is a few seconds away (admins can only set whole days), and the contest has ready-made questions.
+  await stop();
+  const endsAt = Date.now() + 6000; // time to restart and start a quiz before it
+  await editDb((db) => {
+    db.contests.find((c) => c.id === id).endsAt = endsAt;
+    db.pools[id] = { key: "general|easy|3", sets: [{ questions: [Q(11), Q(12), Q(13)], uses: 0, t: 0 }, { questions: [Q(14), Q(15), Q(16)], uses: 0, t: 0 }] };
+  });
+  await start(); // the start-up check ends only contests already past their end time
+  const s = (await call("/api/quiz/start", { contestId: id }, early)).data; // started before the end time
+  assert.equal(s.play, 1);
+  assert.equal((await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: RIGHT(s.questions[0]) }, early)).data.correct, true);
+  await new Promise((r) => setTimeout(r, Math.max(0, endsAt - Date.now()) + 300));
+  assert.equal((await board(id, early)).status, "live", "past the end time; the once-a-minute check hasn't ended it yet");
+  const join = await call("/api/join", { contestId: id }, late);
+  assert.equal(join.status, 400); assert.match(join.data.error, /ended/);
+  const rate = await call("/api/action", { type: "rating", productId: products[4].id, stars: 4 }, early);
+  assert.equal(rate.status, 200); assert.ok(!rate.data.credited.some((x) => x.contestId === id), "no Earn points after the end time");
+  const ci = await call("/api/checkin", {}, early);
+  assert.equal(ci.data.already, false); assert.ok(!ci.data.credited.some((x) => x.contestId === id), "no streak points after the end time");
+  // The quiz started before the end time can still be finished and shows its score, but scores no points: it was
+  // finished after the end time (as before for a quiz finished after the contest ended).
+  const r = await call("/api/quiz/start", { contestId: id }, early);
+  assert.equal(r.status, 200); assert.equal(r.data.resumed, true);
+  for (const i of [1, 2]) await call("/api/quiz/answer", { quizId: s.quizId, index: i, choice: RIGHT(s.questions[i]) }, early);
+  const f = await call("/api/quiz/finish", { quizId: s.quizId }, early);
+  assert.deepEqual([f.status, f.data.correct, f.data.points], [200, 3, 0]);
+  assert.equal(f.data.me.joined[id].points, 3, "only the points scored before the end time");
+  const again = await call("/api/quiz/start", { contestId: id }, early);
+  assert.equal(again.status, 400, "no new quiz after the end time"); assert.match(again.data.error, /ended/);
+  const end = await call("/api/admin/contest/end", { id }, admin);
+  assert.equal(end.status, 200);
+  assert.deepEqual(end.data.paid.map((w) => [w.rank, w.coins]), [[1, 300]], "one winner: the late joiner never got in");
+});
+test("player page (B1-2): Join switches off when the countdown reaches 0; a contest past its end time shows it closed", () => {
+  const joinButton = new Function("joinLabel", `${pageFunction("app/index.html", "joinButton")}; return joinButton;`)(() => "Join free");
+  const open = joinButton({ id: "c1", status: "live", endsAt: Date.now() + 60_000, entry: { type: "free" } });
+  assert.match(open, /onclick="join\('c1'\)"/); assert.match(open, /data-until="\d+"/); assert.ok(!open.includes("disabled") && open.includes("Join free"));
+  const past = joinButton({ id: "c1", status: "live", endsAt: Date.now() - 1000, entry: { type: "free" } });
+  assert.ok(past.includes("disabled") && past.includes("Entry closed"));
+  // The page's 1-second ticker switches off a Join button already on screen once its end time passes.
+  const tick = new Function("document", "countdownText", `${pageFunction("app/index.html", "tick")}; tick();`);
+  const ended = { dataset: { until: String(Date.now() - 1) }, disabled: false, textContent: "Join free" };
+  const running = { dataset: { until: String(Date.now() + 60_000) }, disabled: false, textContent: "Join free" };
+  tick({ querySelectorAll: (sel) => (sel === ".cd" ? [] : [ended, running]) }, () => "");
+  assert.deepEqual([ended.disabled, ended.textContent], [true, "Entry closed"]);
+  assert.deepEqual([running.disabled, running.textContent], [false, "Join free"]);
+});
+test("contest ids are unique across all brands, with 10 random hex characters and a fallback for names with no Latin letters (B2-2)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  // The first two 5-byte random draws are the same, as if a new contest's random part came up twice.
+  const side = await sideServer(dir, { preload: `import crypto from "node:crypto";
+const real = crypto.randomBytes; let n = 0;
+crypto.randomBytes = (size, ...rest) => (size === 5 && n++ < 2 ? Buffer.alloc(5, 0xab) : real.call(crypto, size, ...rest));` });
+  try {
+    const sb = side.base, sadmin = await side.admin();
+    const make = async (name, brand) => assert.equal((await call("/api/admin/contest", { name, days: 7, quiz: { enabled: false } }, sadmin, brand, sb)).status, 200);
+    await make("Dup Test", "glowcart"); await make("Dup Test", "glowcart"); await make("Dup Test", "apple");
+    await make("दिवाली क्विज़", "glowcart"); await make("दिवाली क्विज़", "apple");
+    const ids = [];
+    for (const brand of ["glowcart", "apple"]) ids.push(...(await call("/api/state", null, null, brand, sb)).data.contests.filter((c) => c.name === "Dup Test" || c.name === "दिवाली क्विज़").map((c) => c.id));
+    assert.equal(ids.length, 5); assert.equal(new Set(ids).size, 5, `no two the same: ${ids}`);
+    assert.ok(ids.includes("dup-test-ababababab"), "the first draw was used");
+    for (const id of ids) assert.match(id, /^(dup-test|contest)-[0-9a-f]{10}$/);
+    assert.equal(ids.filter((id) => id.startsWith("contest-")).length, 2, "a name with no Latin letters gets 'contest-'");
+    // The second "Dup Test" is a contest of its own: a player can join it.
+    const p = await player("dup@test.local", sb);
+    const second = (await call("/api/state", null, p, "glowcart", sb)).data.contests.filter((c) => c.name === "Dup Test").find((c) => c.id !== "dup-test-ababababab");
+    assert.equal((await call("/api/join", { contestId: second.id }, p, "glowcart", sb)).status, 200);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+test("paused brand (B1-11): an open quiz can be resumed and finished, no new one starts, and an ad started before the pause pays nothing", async () => {
+  const id = await launch(admin, "Pause Edges", { scoring: { ad: 3 } });
+  const viewer = bigCookies[12], quizzer = bigCookies[11];
+  assert.equal((await call("/api/join", { contestId: id }, viewer)).status, 200);
+  assert.equal((await call("/api/admin/ad", { name: "Pause ad", source: "own", seconds: 5, creative: { type: "card", headline: "Pause", url: "https://example.com/" } }, admin)).status, 200);
+  const ad = await call("/api/ads/start", {}, viewer);
+  assert.equal(ad.status, 200, JSON.stringify(ad.data));
+  await call("/api/ads/play", { viewId: ad.data.viewId }, viewer);
+  assert.equal((await call("/api/join", { contestId: quizId }, quizzer)).status, 200);
+  const s = (await call("/api/quiz/start", { contestId: quizId }, quizzer)).data;
+  await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: RIGHT(s.questions[0]) }, quizzer);
+  assert.equal((await call("/api/super/brand/pause", { id: "glowcart", paused: true, reason: "Test" }, admin)).status, 200);
+  try {
+    await new Promise((r) => setTimeout(r, ad.data.seconds * 1000));
+    const done = await call("/api/ads/complete", { viewId: ad.data.viewId }, viewer);
+    assert.equal(done.status, 423, "an ad finished during the pause earns nothing");
+    assert.equal((await me(viewer)).joined[id].points, 0);
+    const back = await call("/api/quiz/start", { contestId: quizId }, quizzer); // what Resume quiz calls
+    assert.equal(back.status, 200, JSON.stringify(back.data)); assert.equal(back.data.resumed, true); assert.equal(back.data.quizId, s.quizId);
+    for (const i of [1, 2]) await call("/api/quiz/answer", { quizId: s.quizId, index: i, choice: RIGHT(s.questions[i]) }, quizzer);
+    assert.equal((await call("/api/quiz/finish", { quizId: s.quizId }, quizzer)).data.correct, 3);
+    const fresh = await call("/api/quiz/start", { contestId: quizId }, quizzer);
+    assert.equal(fresh.status, 423, "a new quiz still can't start while paused"); assert.equal((await me(quizzer)).joined[quizId].plays, 1);
+  } finally {
+    assert.equal((await call("/api/super/brand/pause", { id: "glowcart", paused: false }, admin)).status, 200);
+  }
+});
+test("login streak (B1-12): days count by the calendar in the brand's time zone, so a clock change doesn't reset it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  // The server's clock (Date.now) starts at TEST_CLOCK_AT.
+  const clock = `const at = Number(process.env.TEST_CLOCK_AT), real = Date.now, shift = at - real(); Date.now = () => real() + shift;`;
+  const checkIn = async (at) => {
+    const side = await sideServer(dir, { env: { TEST_CLOCK_AT: String(at) }, preload: clock });
+    try { return (await call("/api/checkin", {}, await player("dst@test.local", side.base), "apple", side.base)).data.day; } finally { await side.stop(); }
+  };
+  try {
+    // Apple's days are New York days. Clocks go forward on Sunday 14 March 2027, so 15 March starts 23 hours later.
+    assert.equal(await checkIn(Date.UTC(2027, 2, 14, 16)), 1, "14 March, noon");
+    assert.equal(await checkIn(Date.UTC(2027, 2, 15, 4, 30)), 2, "15 March, 00:30: the next day");
+    // Clocks go back on Sunday 7 November 2027: that day has 25 hours.
+    assert.equal(await checkIn(Date.UTC(2027, 10, 6, 17)), 1, "6 November, noon (months later: Day 1 again)");
+    assert.equal(await checkIn(Date.UTC(2027, 10, 8, 4, 30)), 2, "7 November, 23:30: the next day");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 // Last: STORE_VERIFY checks that the server marked each changed player, session and review.
 test("storage and boards: no unmarked changes, no stale leaderboards", async () => {

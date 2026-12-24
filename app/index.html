@@ -352,8 +352,19 @@ function countdownText(endsAt) {
   return d ? `${d}d ${p(h)}h ${p(m)}m` : `${p(h)}:${p(m)}:${p(sec)}`;
 }
 function timeLeft(c) { return c.status !== "live" ? "Ended" : `<span class="cd" data-ends="${Number(c.endsAt)}">${countdownText(c.endsAt)}</span>`; }
-setInterval(() => document.querySelectorAll(".cd").forEach((e) => { e.textContent = countdownText(Number(e.dataset.ends)); }), 1000);
+// Every second: countdowns, and a Join button switches off once its contest's end time passes (the server refuses
+// joins from then on, though the contest ends and pays up to a minute later; B1-2).
+function tick() {
+  document.querySelectorAll(".cd").forEach((e) => { e.textContent = countdownText(Number(e.dataset.ends)); });
+  document.querySelectorAll("button[data-until]").forEach((b) => { if (!b.disabled && Number(b.dataset.until) <= Date.now()) { b.disabled = true; b.textContent = "Entry closed"; } });
+}
+setInterval(tick, 1000);
 function joinLabel(c) { return c.entry.type === "free" ? "Join free" : c.entry.type === "coins" ? `Enter for ${c.entry.fee} coins` : (D.me && D.me.hasVipPass ? "Enter with VIP pass" : "🔒 Needs VIP pass"); }
+// The Join button of a live contest: closed once the end time has passed (tick() closes one already on screen).
+function joinButton(c) {
+  const closed = c.endsAt && c.endsAt <= Date.now();
+  return `<button class="btn" ${c.endsAt ? `data-until="${Number(c.endsAt)}"` : ""} ${closed ? "disabled" : ""} onclick="join('${c.id}')">${closed ? "Entry closed" : joinLabel(c)}</button>`;
+}
 
 // ---------- Actions ----------
 // ---------- Sign-in (4-digit email code, with the emailed link as a backup) ----------
@@ -602,7 +613,7 @@ function render() {
      <p style="margin:6px 0">${c.quiz.enabled ? `🧠 AI quiz · ${esc(D.topics[c.quiz.topic])}` : "No quiz"} · ${c.players ? `${fmt(c.players)} player${c.players > 1 ? "s" : ""}` : "be the first player"}</p>
      <p class="mut" style="margin:6px 0">🏆 1st: ${prizeText(c.prizes[0])}</p>
      <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px">
-      ${j ? `<button class="btn ghost" onclick="openC('${c.id}')">Joined · ${j.rank ? `Rank #${j.rank}` : "No points yet"}</button>` : c.status === "live" ? `<button class="btn" onclick="join('${c.id}')">${joinLabel(c)}</button>` : ""}
+      ${j ? `<button class="btn ghost" onclick="openC('${c.id}')">Joined · ${j.rank ? `Rank #${j.rank}` : "No points yet"}</button>` : c.status === "live" ? joinButton(c) : ""}
       ${quizBtn}<button class="btn ghost" onclick="openC('${c.id}')">Details</button></div></div>`;
   }).join("");
 
@@ -613,7 +624,7 @@ function render() {
     $("d-hero").innerHTML = `<span class="pill" style="background:rgba(0,0,0,.3);color:#fff">${esc(c.tag)}</span>
      <h1 style="margin-top:10px">${esc(c.name)}</h1><p style="margin:0;opacity:.9">${esc(c.desc)}</p>
      <div class="stats"><div><b>${timeLeft(c)}</b>left</div><div><b>${fmt(c.players)}</b>players</div><div><b>${j ? fmt(j.points) : "—"}</b>your points</div><div><b>${j?.rank ? "#" + j.rank : "—"}</b>your rank</div></div>
-     <div style="margin-top:14px">${j ? `<button class="btn" onclick="go('shop')">Earn points in the Rewards Shop →</button>` : c.status === "live" ? `<button class="btn" onclick="join('${c.id}')">${joinLabel(c)}</button>` : '<span class="pill ended">This contest has ended</span>'}</div>`;
+     <div style="margin-top:14px">${j ? `<button class="btn" onclick="go('shop')">Earn points in the Rewards Shop →</button>` : c.status === "live" ? joinButton(c) : '<span class="pill ended">This contest has ended</span>'}</div>`;
     const left = j ? c.quiz.maxPlays - j.plays : c.quiz.maxPlays;
     $("d-quiz").innerHTML = c.quiz.enabled ? `<div class="card" style="margin-top:12px"><div class="row"><div><b>🧠 Contest quiz</b><br><small class="mut">${esc(D.topics[c.quiz.topic])} · ${esc(c.quiz.difficulty)} · ${c.quiz.questions} questions per play · questions written by AI</small></div>
       ${j && c.status === "live" ? (j.openQuiz ? `<button class="btn acc" onclick="startQuiz('${c.id}')">Resume quiz · play ${j.plays} of ${c.quiz.maxPlays}</button>` : `<button class="btn acc" ${left <= 0 ? "disabled" : ""} onclick="startQuiz('${c.id}')">${left > 0 ? `Play quiz · ${left} of ${c.quiz.maxPlays} left` : "No plays left"}</button>`) : `<span class="mut">Join to play</span>`}</div></div>` : "";
