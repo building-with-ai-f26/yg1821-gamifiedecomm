@@ -77,5 +77,28 @@ From the client's 7 integration problems (Dec 11). Each one changes a product or
 - [x] Show players the admin-set rules on each contest: how points are scored, who wins and what each rank gets, and how Rewards Shop coupons work (pod feedback: Trenton, Michaela, Sebastien and Piyush). Done in Build 5: How to Play builds its scoring table from each live contest's settings; Game modes lists entry, end date and prizes.
 - [x] Explain the business model in the app: Credexon League is a plugin a brand adds to its own store (testers didn't know GlowCart and didn't see who it is for). Done in Build 5: the About page says so.
 
+## Open after the Dec 24 bug review (branch fix/bugs-dec24)
+Findings in the review of 7f10a9d that this branch did not fix, and the parts the fixes left out.
+- [ ] **Check production for V1-1 (read-only):** during the 24 Dec deploy the old copy may have let players repeat product actions. Run `select id from app_row where kind='user' and data->'done' <> '{}'::jsonb;` in Neon; if rows come back, add a v19 upgrade that runs `migrateProductActions()` again.
+- [ ] **Rollback safety (V1-3, B3-10):** docs now say never deploy older than 9971af7 and restore the Neon backup instead. Optional code fix: keep writing `u.done` beside `wallet.done` for a release so older code still sees actions.
+- [ ] **Check `TRUST_PROXY` on staging** with the steps in SECURITY.md (R2-1) before this branch goes to production.
+- [ ] **Code lock-out (R1-3, R2-2):** anyone can turn codes off for a chosen email for a day (the link still works). Owner decision: per-email-and-connection cap with a looser per-email cap, or 6-digit codes, or link-only sign-in for admin emails (B2-3 part).
+- [ ] **Sign-in email abuse, rest of B2-7:** a per-address ceiling across all connections, a global hourly cap or alert, a bot check, a separate Brevo key for staging (new service or Render settings: ask first).
+- [ ] **B2-4 rest:** limit /admin reached through a player-app sign-in to 12 hours (changes how long admins stay signed in).
+- [ ] **B2-9:** one brand admin can use up the shared daily AI allowance (300) for every brand. Per-brand allowance and a per-brand "Fill pool" limit (a limit decision).
+- [ ] **B1-4:** pool sets are handed out in the same order, so a second account learns the next set's answers. Pick a random unseen set; per-player sets for prize contests.
+- [ ] **B1-10:** names can copy another player's with a double space or a look-alike letter; squeeze spaces, compare a folded form, keep it in an index.
+- [ ] **B2-16:** `/api/super/admins`, the demo-players route and `POST /api/profile` scan every player; use `userByEmail` and a name index.
+- [ ] **B3-4 rest:** log lines (events, ledger, track) the old copy writes during a deploy overlap reach the new copy only at its next restart; each copy keeps its own `trackSeq`.
+- [ ] **B2-2 rest:** no start-up check for contests already saved with the same id (repairing one changes production data).
+- [ ] **B1-2 rest (product):** a quiz started just before `endsAt` and finished after it scores 0; count answers given before the end, or warn the player when a quiz can't be finished in time.
+- [ ] **B3-3 rest:** the player whose live AI call raced a facts change still gets that one quiz from the old facts (it stays out of the pool).
+- [ ] **B1-16 rest:** My Profile doesn't show Spin Wheel and Scratch Card wins separately.
+- [ ] **V1-2:** an old action whose brand can't be worked out shows as "not done" but is refused with "Already done" (page and server should agree).
+- [ ] **V1-4:** names and unmasked admin recordings sent to PostHog before PR 5 are still there; delete them in PostHog or say so on the privacy page.
+- [ ] **V1-5:** How to Play tells every brand's players about "the beauty and e-commerce industry"; use the brand's own industry.
+- [ ] **Repeat-order study (V2-1 to V2-8, `lib/study.js`):** false "clear difference" results from checking often, verdicts from as few as 4 shoppers, group assignment not pinned by tests, one bad row breaks the report, date-only dates read as UTC, refunded orders counted, the same customer written two ways, one of the two hash codes unlabelled.
+- [ ] **Ops plans (V2-9, V2-10):** the incident plan states no legal reporting deadlines (India's 6-hour rule), and the Neon restore test never checks the app runs on the copy (its suggested check is unsafe).
+
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.

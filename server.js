@@ -16,7 +16,7 @@ import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DE
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import { cleanText } from "./lib/text.js";
 import * as auth from "./lib/auth.js";
-import { hit, peek } from "./lib/ratelimit.js";
+import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
 import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "./lib/games.js";
 
@@ -1408,7 +1408,8 @@ const routes = {
   // CODE_WRONG_PER_DAY wrong codes per email per day across all its codes (B1-7): before, a fresh code every 5 minutes
   // allowed 1,440 guesses a day, about a 13% chance a day of getting into a chosen account (admins included). After that
   // the email's codes are refused, even the right one, for the rest of the day. The link in the same email still signs
-  // in, so its owner is never locked out (B2-5), and the message says so.
+  // in, and the message says so. The count is per email from anywhere, so a stranger can turn codes off for a chosen
+  // email (R1-3): signing in with the emailed link proves the inbox is theirs and turns codes back on (POST /api/auth/verify).
   "POST /api/auth/code": (_, b, ctx) => {
     limit(`code:ip:${ctx.ip}`, 150, 15 * 60_000); // per-email: 3 codes per 15 min x 5 tries each still applies
     const email = auth.normalizeEmail(b.email);
@@ -1484,6 +1485,7 @@ const routes = {
         && (!ctx.brandScope || ctx.brandScope === t.brand);
       if (!same) return { needsTap: true };
       delete db.loginTokens[h]; delete db.loginCodes[t.email];
+      if (!t.brand) clearLimit(`code:wrong:${t.email}`); // the emailed link proves the inbox: codes work again (R1-3)
       if (t.brand && t.ext && db.brands[t.brand]) applyExt(ctx.user, db.brands[t.brand], t.ext);
       log("signed_in", { user: ctx.user.key, how: t.brand ? "brand store, already signed in" : "link, already signed in", ...(t.brand ? { brandId: t.brand } : {}) });
       save();
@@ -1502,6 +1504,9 @@ const routes = {
       ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
       return { ok: true, next: storeNext() };
     }
+    // Only someone with the inbox opens the emailed link, so wrong codes typed by anyone else stop blocking this email's
+    // codes on their other devices (R1-3). Store links (above) are made by the brand's server, so they don't count.
+    clearLimit(`code:wrong:${t.email}`);
     // An admin's link opened from /admin signs in to the admin panel only (its own cookie), leaving any player account in this browser alone.
     const toAdmin = isAdmin(u) && b.next === "/admin";
     const ttl = toAdmin ? ADMIN_SESSION_TTL_MS : auth.SESSION_TTL_MS;
@@ -1685,6 +1690,10 @@ const routes = {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
     const c = playerContest(ctx, qz.contestId);
+    // Only after the last answer (R1-2). A page loaded before questions came one at a time (B1-3) counts the questions
+    // it was sent, so it would end the quiz after the first answer, scoring the unseen ones as wrong and using the play.
+    // It gets this error instead, and a reload carries on with the same quiz. Past QUIZ_TTL_MS it is scored as it is.
+    if (qz.answers.length < qz.questions.length && Date.now() - qz.startedAt <= QUIZ_TTL_MS) fail(400, "Reload the page to carry on with your quiz.");
     const out = scoreQuiz(u, qz);
     save();
     return { ...out, me: publicUser(u, brandOf(c)) };

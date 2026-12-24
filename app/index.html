@@ -487,7 +487,8 @@ async function startQuiz(id) {
     const q = await api("/api/quiz/start", { contestId: id });
     if (quizLoading !== ticket) return; // closed while loading: the quiz stays open on the server, Resume brings it back
     quizLoading = null;
-    QZ = { ...q, contestId: id, i: q.answered.length, correct: q.answered.filter((a) => a.correct).length, answered: false,
+    // total ?? length: an older server (deploy overlap or rollback) sends every question at the start and no total.
+    QZ = { ...q, total: q.total ?? q.questions.length, contestId: id, i: q.answered.length, correct: q.answered.filter((a) => a.correct).length, answered: false,
       log: q.answered.map((a, i) => ({ question: q.questions[i].question, correct: a.correct, answer: q.questions[i].options[a.correctIndex], explanation: a.explanation })) };
     track(q.resumed ? "quiz_resumed" : "quiz_started", { contest_id: id, topic: c.quiz.topic, difficulty: c.quiz.difficulty, play: q.play, answered: q.answered.length, generation_ms: Math.round(performance.now() - t0) });
     if (QZ.i >= QZ.total) { QZ.moving = true; return finishQuiz(); }
@@ -552,7 +553,10 @@ async function nextStep() {
   try { next = await api("/api/quiz/next", { quizId: qz.quizId, index: qz.i + 1 }); }
   catch (e) { if (QZ === qz) { QZ.moving = false; toast(e.message, true); } return; } // the Next button stays to try again
   if (QZ !== qz) return; // closed meanwhile
-  QZ.questions[QZ.i + 1] = next.question;
+  // An older server sends no question here (it sent them all at the start); with neither, Next stays to try again.
+  const nq = next.question || QZ.questions[QZ.i + 1];
+  if (!nq) { QZ.moving = false; toast("Couldn't load the next question. Tap Next to try again.", true); return; }
+  QZ.questions[QZ.i + 1] = nq;
   QZ.moving = false; QZ.i++; showQuestion(next.secondsLeft);
 }
 async function finishQuiz() {

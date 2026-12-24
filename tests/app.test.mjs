@@ -881,6 +881,7 @@ test("store sessions act only on their brand: no other brand's contests, quizzes
   assert.equal((await call("/api/quiz/next", { quizId: qz.quizId, index: 0 }, store)).status, 403);
   assert.equal((await call("/api/quiz/answer", { quizId: qz.quizId, index: 0, choice: 0 }, store)).status, 403);
   assert.equal((await call("/api/quiz/finish", { quizId: qz.quizId }, store)).status, 403);
+  await answerAll(normal, qz, () => 0); // a quiz is finished after its last answer (R1-2)
   assert.equal((await call("/api/quiz/finish", { quizId: qz.quizId }, normal)).status, 200, "the shopper's own session still can");
   // Normal sessions are unaffected: the same shopper joins another brand's contest from their own sign-in.
   assert.equal((await call("/api/join", { contestId: amazonId }, normal, "amazon")).status, 200);
@@ -4445,4 +4446,112 @@ globalThis.fetch = async (input, init = {}) => {
     const pool = (await call("/api/admin/questions?id=trivia", null, sadmin, "glowcart", sb)).data.sets.flatMap((s) => s.questions.map((q) => q.question));
     assert.ok(pool.length > 0 && pool.every((q) => q.startsWith("[V2]")), `only sets from the new facts: ${pool.filter((q) => !q.startsWith("[V2]")).slice(0, 2)}`);
   } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ----- After the Dec 24 fix review: quiz pages across a deploy (R1-2), codes after a stranger's wrong guesses (R1-3) -----
+// Runs a page's own Quiz section (app/index.html), with its screen stood in for; api(url, body) answers its server calls.
+function quizPage(html, api) {
+  const section = html.slice(html.indexOf("// ---------- Quiz ----------"), html.indexOf("// ---------- Rendering ----------"));
+  const esc = html.match(/^const esc = .*$/m)[0];
+  const el = {}, toasts = [];
+  const $ = (id) => (el[id] ??= { style: {}, classList: { add() {}, toggle() {} }, innerHTML: "", textContent: "" });
+  const D = { topics: { general: "General knowledge" }, brand: { name: "GlowCart" }, contests: [{ id: quizId, name: "Quiz Test", quiz: { topic: "general", difficulty: "easy" } }] };
+  const ui = new Function("$", "document", "api", "track", "toast", "refresh", "D", "C",
+    `${esc}\nlet liveWaiting = false;\n${section}\nreturn { startQuiz, answer, nextStep, closeQuiz, qz: () => QZ };`)(
+    $, { querySelectorAll: () => [] }, api, () => {}, (m) => toasts.push(m), () => {}, D, (id) => D.contests.find((c) => c.id === id));
+  return { ui, el, toasts, card: () => el.quizcard?.innerHTML || "" };
+}
+test("quiz (R1-2): finishing before the last answer is refused, so a page from before B1-3 can't score unseen questions as wrong", async () => {
+  const p = bigCookies[15];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const s = (await call("/api/quiz/start", { contestId: quizId }, p)).data;
+  assert.equal((await call("/api/quiz/answer", { quizId: s.quizId, index: 0, choice: RIGHT(s.questions[0]) }, p)).status, 200);
+  const early = await call("/api/quiz/finish", { quizId: s.quizId }, p);
+  assert.equal(early.status, 400, JSON.stringify(early.data));
+  assert.match(early.data.error, /Reload the page/);
+  const back = (await call("/api/quiz/start", { contestId: quizId }, p)).data; // what a reload and Resume quiz do
+  assert.deepEqual([back.resumed, back.quizId, back.answered.length], [true, s.quizId, 1], "the same quiz carries on");
+  assert.equal((await me(p)).joined[quizId].plays, 1, "no play lost");
+  await answerAll(p, back, RIGHT);
+  const f = await call("/api/quiz/finish", { quizId: s.quizId }, p);
+  assert.deepEqual([f.status, f.data.correct, f.data.points], [200, 3, 35]);
+});
+test("player page (R1-2): a quiz page loaded before the deploy (it expects every question at the start) can't end the quiz early", async (t) => {
+  const old = spawnSync("git", ["show", "7f10a9d:app/index.html"], { cwd: ROOT, encoding: "utf8" });
+  if (old.status !== 0) return t.skip("the page from 7f10a9d isn't in this checkout (shallow clone)");
+  const p = bigCookies[16];
+  assert.equal((await call("/api/join", { contestId: quizId }, p)).status, 200);
+  const api = async (url, body) => {
+    const r = await call(url, body, p);
+    if (r.status !== 200) throw new Error(r.data?.error || "Something went wrong");
+    return r.data;
+  };
+  const pg = quizPage(old.stdout, api);
+  try {
+    await pg.ui.startQuiz(quizId);
+    assert.match(pg.card(), /Question 1 of 1/, "the old page counts the questions it was sent");
+    await pg.ui.answer(0);
+    await pg.ui.nextStep(); // its "See results"
+    assert.doesNotMatch(pg.card(), /Quiz complete/, "no score screen after one answer");
+    assert.ok(pg.toasts.some((m) => /Reload the page/.test(m)), pg.toasts.join(" | "));
+  } finally { pg.ui.closeQuiz(); }
+  const st = (await call("/api/state", null, p)).data.me.joined[quizId];
+  assert.deepEqual([st.plays, st.points, st.openQuiz], [1, 0, true], "nothing scored, and a reload carries on with the same quiz");
+});
+test("player page (R1-2): the quiz still works against a server from before B1-3 (deploy overlap or rollback); a missing question leaves Next to try again", async () => {
+  const qs = [1, 2, 3].map((n) => { const { correct, explanation, ...shown } = Q(n); return shown; });
+  // A server from before B1-3: every question at the start, no total, and /api/quiz/next sends only the clock.
+  const answers = [];
+  const older = async (url, body) => {
+    if (url === "/api/quiz/start") return { quizId: "qz_old", play: 1, maxPlays: 2, pointsPerCorrect: 10, perfectBonus: 5, secondsPerQuestion: 20, questions: qs, answered: [], secondsLeft: 20 };
+    if (url === "/api/quiz/answer") { answers.push(body.choice); return { correct: body.choice === 0, timedOut: false, correctIndex: 0, explanation: "test" }; }
+    if (url === "/api/quiz/next") return { secondsLeft: 20 };
+    if (url === "/api/quiz/finish") return { correct: answers.filter((c) => c === 0).length, total: 3, perfect: true, points: 35, playsLeft: 1 };
+    throw new Error(`unexpected ${url}`);
+  };
+  const pg = quizPage(readPage("app/index.html"), older);
+  try {
+    await pg.ui.startQuiz(quizId);
+    for (let i = 1; i <= 3; i++) {
+      assert.match(pg.card(), new RegExp(`Question ${i} of 3`));
+      assert.ok(pg.card().includes(`Test question ${i}?`));
+      await pg.ui.answer(0);
+      await pg.ui.nextStep();
+    }
+    assert.match(pg.card(), /Perfect score!/); assert.match(pg.card(), /<b>3\/3<\/b>correct/);
+    assert.deepEqual(pg.toasts, []);
+  } finally { pg.ui.closeQuiz(); }
+  // Today's server shape, but /next answers without its question: a message, the same screen, and Next to try again.
+  const missing = async (url) => {
+    if (url === "/api/quiz/start") return { quizId: "qz_new", play: 1, maxPlays: 2, pointsPerCorrect: 10, perfectBonus: 5, secondsPerQuestion: 20, total: 3, questions: qs.slice(0, 1), answered: [], secondsLeft: 20 };
+    if (url === "/api/quiz/answer") return { correct: true, timedOut: false, correctIndex: 0, explanation: "test" };
+    if (url === "/api/quiz/next") return { secondsLeft: 20 };
+    throw new Error(`unexpected ${url}`);
+  };
+  const pg2 = quizPage(readPage("app/index.html"), missing);
+  try {
+    await pg2.ui.startQuiz(quizId);
+    await pg2.ui.answer(0);
+    await assert.doesNotReject(pg2.ui.nextStep());
+    assert.match(pg2.card(), /Question 1 of 3/, "still on the answered question");
+    assert.match(pg2.el.qfeedback.innerHTML, /Next question/, "Next stays to try again");
+    assert.equal(pg2.ui.qz().moving, false);
+    assert.ok(pg2.toasts.some((m) => /next question/i.test(m)), pg2.toasts.join(" | "));
+  } finally { pg2.ui.closeQuiz(); }
+});
+test("sign-in code (R1-3): wrong codes a stranger typed stop blocking an email's codes once its owner signs in with the emailed link", async () => {
+  const email = "code-unlock@test.local";
+  const wrongFor = (code) => String((Number(code) + 1) % 10000).padStart(4, "0");
+  let r;
+  for (let n = 0; n < 2; n++) { // a stranger asks twice (the emails go to the owner) and types 10 wrong codes
+    r = (await call("/api/auth/request", { email })).data;
+    for (let i = 0; i < 5; i++) await call("/api/auth/code", { email, code: wrongFor(r.devCode) });
+  }
+  // The owner opens the link in the latest email: signed in on that device, and codes work again for other devices.
+  const v = await call("/api/auth/verify", { token: new URL(r.devLink).searchParams.get("token") });
+  assert.equal(v.status, 200, JSON.stringify(v.data));
+  const mine = (await call("/api/auth/request", { email })).data;
+  const ok = await call("/api/auth/code", { email, code: mine.devCode });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal((await me(ok.cookie)).email, email);
 });
