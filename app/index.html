@@ -792,7 +792,7 @@ function renderProfile() {
       <tr><td>✍️ Reviews</td><td><b>${fmt(st.reviews)}</b></td></tr><tr><td>⭐ Ratings</td><td><b>${fmt(st.ratings)}</b></td></tr>
       ${D.brand.pilotSafe ? "" : `<tr><td>📷 Photo reviews</td><td><b>${fmt(photos)}</b></td></tr><tr><td>👥 Referrals</td><td><b>${fmt(st.referrals)}</b></td></tr>`}
       ${D.brand.pilotSafe ? "" : `<tr><td>🛒 Coupon purchases</td><td><b>${fmt(st.purchases)}</b></td></tr>`}<tr><td>📺 Ads watched</td><td><b>${fmt(st.adsWatched || 0)}</b></td></tr>
-      <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(st.prizeCoins)}</b></td></tr></table></div>
+      <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(st.prizeCoins ?? Math.max(0, (st.coinsEarned || 0) - 500))}</b></td></tr></table></div>
   </div>
   <div class="card"><h2 style="margin-top:0">🕹️ Game history</h2>${PH == null ? '<p class="mut">Loading…</p>' : PH.length ? `<ul class="tl">${PH.map((h) => `<li><span class="ic">${h.icon}</span><span class="tx">${esc(h.text)}${h.contest && h.type === "points" ? ` <span class="mut">in ${esc(h.contest)}</span>` : ""}<small>${agoText(h.t)}</small></span>${h.points ? `<span class="amt up">+${fmt(h.points)} pts</span>` : h.coins ? `<span class="amt ${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : "−"}${fmt(Math.abs(h.coins))} 🪙</span>` : ""}</li>`).join("")}</ul>` : '<p class="mut">Nothing yet. Join a contest and play!</p>'}</div>`;
 }
