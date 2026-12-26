@@ -75,6 +75,13 @@ async function player(email, base = BASE) {
   return (await call("/api/auth/verify", { token }, null, null, base)).cookie;
 }
 const me = async (cookie) => (await call("/api/state", null, cookie)).data.me;
+// The age and place check a client brand asks for before anything opens (demo brands never ask). No brand: a store session's own.
+async function pass(cookie, brand, answers = {}) {
+  const r = await call("/api/me/eligibility", { birthDate: "1990-05-04", country: "US", region: "US-PA", ...answers }, cookie, brand);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.check, null, "may play");
+  return r.data.me;
+}
 // The page never gets the internal user key (Batch 0c), so tests that need it read it from the saved database.
 async function savedUser(email) {
   await new Promise((r) => setTimeout(r, 200)); // saves are written in batches
@@ -788,6 +795,7 @@ test("no tap when already signed in as that shopper: {auto: true} uses the link 
   const email = "auto-tap@test.local";
   const atA = (await verify({ token: await link(keyA, { email }) })).cookie; // first time: the tap
   assert.ok(atA);
+  await pass(atA);
 
   // Same shopper, session locked to the same brand: signed in with no tap; the link is used up, its ids applied,
   // the existing session kept (no new cookie), and the contest deep link answered as usual.
@@ -1684,7 +1692,7 @@ test("contest deep link pages: the wait page and sign-in page keep only a contes
   assert.equal(r.back, "/b/nike#contest=c1");
   // The player app: #contest=<id> opens that contest only if this brand's state has it; #games as before.
   const src = fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8").match(/function openFromHash\(\) \{[\s\S]*?\n\}/)[0];
-  assert.match(fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8"), /refresh\(\)\.then\(openFromHash\)/);
+  assert.match(fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8"), /refresh\(\)\.then\(\(\) => \{\s*openFromHash\(\);/);
   const app = (hash, { quiz = null } = {}) => {
     const did = [], D = { contests: [{ id: "c-2_b" }, { id: "old" }], games: [{ id: "spin" }] };
     new Function("location", "D", "C", "go", "openC", "QZ", "GM", "AD", `${src}; openFromHash();`)(
@@ -2001,6 +2009,7 @@ test("reviews: fresh and previously created v17 accounts keep a done map for the
 test("reviews: only submissions of at most 2,000 characters can earn points or change review counts", async () => {
   const shopper = bigCookies[21];
   const brand = (await call("/api/super/brand/new", { name: "Review Length" }, admin)).data.id;
+  await pass(shopper, brand);
   const contest = { name: "Review length", scoring: { review: 9 }, days: 7 };
   assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
   const { products: [product], contests: [{ id }] } = await state(shopper, brand);
@@ -2114,6 +2123,7 @@ test("reviews: split UTF-8 and acknowledged saves and deletes survive an immedia
 test("reviews: one durable private row per submission, labelled by actual contest credits", async () => {
   const brand = (await call("/api/super/brand/new", { name: "Review Shop" }, admin)).data.id;
   const email = "reviewer+shop@test.local", shopper = await player(email);
+  for (const who of [shopper, bob]) await pass(who, brand);
   const list = async () => {
     const r = await call("/api/admin/reviews", null, admin, brand);
     assert.equal(r.status, 200);
@@ -2200,6 +2210,7 @@ test("reviews: identical product ids keep completion, counts and points separate
   const shopper = bigCookies[17];
   const shop = async (name, review) => {
     const brand = (await call("/api/super/brand/new", { name }, admin)).data.id;
+    await pass(shopper, brand);
     const contest = { name, scoring: { review, rating: 3 }, days: 7 };
     assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
     const { products, contests } = await state(shopper, brand);
@@ -2240,8 +2251,8 @@ test("reviews: legacy product actions use the original brand and never block a f
   const shopper = bigCookies[20];
   const create = async (name) => (await call("/api/super/brand/new", { name }, admin)).data.id;
   const a = await create("Legacy East"), b = await create("Legacy West");
-  await state(shopper, a);
-  await state(shopper, b);
+  await pass(shopper, a);
+  await pass(shopper, b);
   const earn = (brand, type, productId = "p1") => call("/api/action", { type, productId, stars: 4, text: "helpful ".repeat(30) }, shopper, brand);
   assert.equal((await earn(a, "review")).status, 200);
   assert.equal((await call("/api/admin/product", { name: "Only East" }, admin, a)).status, 200);
@@ -2269,14 +2280,15 @@ test("reviews: legacy product actions use the original brand and never block a f
   await check();
   assert.equal((await earn(b, "review")).status, 200);
   const c = await create("Legacy South");
-  await state(shopper, c);
+  await pass(shopper, c);
   assert.equal((await earn(c, "rating")).status, 200);
 });
 
 test("reviews: admin responses keep player keys private before and after payout", async () => {
   const brand = (await call("/api/super/brand/new", { name: "Review Privacy" }, admin)).data.id;
   const shopper = bigCookies[19], text = "helpful ".repeat(30).trim();
-  const contest = { name: "Private reviews", scoring: { review: 12 }, prizes: [{ upTo: 1, coins: 75, note: "Gift" }] };
+  const contest = { name: "Private reviews", scoring: { review: 12 }, prizes: [{ upTo: 1, coins: 75, note: "Gift", kind: "goodie" }] };
+  await pass(shopper, brand);
   assert.equal((await call("/api/admin/contest", contest, admin, brand)).status, 200);
   const { contests: [{ id }], products, me } = await state(shopper, brand);
   assert.equal((await call("/api/join", { contestId: id }, shopper, brand)).status, 200);
@@ -2320,7 +2332,7 @@ test("reviews: honest review notice, plain text display, reward label and safe C
   const panel = fs.readFileSync(path.join(ROOT, "app/admin.html"), "utf8");
   const esc = panel.match(/^const esc = .*$/m)[0];
   const render = panel.match(/^function renderReviews\([\s\S]*?^\}/m)[0];
-  const csv = panel.match(/^function reviewsCsv\([\s\S]*?^\}/m)[0];
+  const csv = ["toCsv", "reviewsCsv"].map((f) => panel.match(new RegExp(`^function ${f}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
   const { renderReviews, reviewsCsv } = new Function(`${esc}\n${render}\n${csv}\nreturn { renderReviews, reviewsCsv };`)();
   const review = { id: "r1", productName: "<i>Product</i>", text: "<b>one & two</b>", createdAt: Date.now(), user: "private-reviewer-key" };
   for (const earnedPoints of [true, false]) {
@@ -2747,6 +2759,7 @@ test("shopper API: store sign-out ends only this brand's store sessions; context
   const atA2 = await signIn(keyA, { email }); // a second device
   const atB = await signIn(keyB, { email, externalId: "sb-1" });
   const onlyA = await signIn(keyA, { email: "shopper-api-only-a@test.local", externalId: "oa-1" });
+  for (const ck of [atA, atB, onlyA]) await pass(ck);
   // The shown name (publicName). A name the shopper picked is shown, even their email's first part (B1-9); a stored
   // email-based name they never picked stays hidden (checked in "names (B1-8, B1-9)").
   assert.equal((await call("/api/profile", { name: "shopper-api" }, own)).status, 200);
@@ -2899,6 +2912,7 @@ test("purchases: an externalId set by POST /brand/shoppers/context matches, with
   assert.equal((await v1("PUT", "/api/v1/brand/catalog", key, { products: [{ id: "cp-1", name: "Mug", price: 12 }] })).status, 200);
   const email = "context-purchase@test.local";
   const ck = await player(email);
+  await pass(ck, B);
   assert.ok((await state(ck, B)).me, "own sign-in opens a wallet at this brand (no externalId)");
   const buy = (orderId, who) => v1("POST", "/api/v1/brand/purchases", key, { orderId, productId: "cp-1", ...who });
   assert.equal((await buy("CP-0", { externalId: "cp-ext-1" })).data.player, false, "unknown externalId before it is set");
@@ -3175,7 +3189,7 @@ test("developer guide: rate limits, test events, Play games and marketplace note
   assert.match(dtsHead, /Save it as credexon\.d\.mts next to credexon\.mjs/); assert.doesNotMatch(dtsHead, /same name, \.d\.ts/);
   // externalId is set by a sign-in link or POST /brand/shoppers/context (applyExt indexes it either way), so purchases by
   // externalId match both: no doc may say only a sign-in link sets it.
-  assert.match(server, /function applyExt[\s\S]{0,600}indexUser\(u\);/);
+  assert.match(server, /function applyExt[\s\S]{0,1000}indexUser\(u\);/);
   assert.match(server, /"POST \/api\/v1\/brand\/shoppers\/context"[\s\S]{0,900}applyExt\(u, B, ext\);/);
   for (const f of ["app/developers.html", "app/sdk/credexon.d.ts", "app/sdk/credexon.mjs", "app/sdk/credexon.py", "scripts/make-openapi.mjs", "app/openapi.json", "app/postman.json"]) {
     const t = fs.readFileSync(path.join(ROOT, f), "utf8");
@@ -3295,6 +3309,7 @@ test("bulk vendor import in /super: dry run, per-row checks, clashes reported, s
 // ---------- Pilot-safe brands (Dec 13): what contest law makes risky is off, checked on the routes themselves ----------
 test("pilot-safe brand: no purchase, referral or photo points, free entry only, no passes, games or network ads, even when the routes are called directly", async () => {
   const B = (await call("/api/super/brand/new", { name: "Pilot Safe Co" }, admin)).data.id;
+  await pass(alice, B);
   const st = (await state(alice, B));
   assert.equal(st.brand.pilotSafe, true, "on for every new brand");
   for (const k of ["purchase", "referral", "photo"]) assert.ok(!(k in st.actions), k);
@@ -3328,6 +3343,7 @@ test("pilot-safe brand: no purchase, referral or photo points, free entry only, 
 });
 test("pilot-safe switch: super admins only, off needs a reason, on is refused over live paid entry, and it covers what was set up before", async () => {
   const B = (await call("/api/super/brand/new", { name: "Switch Co" }, admin)).data.id;
+  await pass(alice, B);
   const set = (body, who = admin) => call("/api/super/brand/pilot-safe", { id: B, ...body }, who);
   const BA = "switch-admin@test.local";
   assert.equal((await call("/api/super/admins/invite", { email: BA, brandId: B }, admin)).status, 200);
@@ -3935,8 +3951,9 @@ test("data safety: names and admin text keep whole characters, never a NUL or ha
   await ok("/api/admin/product", { name: "Coding Kit", emoji: CODER, price: 10, category: "k".repeat(29) + "😀", details: "d".repeat(399) + "😀" });
   await ok("/api/admin/shop", { name: "Sticker\u0000", emoji: CODER, category: "x".repeat(19) + "😀", cost: 10, stock: 5 });
   await ok("/api/admin/ad", { name: "a".repeat(59) + "😀", creative: { type: "card", emoji: CODER, headline: "h".repeat(59) + "😀", body: "b".repeat(159) + "😀", cta: "c".repeat(23) + "😀", url: "https://example.com/" } });
-  await ok("/api/admin/contest", { name: "Cup\u0000 Final", desc: "x".repeat(199) + "😀", days: 7, prizes: [{ upTo: 1, coins: 10, note: "a" + "🏆".repeat(40) }], scoring: { rating: 3 } });
+  await ok("/api/admin/contest", { name: "Cup\u0000 Final", desc: "x".repeat(199) + "😀", days: 7, prizes: [{ upTo: 1, coins: 10, note: "a" + "🏆".repeat(40), kind: "goodie" }], scoring: { rating: 3 } });
   await ok("/api/admin/codes", { name: "p".repeat(39) + "😀", codes: "CODE-1 CODE-2 CODE-3" });
+  await pass(other, brand);
   const st = await state(other, brand), ov = (await call("/api/admin/overview", null, admin, brand)).data;
   assert.ok(!hasBadText(st) && !hasBadText(ov), "nothing the player page or admin panel gets has a NUL or half a character");
   const product = st.products.find((p) => p.name === "Coding Kit"), contest = st.contests.find((c) => c.name === "Cup Final");
@@ -3975,6 +3992,7 @@ test("data safety: the client API stores whole characters (catalog, order ids, m
   assert.equal(link.status, 200, JSON.stringify(link.data));
   const cookie = (await call("/api/auth/verify", { token: new URL(link.data.url).searchParams.get("token") })).cookie;
   assert.ok(cookie, "signed in from the store link");
+  await pass(cookie);
   const row = await savedRow("brand", brand);
   assert.ok(row, "the brand was saved");
   assert.ok(!hasBadText(row), "no NUL or half character in the brand's row");

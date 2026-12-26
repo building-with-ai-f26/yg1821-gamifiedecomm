@@ -129,7 +129,7 @@ tr.demo td{opacity:.6}
 <aside>
  <div class="logo"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo"> <span id="brandname" style="background:none;padding:0"></span> League</div>
  <div class="live" title="Leaderboards update live"><i id="livedot"></i>Live leaderboards</div>
- <div class="me"><b id="uname" onclick="D && D.me && go('profile')" style="cursor:pointer" title="My Profile">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && D.me ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
+ <div class="me"><b id="uname" onclick="D && D.me && go('profile')" style="cursor:pointer" title="My Profile">Guest</b><small id="usub">Not signed in</small><br><button class="btn ghost sm" style="margin-top:8px" onclick="D && (D.me || D.check) ? signOut() : signIn()" id="switchbtn">Sign in</button> <button class="btn ghost sm" style="margin-top:8px;display:none" onclick="editName()" id="namebtn">Edit name</button></div>
  <div class="nav">
   <div class="sec">Contests</div>
   <button data-s="contests" class="on" onclick="go('contests')">🏅 Contests</button>
@@ -157,7 +157,7 @@ tr.demo td{opacity:.6}
  <p class="mut">Join up to <b id="maxc">5</b> live contests at a time. Each contest has its own <b>points</b> leaderboard; top players win <b>coins</b> when it ends.</p>
  <div id="pausednote"></div>
  <div id="newhere"></div>
- <div id="needreg" class="card" style="display:none"><div class="row"><span>Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="signIn()">Sign in</button></div></div>
+ <div id="needreg" class="card" style="display:none"></div>
  <div id="streakcard"></div>
  <div class="grid" id="contestlist"></div>
 </section>
@@ -296,7 +296,7 @@ async function refresh() {
   ME = nextPlayer;
   if (ME && identified !== ME) { try { posthog.identify(ME); } catch (e) {} identified = ME; }
   render();
-  if (ME && checkedIn !== ME) { checkedIn = ME; checkIn(); }
+  if (ME && !D.check && checkedIn !== ME) { checkedIn = ME; checkIn(); }
 }
 // Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
 // Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
@@ -378,8 +378,10 @@ function joinButton(c) {
 
 // ---------- Actions ----------
 // ---------- Sign-in (4-digit email code, with the emailed link as a backup) ----------
+const SI_LABEL = "display:block;font-size:14px;margin:10px 0 4px";
 const SI_INPUT = "width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--field);color:var(--txt);font:inherit";
 function signIn() {
+  if (D?.check) return checkForm(); // signed in already: the age and place check is what's missing
   quizModal(`<h2 style="margin-top:0">Sign in</h2><p class="mut">We'll email you a 4-digit code. No password needed.</p>
    <form onsubmit="sendLink(event)"><input id="si-email" type="email" required maxlength="254" placeholder="you@example.com" autocomplete="email" style="${SI_INPUT}">
    <button class="btn" style="width:100%;margin-top:10px" id="si-btn">Email me a code</button></form>
@@ -419,12 +421,56 @@ async function checkCode(ev) {
     await api("/api/auth/code", { email: siEmail, code });
     track("signed_in_with_code");
     closeQuiz(); toast("Signed in"); await refresh();
-    // They tapped Join before signing in: join (and start the quiz) now, or just start it if already joined.
-    if (pendingJoin) { const id = pendingJoin; pendingJoin = null; D.me?.joined[id] ? (C(id)?.quiz.enabled && startQuiz(id)) : join(id); }
+    if (D.check && !D.me) checkForm(); else joinPending();
   } catch (e) {
     $("si-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`;
     $("si-code").value = ""; $("si-code").focus(); $("si-cbtn").disabled = false;
   } finally { codeBusy = false; }
+}
+// They tapped Join before signing in: join (and start the quiz) now, or just start it if already joined.
+function joinPending() {
+  if (!pendingJoin) return;
+  const id = pendingJoin; pendingJoin = null;
+  D.me?.joined[id] ? (C(id)?.quiz.enabled && startQuiz(id)) : join(id);
+}
+// ---------- Age and place check (client brands, Dec 26) ----------
+// D.check is set when a signed-in shopper hasn't passed it here: needed (not answered), refused (too young) or closed
+// (their place isn't open). The server decides; this only asks. Nothing typed here goes to analytics (ph-no-capture).
+const onDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+function checkForm() {
+  const k = D.check, close = '<button type="button" class="btn ghost sm" onclick="checkLater()">Close</button>';
+  if (!k) return;
+  if (k.status === "refused") return quizModal(`<h2 style="margin-top:0">Sorry</h2><p>${esc(k.message)}</p>${close}`);
+  const moving = k.status === "closed";
+  if (moving && k.changeFrom > Date.now()) return quizModal(`<h2 style="margin-top:0">Not open where you live</h2><p>${esc(D.brand.name)}'s League isn't open for: <b>${esc(k.place)}</b>.</p><p class="mut">Moved? You can change where you live from ${onDate(k.changeFrom)}.</p>${close}`);
+  quizModal(`<h2 style="margin-top:0">${moving ? "Where do you live now?" : "Before you play"}</h2>
+   <p class="mut">${moving ? "You can change this once every 30 days." : `Two quick questions for ${esc(D.brand.name)}'s League.`}</p>
+   <form class="ph-no-capture" onsubmit="sendCheck(event)">
+   ${moving ? "" : `<label for="ck-birth" style="${SI_LABEL}">Your date of birth</label><input id="ck-birth" type="date" required max="${new Date().toLocaleDateString("en-CA")}" autocomplete="bday" style="${SI_INPUT}">`}
+   <label for="ck-country" style="${SI_LABEL}">Country you live in</label><select id="ck-country" required onchange="checkRegions()" style="${SI_INPUT}"><option value="">Choose…</option>${k.countries.map((c) => `<option value="${esc(c.code)}">${esc(c.name)}</option>`).join("")}<option value="${esc(k.other)}">Another country</option></select>
+   <div id="ck-where" style="display:none"><label for="ck-region" style="${SI_LABEL}">State</label><select id="ck-region" style="${SI_INPUT}"></select></div>
+   <button class="btn" style="width:100%;margin-top:14px" id="ck-btn">Continue</button></form>
+   <div id="ck-msg" class="note" style="font-size:14px" role="alert"></div>
+   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your country and state. <a href="/privacy" target="_blank" rel="noopener">Privacy</a></p>${close}`);
+}
+function checkRegions() {
+  const c = D.check.countries.find((x) => x.code === $("ck-country").value);
+  $("ck-where").style.display = c ? "block" : "none"; $("ck-region").required = Boolean(c);
+  $("ck-region").innerHTML = c ? `<option value="">Choose…</option>${c.regions.map((r) => `<option value="${esc(r.code)}">${esc(r.name)}</option>`).join("")}` : "";
+}
+// Closed without answering: don't open by itself again in this tab (Sign in and Join still open it).
+function checkLater() { pendingJoin = null; try { sessionStorage.setItem("crx_check_later", "1"); } catch (e) {} closeQuiz(); }
+async function sendCheck(ev) {
+  ev.preventDefault();
+  $("ck-btn").disabled = true;
+  try {
+    const r = await api("/api/me/eligibility", { birthDate: $("ck-birth")?.value, country: $("ck-country").value, region: $("ck-region").value });
+    D.check = r.check;
+    if (r.check) return checkForm(); // too young, or not open there
+    closeQuiz(); await refresh();
+    toast(`You're in${D.me ? `: ${fmt(D.me.coins)} coins in your wallet` : ""}`);
+    joinPending();
+  } catch (e) { $("ck-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; $("ck-btn").disabled = false; }
 }
 async function signOut() {
   await act(async () => { await api("/api/auth/logout", {}); try { posthog.reset(); } catch (e) {} identified = null; toast("Signed out"); await refresh(); });
@@ -583,6 +629,8 @@ function retryFinish() { if (QZ && !QZ.moving) { QZ.moving = true; return finish
 // Server sends the top 20 (plus your row if lower). Demo players show where scores sit but have no rank and win nothing.
 // A prize is coins, a reward (e.g. "Free AirPods"), or both.
 const prizeText = (p) => [p.coins ? `${fmt(p.coins)} coins` : "", esc(String(p.note || "").replace(/^[\s+]+/, ""))].filter(Boolean).join(" + ") || "—"; // older notes began with "+"
+// How far a won goodie has got, as the brand filled it in (admin → Winners). sentAt is a plain date, "YYYY-MM-DD".
+const goodieText = (g) => ({ sent: `📦 Sent${g.sentAt ? " " + onDate(g.sentAt + "T00:00:00") : ""}`, delivered: "✓ Delivered", problem: "Delayed" })[g.status] || "To be sent";
 const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
 function boardTable(rows, live = true) {
   if (!rows.length) return '<p class="mut">No players yet. Join and be the first on the board!</p>';
@@ -621,17 +669,22 @@ function reviewOffer(type, live, me, paused, atLimit) {
 function render() {
   if (!D) return;
   $("pausednote").innerHTML = D.brand.paused ? `<div class="banner">⏸️ <b>${esc(D.brand.name)}'s League is paused for now.</b> You can look around; joining, quizzes and earning are off until it's back. Your points and coins are safe.</div>` : "";
+  // A player whose state or country was closed after they started: they keep what they have.
+  if (D.check && D.me) $("pausednote").innerHTML += `<div class="banner">📍 <b>This League isn't open for ${esc(D.check.place)} right now.</b> You keep your coins, coupons and the contests you've joined, but you can't join or earn more. <button class="btn ghost sm" onclick="checkForm()">I've moved</button></div>`;
   $("brandname").textContent = D.brand.name; $("maxc").textContent = D.maxActiveContests;
   applyBrand(D.brand);
   const me = D.me;
   $("uname").textContent = me ? me.name : "Guest";
-  $("usub").textContent = me ? `${liveJoined()}/${D.maxActiveContests} live contests joined` : "Not signed in";
+  $("usub").textContent = me ? `${liveJoined()}/${D.maxActiveContests} live contests joined` : D.check ? "Signed in, not playing yet" : "Not signed in";
   $("bal").textContent = fmt(me ? me.coins : 0);
-  $("switchbtn").textContent = me ? "Sign out" : "Sign in";
+  $("switchbtn").textContent = me || D.check ? "Sign out" : "Sign in";
   $("namebtn").style.display = me ? "inline-block" : "none";
   $("namebtn").textContent = me && /^Player \d+$/.test(me.name) ? "Pick a name" : "Edit name"; // the app's own "Player 12345" name
   $("adminlink").style.display = me && me.isAdmin ? "block" : "none";
   $("needreg").style.display = me ? "none" : "block";
+  $("needreg").innerHTML = !D.check ? `<div class="row"><span>Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="signIn()">Sign in</button></div>`
+    : D.check.status === "needed" ? `<div class="row"><span>Two quick questions, then you can play. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="checkForm()">Continue</button></div>`
+    : `<div class="row"><span>${esc(D.check.message)}</span>${D.check.status === "closed" ? '<button class="btn ghost" onclick="checkForm()">Details</button>' : ""}</div>`;
   renderNewHere(); renderHelp();
   $("gamesnav").style.display = D.games?.length ? "" : "none";
   if (!GM) renderGames();
@@ -667,7 +720,7 @@ function render() {
     const tabs = [["prizes", "🎁 Prizes"], ["leaderboard", "📊 Leaderboard"], ["scoring", "⭐ Scoring"], ["howto", "❓ How to Play"]];
     $("d-tabs").innerHTML = tabs.map(([k, l]) => `<button class="${detailTab === k ? "on" : ""}" onclick="detailTab='${k}';render()">${l}</button>`).join("");
     let body = "";
-    if (detailTab === "prizes") body = `<div class="card">${c.prizes.map((p, i) => { const from = i ? c.prizes[i - 1].upTo + 1 : 1; return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${from === p.upTo ? ["🥇 1st", "🥈 2nd", "🥉 3rd"][p.upTo - 1] || `#${p.upTo}` : `#${from}–${p.upTo}`}</span><span class="price">${prizeText(p)}</span></div>`; }).join("")}<p class="note">Prizes are paid when the contest ends: coins go to your wallet, rewards (coupons, products) appear in My Coupons with a code.</p></div>`;
+    if (detailTab === "prizes") body = `<div class="card">${c.prizes.map((p, i) => { const from = i ? c.prizes[i - 1].upTo + 1 : 1; return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${from === p.upTo ? ["🥇 1st", "🥈 2nd", "🥉 3rd"][p.upTo - 1] || `#${p.upTo}` : `#${from}–${p.upTo}`}</span><span class="price">${prizeText(p)}</span></div>`; }).join("")}<p class="note">Prizes are paid when the contest ends: coins go to your wallet, rewards (coupons, products) appear in My Coupons with a code.${c.prizes.some((p) => p.kind === "goodie") ? ` ${esc(D.brand.name)} sends goodies itself and contacts winners by email.` : ""}</p></div>`;
     if (detailTab === "leaderboard") body = `<div class="card">${c.status === "live"
       ? `<p class="mut" style="margin-top:0">📊 <b>Current standings</b>: ranks change until the contest ends in ${timeLeft(c)}. Prizes are paid only then, to the final top ranks.</p>`
       : `<p style="margin-top:0">🏁 <b>Final results</b>: this contest ended ${new Date(c.endedAt || c.endsAt).toLocaleDateString()} and prizes were paid.</p>`}${boardTable(c.leaderboard, c.status === "live")}</div>`;
@@ -751,7 +804,7 @@ function render() {
   // Wallet & coupons
   $("wbal").textContent = fmt(me ? me.coins : 0); $("wearn").textContent = "+" + fmt(me ? me.stats.coinsEarned : 0); $("wspent").textContent = "−" + fmt(me ? me.stats.coinsSpent : 0);
   $("hist").innerHTML = me && me.history.length ? `<table><tr><th>Activity</th><th>Coins</th></tr>${me.history.map((h) => `<tr><td>${esc(h.what)}</td><td class="${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : ""}${fmt(h.coins)}</td></tr>`).join("")}</table>` : '<span class="mut">No activity yet</span>';
-  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop' + (D.brand.pilotSafe ? " or win a contest prize" : ", win a contest prize or win one in Games") + ' to get a coupon.</span>';
+  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : c.goodie ? `<td>${goodieText(c.goodie)}</td>` : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop' + (D.brand.pilotSafe ? " or win a contest prize" : ", win a contest prize or win one in Games") + ' to get a coupon.</span>';
 }
 
 // ---------- My Profile (Build 5) ----------
@@ -1067,9 +1120,9 @@ function renderHelp() {
     const scores = ex ? Object.keys(ICON).filter((k) => (ex.scoring[k] || 0) > 0) : [];
     const mini = ex ? `<div class="mini"><div class="row"><span class="wtag">${esc(entryText(ex))}</span><span>⏳ ${timeLeft(ex)} left</span></div>
       <div style="margin-top:6px">Scores: <span class="icons">${scores.map((k) => `<span title="${esc(D.actions[k] || k)}">${ICON[k]}</span>`).join("") || "—"}</span></div>
-      <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${fmt(p.coins)}`; }).join(" · ")} coins</div></div>` : "";
+      <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${prizeText(p)}`; }).join(" · ")}</div></div>` : "";
     return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${safe && m.safeHow || m.how}</p>${mini}
-      ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${fmt(c.prizes[0].coins)} coins${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
+      ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${prizeText(c.prizes[0])}${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
    <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"} · 📺 sponsored ad · 🔥 daily streak</p><div class="steps">
     <div class="step"><b>🧠 AI trivia quiz</b><p>5 fresh questions per play: brand, industry and general knowledge.</p></div>
     <div class="step"><b>⭐ Product actions</b><p>${safe ? "Reviews and ratings" : "Reviews, photos, ratings, referrals and purchases"} in the Rewards Shop.</p></div>
@@ -1112,7 +1165,12 @@ function openFromHash() {
   if (id && C(id)) openC(id);
 }
 addEventListener("hashchange", () => { if (D) openFromHash(); });
-refresh().then(openFromHash).catch((e) => /League not found/.test(e.message)
+refresh().then(() => {
+  openFromHash();
+  // Arrived signed in (e.g. from the store) without the check: ask now, once per tab.
+  let later = false; try { later = sessionStorage.getItem("crx_check_later") === "1"; } catch (e) {}
+  if (D.check?.status === "needed" && !D.me && !later) checkForm();
+}).catch((e) => /League not found/.test(e.message)
   ? (document.querySelector("main").innerHTML = `<div class="card" style="max-width:460px;margin:60px auto;text-align:center"><h1>League not found</h1><p class="mut">There's no League at this address. Check the link, or ask the store for it.</p></div>`)
   : toast("Can't reach the server: " + e.message, true));
 startLive();

@@ -70,6 +70,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
   <button data-s="games" onclick="go('games')">🎰 Games</button>
   <button data-s="ads" onclick="go('ads')">📺 Ads</button>
   <button data-s="reports" onclick="go('reports')">📈 Reports</button>
+  <button data-s="winners" onclick="go('winners')">🏆 Winners</button>
   <button data-s="players" onclick="go('players')">👥 Players</button>
   <button data-s="reviews" onclick="go('reviews')">✍️ Reviews</button>
   <button data-s="products" onclick="go('products')">🛍️ Brand & products</button>
@@ -111,6 +112,13 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div id="adform"></div>
  <div class="card" id="adtable"></div>
  <p class="note">Ad network campaigns are <b>simulated</b>: no real ad network is connected yet, so revenue is an estimate (completed views × the eCPM you enter ÷ 1,000). Your own ads earn no network revenue; they promote your products. Images and videos are linked by https address (file upload to a storage service comes with the plug-in version).</p>
+</section>
+
+<section class="screen" id="s-winners">
+ <div class="row"><div><h1>🏆 Winners</h1><p class="mut">Everyone who won a prize in an ended contest. Coins are paid and coupons handed out by themselves. Goodies are yours to send: fill in how each one is going, and the winner sees it in My Coupons.</p></div><button class="btn ghost" id="wn-export" onclick="exportWinners()">Export CSV</button></div>
+ <div class="kpis" id="wn-kpis"></div>
+ <div class="card" id="wn-table"></div>
+ <p class="mut">To send a goodie, email the winner and ask where to post it. Keep their address out of the note: League doesn't need it. The note is for your team only.</p>
 </section>
 
 <section class="screen" id="s-reports">
@@ -417,6 +425,7 @@ async function go(s) {
   await refresh();
   if (s === "dev") renderDev();
   if (s === "games") loadGames();
+  if (s === "winners") loadWinners();
 }
 
 const EVENT_TEXT = {
@@ -425,6 +434,7 @@ const EVENT_TEXT = {
   quiz_started: (e) => `${e.user} started quiz play ${e.play} in ${cname(e.contestId)}${e.source === "pool" ? " (instant, from pool)" : ""}`, quiz_answer: (e) => `${e.user} answered a quiz question (${e.correct ? "right" : "wrong"})`,
   quiz_completed: (e) => `${e.user} finished a quiz: ${e.correct}/${e.total} → +${e.points} pts`, redeemed: (e) => `${e.user} redeemed an item for ${e.coins} coins`,
   prize_paid: (e) => `${e.user} won ${[e.coins ? e.coins + " coins" : "", e.note || ""].filter(Boolean).join(" + ")} (#${e.rank} in ${cname(e.contestId)})`, contest_launched: (e) => `Contest launched: ${cname(e.contestId)}`,
+  goodie_updated: (e) => `Goodie for #${e.rank} in ${cname(e.contestId)}: ${{ to_send: "to send", sent: "sent", delivered: "delivered", problem: "problem" }[e.status] || e.status}`,
   contest_updated: (e) => `Contest updated: ${cname(e.contestId)}`, contest_ended: (e) => `Contest ended${e.how === "auto" ? " automatically at its end date" : ""}: ${cname(e.contestId)}`,
   signed_in: (e) => `${e.user} signed in${e.how === "password" ? " (admin password)" : ""}`, checkin: (e) => `${e.user} checked in: day ${e.day} streak${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`, admin_login_failed: () => "Failed admin sign-in attempt",
   brand_updated: (e) => `Brand profile updated (${e.facts} facts)`, product_added: (e) => `Product added: ${e.item}`, product_updated: (e) => `Product updated: ${e.item}`, product_removed: (e) => `Product removed: ${e.item}`,
@@ -500,21 +510,63 @@ async function deleteReview(id) {
   try { await api("/api/admin/reviews/delete", { id }); toast("Review deleted"); await refresh(); }
   catch (e) { toast(e.message, true); }
 }
-function reviewsCsv(reviews) {
-  // Quote multiline fields and keep spreadsheet apps from interpreting user text as a formula.
+// Quote multiline fields and keep spreadsheet apps from interpreting user text as a formula.
+function toCsv(rows) {
   const cell = (s) => `"${(/^[\s\x00-\x1f]*[=+\-@\t\r\n]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`;
-  const rows = [["Product", "Review", "Date (UTC)", "Reviewer received contest points"],
-    ...reviews.map((r) => [r.productName, r.text, new Date(r.createdAt).toISOString(), r.earnedPoints ? "Yes" : "No"])];
   return rows.map((row) => row.map(cell).join(",")).join("\r\n");
 }
-function exportReviews(reviews) {
+function reviewsCsv(reviews) {
+  return toCsv([["Product", "Review", "Date (UTC)", "Reviewer received contest points"],
+    ...reviews.map((r) => [r.productName, r.text, new Date(r.createdAt).toISOString(), r.earnedPoints ? "Yes" : "No"])]);
+}
+function exportReviews(reviews) { downloadCsv(reviewsCsv(reviews), "reviews"); }
+function downloadCsv(csv, name) {
   const link = document.createElement("a");
   // The UTF-8 marker keeps multilingual reviews readable when opened directly in Excel.
-  link.href = URL.createObjectURL(new Blob(["\uFEFF", reviewsCsv(reviews)], { type: "text/csv;charset=utf-8" }));
-  link.download = `reviews-${O.brand.id}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+  link.download = `${name}-${O.brand.id}-${new Date().toISOString().slice(0, 10)}.csv`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
+
+// ---------- Winners (Dec 26): what each winner won and, for goodies, how far sending it has got ----------
+let WN = null;
+const WIN_KIND = { goodie: "🎁 Goodie", coupon: "🎟️ Coupon" }, WIN_STATUS = { paid: "Paid", issued: "Coupon given", used: "Coupon used" };
+const winPrize = (w) => [w.coins ? `${fmt(w.coins)} coins` : "", w.reward].filter(Boolean).join(" + ");
+const winStatus = (w) => WIN_STATUS[w.status] || WN.statuses[w.status] || w.status;
+async function loadWinners() {
+  try { WN = await api("/api/admin/winners"); renderWinners(); } catch (e) { $("wn-table").innerHTML = `<p class="mut">${esc(e.message)}</p>`; }
+}
+function renderWinners() {
+  const W = WN.winners, n = (s) => W.filter((w) => w.kind === "goodie" && w.status === s).length, k = (l, v) => `<div class="kpi"><small>${l}</small><b>${fmt(v)}</b></div>`;
+  $("wn-kpis").innerHTML = k("Winners", W.length) + k("Goodies to send", n("to_send")) + k("Sent", n("sent")) + k("Delivered", n("delivered")) + k("Problems", n("problem"));
+  $("wn-export").disabled = !W.length;
+  $("wn-table").innerHTML = W.length ? `<div style="overflow-x:auto"><table><tr><th>Contest</th><th>Winner</th><th>Lives in</th><th>Prize</th><th>Status</th><th>Date sent</th><th>Note (your team only)</th><th></th></tr>${W.map((w, i) => `<tr>
+    <td><b>${esc(w.contest)}</b><br><small class="mut">#${w.rank}${w.endedAt ? ` · ended ${new Date(w.endedAt).toLocaleDateString()}` : ""}</small></td>
+    <td>${esc(w.name)}<br><small class="mut">${esc(w.email || "no email")}</small></td><td>${esc(w.place) || '<span class="mut">not asked</span>'}</td>
+    <td>${esc(winPrize(w))}<br><small class="mut">${WIN_KIND[w.kind] || "🪙 Coins"}${w.code ? ` · <code>${esc(w.code)}</code>` : ""}</small></td>
+    ${w.kind === "goodie" ? `<td><select id="wn-s-${i}" aria-label="Status">${Object.entries(WN.statuses).map(([v, l]) => `<option value="${v}"${w.status === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></td>
+      <td><input id="wn-d-${i}" type="date" aria-label="Date sent" max="${esc(WN.today)}" value="${esc(w.sentAt || "")}"></td>
+      <td><input id="wn-n-${i}" aria-label="Note" maxlength="200" value="${esc(w.staffNote)}" style="min-width:160px"></td><td><button class="btn" style="padding:5px 9px" onclick="saveWinner(${i}, this)">Save</button></td>`
+      : `<td><span class="pill">${esc(winStatus(w))}</span></td><td class="mut">—</td><td></td><td></td>`}</tr>`).join("")}</table></div>` : '<p class="mut">No winners yet. They show here when a contest ends.</p>';
+}
+async function saveWinner(i, btn) {
+  const w = WN.winners[i], body = { contestId: w.contestId, rank: w.rank, status: $("wn-s-" + i).value, sentAt: $("wn-d-" + i).value, staffNote: $("wn-n-" + i).value };
+  btn.disabled = true;
+  try {
+    await api("/api/admin/winners/update", body);
+    // Only this row is taken from the answer: what is being typed in the other rows stays.
+    const now = (await api("/api/admin/winners")).winners.find((x) => x.contestId === w.contestId && x.rank === w.rank);
+    if (now) { WN.winners[i] = now; $("wn-s-" + i).value = now.status; $("wn-d-" + i).value = now.sentAt || ""; $("wn-n-" + i).value = now.staffNote; }
+    toast("Saved");
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+}
+function winnersCsv(winners) {
+  return toCsv([["Contest", "Ended (UTC)", "Rank", "Winner", "Email", "Lives in", "Coins", "Reward", "Type", "Code", "Status", "Date sent", "Note"],
+    ...winners.map((w) => [w.contest, w.endedAt ? new Date(w.endedAt).toISOString() : "", String(w.rank), w.name, w.email, w.place, String(w.coins), w.reward, w.kind || "coins", w.code || "", winStatus(w), w.sentAt || "", w.staffNote])]);
+}
+function exportWinners() { downloadCsv(winnersCsv(WN.winners), "winners"); }
 
 const KIND_LABEL = { quiz: "🧠 Quiz", streak: "🔥 Login streak", review: "✍️ Text review", photo: "📷 Photo review", rating: "⭐ Star rating", referral: "👥 Referral", purchase: "🛒 Coupon purchase", ad: "📺 Ad watched", other: "Other" };
 function renderReports() {
@@ -647,8 +699,9 @@ function contestForm(c) {
     <label>Difficulty<select id="f-q-diff">${O.difficulties.map((d) => `<option ${c.quiz.difficulty === d ? "selected" : ""}>${d}</option>`).join("")}</select></label>
     <label>Questions per play<input id="f-q-n" type="number" min="3" max="10" value="${c.quiz.questions}"></label>
     <label>Max plays per player<input id="f-q-plays" type="number" min="1" max="20" value="${c.quiz.maxPlays}"></label></div></fieldset>
-   <fieldset><legend>Prizes (coins, paid by rank when the contest ends)</legend>
-    ${prizes.map((p, i) => `<div class="grid"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Extra (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" placeholder="e.g. + Hamper"></label></div>`).join("")}
+   <fieldset><legend>Prizes (paid by rank when the contest ends)</legend>
+    <p class="mut" style="margin:0 0 8px">Each prize is coins, a reward, or both. A coupon is a code used at your store; a goodie is something you send (see Winners).${O.brand.demo ? "" : " Never cash, cash cards or money transfers."}</p>
+    ${prizes.map((p, i) => `<div class="grid"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Reward (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" maxlength="60" placeholder="e.g. Gift hamper"></label><label>Reward type<select id="f-p-k-${i}"><option value="">${O.brand.demo ? "Not set" : "Choose…"}</option>${[["coupon", "Coupon"], ["goodie", "Goodie"]].map(([v, l]) => `<option value="${v}"${p.kind === v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>`).join("")}
    </fieldset>
    <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn">${isNew ? "Launch contest" : "Save changes"}</button><button type="button" class="btn ghost" onclick="closeContestForm()">Cancel</button></div>
   </form></div>`;
@@ -668,7 +721,7 @@ async function saveContest(ev) {
     entry: { type: v("f-entry"), fee: v("f-fee") },
     scoring: Object.fromEntries(Object.keys(O.actions).map((k) => [k, v("f-s-" + k)])),
     quiz: { enabled: $("f-q-on").checked, topic: v("f-q-topic"), difficulty: v("f-q-diff"), questions: v("f-q-n"), maxPlays: v("f-q-plays") },
-    prizes: [0, 1, 2, 3, 4].map((i) => ({ upTo: v("f-p-up-" + i), coins: v("f-p-c-" + i), note: v("f-p-n-" + i) })).filter((p) => p.upTo),
+    prizes: [0, 1, 2, 3, 4].map((i) => ({ upTo: v("f-p-up-" + i), coins: v("f-p-c-" + i), note: v("f-p-n-" + i), kind: v("f-p-k-" + i) })).filter((p) => p.upTo),
   };
   try { await api("/api/admin/contest", body); toast(body.id ? "Contest updated" : "Contest launched — it's live in the player app"); closeContestForm(true); } catch (e) { toast(e.message, true); }
 }

@@ -18,6 +18,8 @@ import { cleanText } from "./lib/text.js";
 import * as auth from "./lib/auth.js";
 import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
+import { PRIZE_KINDS, GOODIE_STATUSES, prizeKind, isMoney } from "./lib/prizes.js";
+import { COUNTRIES, OTHER, readPlace, placeName, minAge, isOpen, excludableName, ageOn } from "./lib/places.js";
 import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "./lib/games.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -168,6 +170,7 @@ function seed() {
       },
     ],
     version: 18,
+    excludedPlaces: {}, // "US-NJ" or "IN" -> { at, by, reason } (Dec 26)
     brandAdmins: {}, // email -> { brands: [ids], passwordHash?, invitedAt, invitedBy } (Dec 10)
     pools: {},
     users: {},
@@ -218,6 +221,7 @@ async function load() {
   db.sessions ??= {};
   db.reviews ??= {};
   db.pools ??= {}; // contestId -> ready-made quiz sets (see "Question pools")
+  db.excludedPlaces ??= {}; // "US-NJ" or "IN" -> { at, by, reason }: closed for every client brand (set in /super)
   // v5 (Build 4): login streaks. Existing contests score the streak (5 = sheet values), except quiz-only contests.
   if ((db.version || 0) < 5) {
     for (const c of db.contests) c.scoring.streak ??= c.id === "trivia" ? 0 : 5;
@@ -587,6 +591,47 @@ const scoringFor = (B, scoring) => isPilotSafe(B) ? { ...scoring, ...Object.from
 const scoringOf = (c) => scoringFor(brandOf(c), c.scoring); // what the contest really scores now: use this, not c.scoring
 const adAllowed = (B, ad) => !(isPilotSafe(B) && ad.source === "network");
 const shopFor = (B) => isPilotSafe(B) ? B.shop.filter((i) => !i.grantsPass) : B.shop;
+// ---- Age and place check at client brands (pilot batch 2, Dec 26; lib/places.js has the ages and places) ----
+// A client brand is any brand that isn't one of our demos, whether or not pilot-safe mode is on. A shopper answers once per
+// brand: date of birth, country, state. Until then nothing opens there: no wallet, no welcome coins, no player.registered
+// event. The birth date is used once and never stored; kept is u.checks[brandId] = { ok, at, country, region, placeAt }.
+// Under age: refused at every client brand (u.tooYoung), with no second try. Each brand asks again even if another brand
+// already did: a store can open a session for any email, so skipping the question would show that shopper plays elsewhere.
+const isClientBrand = (B) => !DEMO_BRANDS.has(B.id);
+const PLACE_CHANGE_MS = 30 * 86_400_000; // a place can be changed once in 30 days: people move, but it isn't a way round a closed state
+const excludedCodes = () => Object.keys(db.excludedPlaces);
+// Why this shopper can't play here, or null when they can.
+// needed: not answered yet; refused: under age; closed: their place isn't open (now).
+function checkStatus(u, B) {
+  if (!u || !isClientBrand(B)) return null;
+  const k = Object.hasOwn(u.checks || {}, B.id) ? u.checks[B.id] : null;
+  if (!k) return "needed";
+  if (!k.ok || u.tooYoung) return "refused";
+  return isOpen(k, excludedCodes()) ? null : "closed";
+}
+const CHECK_MESSAGES = {
+  needed: "Answer the two questions about your age and where you live first",
+  refused: "Sorry, you can't take part in this League.",
+  closed: "This League isn't open where you live right now.",
+};
+// Refuses a player action at B. walletOk: allowed with a wallet even when their place has closed since (spending coins,
+// changing a name): they keep what they have, but can't join or earn more.
+function refuseUnchecked(u, B, { walletOk = false } = {}) {
+  const status = checkStatus(u, B);
+  if (status && !(walletOk && status === "closed" && u.wallets?.[B.id])) fail(403, CHECK_MESSAGES[status]);
+}
+// What the page shows about it. A player whose place closed later still sees their own coins and coupons (me is sent too).
+function checkView(u, B) {
+  const status = checkStatus(u, B);
+  if (!status) return null;
+  const k = u.checks?.[B.id];
+  return { status, message: CHECK_MESSAGES[status],
+    ...(status === "closed" ? { place: placeName(k), changeFrom: k.placeAt + PLACE_CHANGE_MS } : {}),
+    ...(status === "refused" ? {} : { countries: Object.entries(COUNTRIES).map(([code, c]) => ({ code, name: c.name, regions: c.regions })), other: OTHER }) };
+}
+// The signed-in player as this brand's page may show them: null until they pass the check (or have a wallet from before).
+const playerHere = (u, B) => { const status = checkStatus(u, B); return !status || (status === "closed" && u.wallets?.[B.id]) ? u : null; };
+
 // A product's review, rating and purchase counts. Own entries only: a product id such as "constructor" must never read a
 // built-in JavaScript value (B2-10); a product without counts yet has none.
 const statsOf = (B, id) => (Object.hasOwn(B.productStats, id) ? B.productStats[id] : { reviews: 0, ratings: [], purchases: 0 });
@@ -606,7 +651,10 @@ const cleanTheme = (t = {}) => ({
 function walletOf(u, B, ext) {
   u.wallets ??= {};
   if (!u.wallets[B.id]) {
+    refuseUnchecked(u, B); // no wallet at a client brand before the age and place check, whichever route asks
     markUser(u);
+    // The store's ids that waited for the check (see applyExt) go on the new wallet, before its first event.
+    if (!ext && u.heldExt?.[B.id]) { const held = u.heldExt[B.id]; delete u.heldExt[B.id]; return applyExt(u, B, held); }
     u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [], openedAt: Date.now(), ...(ext ? { ext } : {}) };
     indexUser(u);
     moveCoins(u, B, WELCOME_COINS, "welcome", "Welcome bonus");
@@ -965,14 +1013,15 @@ function endContest(c, how = "manual") {
     if (!p.user || !(p.prize?.coins || p.prize?.note)) continue;
     const u = db.users[p.user], W = walletOf(u, brandOf(c));
     markUser(u);
-    const coins = p.prize.coins || 0, note = prizeNote(p.prize.note);
+    const coins = p.prize.coins || 0, note = prizeNote(p.prize.note), kind = prizeKind({ note, kind: p.prize.kind });
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
     const code = note ? newCouponCode(brandOf(c), "WIN") : null;
-    if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued" });
+    if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued", ...(kind === "goodie" ? { goodie: { status: "to_send", sentAt: null } } : {}) });
     if (coins) moveCoins(u, brandOf(c), coins, "prize", `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, c.id);
     else W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name} ${note}`, coins: 0 });
-    log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code });
-    paid.push({ name: publicName(u), rank: p.rank, coins, note, user: u.key, code });
+    log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code, ...(kind ? { kind } : {}) });
+    const at = u.checks?.[c.brandId]; // where they said they live, as it was when they won (client brands only)
+    paid.push({ name: publicName(u), rank: p.rank, coins, note, user: u.key, code, ...(kind ? { kind } : {}), ...(at?.country ? { place: { country: at.country, region: at.region } } : {}) });
   }
   c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
   touchBoard(c);
@@ -1030,7 +1079,7 @@ function publicEvent(B, ev) {
   if (ev.type === "contest.ended") {
     const c = db.contests.find((x) => x.id === ev.data.contestId);
     data = { contestId: c?.id, name: c?.name, endedAt: c?.endedAt, how: ev.data.how,
-      winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note || "", code: w.code || null, player: publicPlayer(B, w.user) })) };
+      winners: (c?.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note || "", kind: prizeKind(w), code: w.code || null, player: publicPlayer(B, w.user) })) };
   }
   return { id: `evt_${ev.seq}`, seq: ev.seq, type: ev.type, created: ev.t, brandId: B.id, brandExternalId: B.externalId || null, player: publicPlayer(B, ev.user), context: ev.ext || null, data };
 }
@@ -1070,8 +1119,15 @@ const extView = ({ externalId, vendorId, adminId, metadata }) => ({ externalId: 
 // later sign-in with only a vendorId never erases the externalId that purchases are matched by. metadata is replaced
 // as a whole ({} clears it). An externalId that another of this brand's players got in the meantime stays with them;
 // this player keeps the id they had (the rest is still applied).
+// Before the age and place check (client brands) the ids wait in u.heldExt: no wallet opens, and the brand isn't told.
 function applyExt(u, B, ext) {
   ext = { ...ext };
+  if (!u.wallets?.[B.id] && checkStatus(u, B)) {
+    if (checkStatus(u, B) === "refused") return null;
+    markUser(u);
+    (u.heldExt ??= {})[B.id] = { ...u.heldExt[B.id], ...ext };
+    return null;
+  }
   if (ext.externalId) { const other = userByExternalId(B, ext.externalId); if (other && other.key !== u.key) { delete ext.externalId; log("ext_conflict", { brandId: B.id }); } }
   if (!Object.keys(ext).length) return walletOf(u, B);
   const W = u.wallets?.[B.id];
@@ -1165,7 +1221,7 @@ function brandShopper(B, b, order = ["playerId", "externalId", "email"]) {
   else { email = auth.normalizeEmail(b.email) || fail(400, "email must be a valid email address"); u = userByEmail(email); }
   return { u: u?.wallets?.[B.id] ? u : null, by, email };
 }
-const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: scoringOf(c), winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note })) : undefined });
+const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: scoringOf(c), winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note, kind: prizeKind(w) })) : undefined });
 const v1Routes = {
   // externalId: the client's own id for this brand (vendor id), set by Credexon staff in /super; null when not set.
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
@@ -1343,7 +1399,7 @@ const routes = {
     ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
 
   "GET /api/state": (q, b, ctx) => {
-    const me = ctx.user || null, B = ctx.brand;
+    const B = ctx.brand, check = checkView(ctx.user, B), me = playerHere(ctx.user, B);
     closeOldQuizzes(me);
     return {
       brand: brandView(B),
@@ -1360,6 +1416,7 @@ const routes = {
       }),
       shop: shopFor(B),
       me: publicUser(me, B),
+      check, // signed in, but the age and place check isn't passed (or their place has closed); null otherwise
       games: publicGames(B, me),
       general: generalLeaderboard(me, B),
     };
@@ -1533,8 +1590,37 @@ const routes = {
     return { ok: true };
   },
 
+  // The age and place check (see checkStatus), and later a change of place. { birthDate: "YYYY-MM-DD", country, region }
+  // for the check; { country, region } to change place. The birth date is read here and never stored or logged. A date
+  // or place that isn't valid is a plain error and costs nothing; a real date that is too young is final.
+  "POST /api/me/eligibility": (_, b, ctx) => {
+    const u = requireUser(ctx), B = ctx.brand;
+    limit(`eligibility:${u.key}`, 20, 60_000);
+    if (!isClientBrand(B)) fail(400, "This League doesn't ask for that");
+    const status = checkStatus(u, B);
+    if (status === "refused") fail(403, CHECK_MESSAGES.refused);
+    const place = readPlace(b.country, b.region) || fail(400, "Pick your country and state");
+    const now = Date.now(), k = u.checks?.[B.id];
+    if (k) {
+      if (k.country !== place.country || k.region !== place.region) {
+        if (now < k.placeAt + PLACE_CHANGE_MS) fail(400, `You can change where you live once every 30 days. Next change: ${dayIn(B.timeZone, k.placeAt + PLACE_CHANGE_MS)}`);
+        Object.assign(k, place, { placeAt: now });
+      }
+    } else {
+      const age = ageOn(b.birthDate, dayIn(B.timeZone)) ?? fail(400, "Enter your date of birth");
+      const ok = age >= minAge(place.country) && !u.tooYoung;
+      if (!ok) { u.tooYoung ??= now; delete u.heldExt; }
+      (u.checks ??= {})[B.id] = ok ? { ok, at: now, ...place, placeAt: now } : { ok, at: now };
+      log("age_checked", { ok }); // a count only: with a brand or a player, the brand's admins would see who was refused
+    }
+    save();
+    const me = playerHere(u, B); // opens the wallet, now that the check is passed
+    return { check: checkView(u, B), me: publicUser(me, B) };
+  },
+
   "POST /api/profile": (_, b, ctx) => {
     const u = requireUser(ctx);
+    refuseUnchecked(u, ctx.brand, { walletOk: true });
     const name = cleanText(String(b.name || "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim(), 24); // whole letters only (B3-1)
     if (name.length < 2) fail(400, "Pick a name of 2–24 letters or numbers");
     if (/^player\s*\d+$/i.test(name)) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
@@ -1553,6 +1639,7 @@ const routes = {
   "POST /api/join": (_, b, ctx) => {
     const u = requireUser(ctx), c = playerContest(ctx, b.contestId), B = brandOf(c);
     refusePaused(B); // the contest's brand, whatever brand the page named
+    refuseUnchecked(u, B);
     const W = walletOf(u, B);
     if (!isLive(c)) fail(400, "This contest has ended");
     if (u.joined[c.id]) return publicUser(u, B);
@@ -1582,6 +1669,7 @@ const routes = {
   // Rewards Shop "Earn" actions: points go to every joined live contest that scores this action.
   "POST /api/action": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
+    refuseUnchecked(u, B);
     limit(`action:${u.key}`, 30, 60_000);
     const type = b.type;
     if (!["review", "photo", "rating", "referral", "purchase"].includes(type)) fail(400, "Unknown action");
@@ -1653,7 +1741,7 @@ const routes = {
     if (open) { if (showNextQuestion(open)) save(); return { ...quizView(u, c, open), resumed: true }; } // the page shows the next question now
     // A paused brand starts no new quiz (the contest's brand, whatever brand the page named). Resuming one above still
     // works, so a started quiz can be finished during a pause (B1-11); that's why this route isn't in PAUSED_BLOCKS.
-    refusePaused(brandOf(c));
+    refusePaused(brandOf(c)); refuseUnchecked(u, brandOf(c));
     const job = startQuiz(u, c, ctx);
     quizStarting.set(key, job);
     try { return await job; } finally { quizStarting.delete(key); }
@@ -1705,7 +1793,9 @@ const routes = {
   // Daily check-in for the login streak. The player app calls it once when a signed-in player opens it.
   // Streak points go to every joined live contest that scores the streak (like Rewards Shop actions).
   "POST /api/checkin": (_, b, ctx) => {
-    const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B), st = W.streak;
+    const u = requireUser(ctx), B = ctx.brand;
+    refuseUnchecked(u, B);
+    const W = walletOf(u, B), st = W.streak;
     const today = dayIn(B.timeZone), yesterday = dayBefore(today);
     if (st.last === today) return { already: true, day: st.day, credited: [], me: publicUser(u, B) };
     st.day = st.last === yesterday ? (st.day % 7) + 1 : 1;
@@ -1725,7 +1815,9 @@ const routes = {
 
   // ----- Ads: serve → play → (click) → complete. Points only after the full length has passed since "play". -----
   "POST /api/ads/start": (_, b, ctx) => {
-    const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B);
+    const u = requireUser(ctx), B = ctx.brand;
+    refuseUnchecked(u, B);
+    const W = walletOf(u, B);
     limit(`ads:${u.key}`, 30, 60_000);
     const today = dayIn(B.timeZone);
     if (W.ads?.day === today && W.ads.count >= AD_DAILY_CAP) fail(400, `You've watched ${AD_DAILY_CAP} ads today. Come back tomorrow!`);
@@ -1764,7 +1856,9 @@ const routes = {
     if (v.user !== u.key) fail(403, "This isn't your ad view");
     checkScope(ctx, v.brandId);
     if (v.done) fail(400, "Points for this ad were already added");
-    const B = brandById(v.brandId), W = walletOf(u, B);
+    const B = brandById(v.brandId);
+    refuseUnchecked(u, B);
+    const W = walletOf(u, B);
     refusePaused(B); // an ad started before the brand was paused earns nothing during the pause (B1-11)
     const ad = B.ads.find((a) => a.id === v.adId) || fail(404, "Ad not found");
     if (!adAllowed(B, ad)) fail(400, "This ad doesn't earn points here"); // pilot-safe mode came on while it played
@@ -1816,7 +1910,9 @@ const routes = {
   },
 
   "POST /api/redeem": (_, b, ctx) => {
-    const u = requireUser(ctx), B = ctx.brand, W = walletOf(u, B);
+    const u = requireUser(ctx), B = ctx.brand;
+    refuseUnchecked(u, B, { walletOk: true }); // coins already earned can still be spent when a place closes
+    const W = walletOf(u, B);
     const item = B.shop.find((x) => x.id === b.itemId) || fail(404, "Item not found");
     // The page sends a new requestId with each tap. The same one again (a double tap, or a request the browser sent
     // twice) answers with the coupon it already bought and takes no coins (B1-5).
@@ -2155,6 +2251,22 @@ const superRoutes = {
     save();
     return { ok: true, pilotSafe: isPilotSafe(B) };
   },
+  // Places closed for every client brand at once (batch 2), e.g. a state the lawyer asks to leave out. Every change needs a
+  // reason. Players there keep their coins, coupons and joined contests, but can't join or earn more.
+  "GET /api/super/places": () => ({
+    countries: Object.entries(COUNTRIES).map(([code, c]) => ({ code, name: c.name, minAge: c.minAge, regions: c.regions })),
+    excluded: Object.entries(db.excludedPlaces).map(([code, x]) => ({ code, name: excludableName(code) || code, at: x.at, reason: x.reason })).sort((a, b) => a.name.localeCompare(b.name)),
+  }),
+  "POST /api/super/places": (_, b, ctx) => {
+    const code = String(b.code || ""), name = excludableName(code) || fail(400, "Pick a country or state from the list");
+    if (typeof b.excluded !== "boolean") fail(400, "excluded must be true or false");
+    const reason = cleanText(String(b.reason || "").trim(), 200) || fail(400, "Give a reason: it is kept in the log");
+    if (b.excluded) db.excludedPlaces[code] = { at: Date.now(), by: ctx.user.key, reason };
+    else delete db.excludedPlaces[code];
+    log(b.excluded ? "place_excluded" : "place_opened", { place: code, by: ctx.user.key, reason });
+    save();
+    return { ok: true, name, excluded: Object.hasOwn(db.excludedPlaces, code) };
+  },
   "GET /api/super/overview": () => {
     const now = Date.now(), dayStart = new Date(now).setUTCHours(0, 0, 0, 0);
     return {
@@ -2265,6 +2377,7 @@ Object.assign(routes, {
     const u = requireUser(ctx), B = ctx.brand, id = String(b.game || "");
     const g = Object.hasOwn(GAMES, id) ? B.games?.[id] : null;
     if (!g?.on || isPilotSafe(B)) fail(404, "This game isn't available here");
+    refuseUnchecked(u, B);
     limit(`game:${u.key}`, 30, 60_000);
     const W = walletOf(u, B), today = dayIn(B.timeZone);
     if (W.games?.day !== today) W.games = { day: today };
@@ -2308,6 +2421,7 @@ Object.assign(routes, {
     if (isPilotSafe(B)) fail(400, NO_GAMES);
     const { config, error } = validateGameConfig(b.config);
     if (error) fail(400, error);
+    for (const s of config.segments) if (s.kind === "coupon") refuseMoney(B, s.coupon);
     for (const s of config.segments) if (s.pool && !Object.hasOwn(B.codePools || {}, s.pool)) fail(400, `There's no code pool "${s.pool}". Add its codes first.`);
     B.games[id] = config;
     log("game_settings", { brandId: B.id, game: id, on: config.on, by: ctx.user.key });
@@ -2359,7 +2473,9 @@ const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(N
 // The Reviews screen loads Overview too. Keep account keys in the server's standings,
 // payout records and audit log, and return only the display fields to brand admins.
 const adminStanding = (p) => p && ({ name: p.name, rank: p.rank, points: p.points, prize: p.prize, demo: p.demo });
-const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, code: w.code });
+// No money as a prize, shop item or game prize at a client brand (see isMoney in lib/prizes.js).
+function refuseMoney(B, text) { if (isClientBrand(B) && isMoney(text)) fail(400, `"${text}" looks like money. Prizes and rewards can be coins, coupons or goodies, never cash.`); }
+const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, kind: prizeKind(w), code: w.code });
 function adminEvent({ user, by, reason, ...event }) {
   if (user) event.user = db.users[user] ? publicName(db.users[user]) : "Player";
   // Coupon events use a source label. Other events can carry a staff key in this field.
@@ -2444,8 +2560,14 @@ Object.assign(routes, {
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
     if (isPilotSafe(ctx.brand) && entryType !== "free") fail(400, "Contests for this brand are free to enter (pilot-safe mode)");
-    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: cleanText(prizeNote(p.note), 60) }))
+    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: cleanText(prizeNote(p.note), 60),
+      ...(p.note && Object.hasOwn(PRIZE_KINDS, String(p.kind)) ? { kind: p.kind } : {}) }))
       .filter((p) => p.coins > 0 || p.note).sort((a, x) => a.upTo - x.upTo);
+    // Client brands give coins, coupons or goodies, never money (owner, Dec 24), and say which a reward is.
+    if (isClientBrand(ctx.brand)) for (const p of prizes) if (p.note) {
+      refuseMoney(ctx.brand, p.note);
+      if (!p.kind) fail(400, `Say whether "${p.note}" is a coupon or a goodie`);
+    }
     const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])])));
     const days = Math.min(90, Math.max(1, num(b.days, 7)));
     const fields = {
@@ -2636,6 +2758,7 @@ Object.assign(routes, {
     const name = cleanText(String(b.name || "").trim()) || fail(400, "Item needs a name");
     const fields = { name, category: cleanText(b.category || "Products", 20), emoji: cleanText(b.emoji || "🎁", 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
     if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
+    refuseMoney(B, name);
     if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
     else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
     log(b.id ? "shop_item_updated" : "shop_item_added", { item: name });
@@ -2713,6 +2836,40 @@ Object.assign(routes, {
     // Removing the text never reverses points, counts or the once-per-product limit.
     dropReview(review.id);
     await save({ waitForWrite: true });
+    return { ok: true };
+  },
+
+  // Every winner of this brand's ended contests, newest contest first, with what they won and how far it has got. Coins are
+  // paid when the contest ends and a coupon shows whether it was used; goodies are filled in here by the brand. It lives on
+  // the contest's saved winners, so contests that ended before this screen existed are listed too.
+  "GET /api/admin/winners": (q, b, ctx) => {
+    const B = ctx.brand;
+    const winners = brandContests(B).filter((c) => c.status === "ended").sort((a, x) => (x.endedAt || 0) - (a.endedAt || 0)).flatMap((c) => (c.winners || []).map((w) => {
+      const u = w.user ? db.users[w.user] : null, coupon = w.code && u?.wallets?.[B.id]?.coupons.find((k) => k.code === w.code);
+      const kind = prizeKind(w);
+      return { contestId: c.id, contest: c.name, endedAt: c.endedAt || null, rank: w.rank, name: winnerName(w), email: u?.email || "", place: placeName(w.place),
+        coins: w.coins || 0, reward: w.note || "", kind, code: w.code || null,
+        status: kind === "goodie" ? w.status || "to_send" : kind === "coupon" ? (coupon?.status === "used" ? "used" : "issued") : "paid",
+        sentAt: kind === "goodie" ? w.sentAt || null : null, staffNote: w.staffNote || "" };
+    }));
+    return { winners, statuses: GOODIE_STATUSES, today: dayIn(B.timeZone) };
+  },
+  // Fill in a goodie's progress: { contestId, rank, status, sentAt: "YYYY-MM-DD" (optional), staffNote (optional) }. The
+  // winner sees the status and date in My Coupons, never the note.
+  "POST /api/admin/winners/update": (_, b, ctx) => {
+    const B = ctx.brand, c = brandContest(String(b.contestId || ""), B);
+    const w = (c.status === "ended" && c.winners?.find((x) => x.rank === Number(b.rank))) || fail(404, "Winner not found");
+    if (prizeKind(w) !== "goodie") fail(400, "Coins and coupons fill in by themselves; only goodies are filled in here");
+    const status = Object.hasOwn(GOODIE_STATUSES, String(b.status)) ? b.status : fail(400, "Pick a status from the list");
+    const today = dayIn(B.timeZone), wasSent = status === "sent" || status === "delivered";
+    let sentAt = b.sentAt ? String(b.sentAt) : wasSent ? w.sentAt || today : null;
+    if (status === "to_send") sentAt = null;
+    if (sentAt && ageOn(sentAt, today) === null) fail(400, "The date sent must be a real date, today or earlier");
+    Object.assign(w, { status, sentAt, staffNote: cleanText(String(b.staffNote ?? w.staffNote ?? "").trim(), 200), updatedAt: Date.now() });
+    const u = w.user ? db.users[w.user] : null, coupon = w.code && u?.wallets?.[B.id]?.coupons.find((k) => k.code === w.code);
+    if (coupon) { coupon.goodie = { status, sentAt }; markUser(u); }
+    log("goodie_updated", { contestId: c.id, rank: w.rank, status });
+    save();
     return { ok: true };
   },
 
