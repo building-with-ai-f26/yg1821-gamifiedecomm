@@ -135,6 +135,8 @@ export interface Prize {
   upTo: number;
   coins: number;
   note?: string;
+  /** What the reward in note is: a code used at your store, or something you send. */
+  kind?: "coupon" | "goodie";
 }
 
 export interface Contest {
@@ -149,7 +151,7 @@ export interface Contest {
   /** Points per action (review, purchase, ad, streak, …); 0 or missing = not scored. */
   scoring: Record<string, number>;
   /** Ended contests only. */
-  winners?: { rank: number; name: string; coins: number; reward: string }[];
+  winners?: { rank: number; name: string; coins: number; reward: string; kind?: "coupon" | "goodie" | null }[];
 }
 
 export interface LeaderboardRow {

@@ -111,5 +111,11 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **Repeat-order study (V2-1 to V2-8, `lib/study.js`):** false "clear difference" results from checking often, verdicts from as few as 4 shoppers, group assignment not pinned by tests, one bad row breaks the report, date-only dates read as UTC, refunded orders counted, the same customer written two ways, one of the two hash codes unlabelled.
 - [ ] **Ops plans (V2-9, V2-10):** the incident plan states no legal reporting deadlines (India's 6-hour rule), and the Neon restore test never checks the app runs on the copy (its suggested check is unsafe).
 
+## From pilot batches 2 and 3 (Dec 26)
+- [ ] **For the lawyer, before a real brand goes live:** can players aged 13 to 17 win goodies and is a parent's consent needed; India treats under-18s as children (DPDP Act); which US and Indian states to close; whether asking is enough proof; what to do with the email of someone who says they are under 13. Then set the closed places in `/super` and finish `/terms`, `/rules`, `/privacy`.
+- [ ] **Delete the account of someone under 13:** today the account and email stay (only "refused" is saved). Belongs with the privacy requests task (GitHub issue 14).
+- [ ] **Someone refused at one brand after passing at another** can still win a prize with points earned before. Decide with the lawyer.
+- [ ] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it, and the pool has no error handler. Reconnect with a delay and log pool errors.
+
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.

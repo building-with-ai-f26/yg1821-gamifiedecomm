@@ -88,6 +88,18 @@ The five checks from class, the two extra ones, and what fits this app:
 | --- | --- | --- |
 | **Pilot-safe brands** (`POST /api/super/brand/pilot-safe`) | Super admins only (a brand's own admin gets 403). The limits (no purchase, referral or photo points, free entry, no passes, games or network ads) are checked on the server in each route, so calling a route directly doesn't get round them. Switching it off needs a reason, kept in the events log; a brand's own admin sees that it changed but not the reason | `npm test` pilot-safe tests |
 
+## Client brands: age and place check, winner list (Dec 26)
+
+| Change | Security decision | Proof |
+| --- | --- | --- |
+| **Age and place check** | Checked on the server in every route that opens a wallet, joins, earns, plays or spends, by the brand the action belongs to, not the one the page names. Before it passes there is no wallet, so the brand's API and events don't know the shopper either. A too-young answer is final for the account at every client brand | `tests/client-brand.test.mjs` calls each route directly |
+| **Birth date** | Used once and dropped: not stored, logged, sent to analytics or returned. The form is marked `ph-no-capture` | The test searches every saved file for it |
+| **Who was refused** | The brand isn't told: the log keeps only a count, and the store API answers as for any unknown shopper. Each brand asks again, so skipping the question never shows that a shopper plays at another brand | Same tests |
+| **Place** | Self-declared, no location tracking. A brand sees it only for its own winners; other players, the brand API and the super admin pages never show it | Same tests |
+| **Winner list** | Admin guard plus `brandContest()`; no internal player keys; the staff note never leaves the admin pages; the CSV quotes and defuses cells like the reviews export | Same tests |
+
+Known limits: the answers aren't verified; someone who lies about their age or state gets in, and someone refused can use another email address. Waiting for the lawyer: minors and goodies, India's rules for under-18s' data, which states to close.
+
 ## Product reviews
 
 - The server awards points under the existing contest rules and uses the actual credits to set the incentive disclosure. A client-supplied flag has no effect. Deleting a review never lets the shopper earn again for the same product.

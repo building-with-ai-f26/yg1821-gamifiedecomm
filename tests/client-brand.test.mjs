@@ -106,6 +106,9 @@ test("check: nothing opens at a client brand before it (no wallet, coins or even
   assert.equal(u.wallets[B], undefined); assert.deepEqual(u.joined, {}); assert.notEqual(u.name, "Gatey");
   const events = async () => ok(await v1(key, "/brand/events")).events.filter((e) => e.type === "player.registered");
   assert.equal((await events()).length, 0); assert.equal((await v1(key, "/brand/players?email=gate@test.local")).status, 404);
+  // The store's own calls treat them as not a player yet, whatever they send.
+  assert.equal((await v1(key, "/brand/shoppers/context", { email: "gate@test.local", externalId: "gate-1" })).status, 404);
+  assert.equal(ok(await v1(key, "/brand/purchases", { orderId: "G-1", productId: "p1", email: "gate@test.local", amount: 5 })).player, false);
 
   // A mistake is a plain error and costs nothing.
   for (const bad of [{ birthDate: "" }, { birthDate: "1990-02-31" }, { birthDate: "2999-01-01" }, { country: "GB", region: "GB-LN" }, { region: "" }, { region: "IN-MH" }]) assert.equal((await check(p, B, bad)).status, 400, JSON.stringify(bad));
@@ -277,4 +280,7 @@ test("winner list: contests that ended before it existed are listed, and nothing
   ok(await call("/api/admin/winners/update", { contestId: c.id, rank: 1, status: "sent" }, admin, "bonobos"));
   const h = ok(await call("/api/health"));
   assert.deepEqual([h.failedSaves, h.rowsSetAside, h.unmarked, h.staleBoards], [0, 0, 0, 0], errors);
+});
+test("pages: no theme colour is defined as itself (it is then empty: lost borders and field edges, Dec 8 to 26)", () => {
+  for (const f of fs.readdirSync(path.join(ROOT, "app")).filter((x) => x.endsWith(".html"))) assert.equal(fs.readFileSync(path.join(ROOT, "app", f), "utf8").match(/(--[\w-]+):\s*var\(\1\)/), null, f);
 });

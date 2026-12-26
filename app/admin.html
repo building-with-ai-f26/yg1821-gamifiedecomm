@@ -116,7 +116,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 
 <section class="screen" id="s-winners">
  <div class="row"><div><h1>🏆 Winners</h1><p class="mut">Everyone who won a prize in an ended contest. Coins are paid and coupons handed out by themselves. Goodies are yours to send: fill in how each one is going, and the winner sees it in My Coupons.</p></div><button class="btn ghost" id="wn-export" onclick="exportWinners()">Export CSV</button></div>
- <div class="kpis" id="wn-kpis"></div>
+ <div class="kpis" id="wn-kpis" style="margin:12px 0"></div>
  <div class="card" id="wn-table"></div>
  <p class="mut">To send a goodie, email the winner and ask where to post it. Keep their address out of the note: League doesn't need it. The note is for your team only.</p>
 </section>
@@ -537,18 +537,22 @@ const winStatus = (w) => WIN_STATUS[w.status] || WN.statuses[w.status] || w.stat
 async function loadWinners() {
   try { WN = await api("/api/admin/winners"); renderWinners(); } catch (e) { $("wn-table").innerHTML = `<p class="mut">${esc(e.message)}</p>`; }
 }
-function renderWinners() {
+function winnerCounts() {
   const W = WN.winners, n = (s) => W.filter((w) => w.kind === "goodie" && w.status === s).length, k = (l, v) => `<div class="kpi"><small>${l}</small><b>${fmt(v)}</b></div>`;
   $("wn-kpis").innerHTML = k("Winners", W.length) + k("Goodies to send", n("to_send")) + k("Sent", n("sent")) + k("Delivered", n("delivered")) + k("Problems", n("problem"));
+}
+function renderWinners() {
+  const W = WN.winners;
+  winnerCounts();
   $("wn-export").disabled = !W.length;
-  $("wn-table").innerHTML = W.length ? `<div style="overflow-x:auto"><table><tr><th>Contest</th><th>Winner</th><th>Lives in</th><th>Prize</th><th>Status</th><th>Date sent</th><th>Note (your team only)</th><th></th></tr>${W.map((w, i) => `<tr>
+  $("wn-table").innerHTML = W.length ? `<div style="overflow-x:auto"><table><tr><th>Contest</th><th>Winner</th><th>Prize</th><th>Status and date sent</th><th>Note (your team only)</th></tr>${W.map((w, i) => `<tr style="vertical-align:top">
     <td><b>${esc(w.contest)}</b><br><small class="mut">#${w.rank}${w.endedAt ? ` · ended ${new Date(w.endedAt).toLocaleDateString()}` : ""}</small></td>
-    <td>${esc(w.name)}<br><small class="mut">${esc(w.email || "no email")}</small></td><td>${esc(w.place) || '<span class="mut">not asked</span>'}</td>
-    <td>${esc(winPrize(w))}<br><small class="mut">${WIN_KIND[w.kind] || "🪙 Coins"}${w.code ? ` · <code>${esc(w.code)}</code>` : ""}</small></td>
-    ${w.kind === "goodie" ? `<td><select id="wn-s-${i}" aria-label="Status">${Object.entries(WN.statuses).map(([v, l]) => `<option value="${v}"${w.status === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></td>
-      <td><input id="wn-d-${i}" type="date" aria-label="Date sent" max="${esc(WN.today)}" value="${esc(w.sentAt || "")}"></td>
-      <td><input id="wn-n-${i}" aria-label="Note" maxlength="200" value="${esc(w.staffNote)}" style="min-width:160px"></td><td><button class="btn" style="padding:5px 9px" onclick="saveWinner(${i}, this)">Save</button></td>`
-      : `<td><span class="pill">${esc(winStatus(w))}</span></td><td class="mut">—</td><td></td><td></td>`}</tr>`).join("")}</table></div>` : '<p class="mut">No winners yet. They show here when a contest ends.</p>';
+    <td>${esc(w.name)}<br><small class="mut">${esc(w.email || "no email")}<br>${esc(w.place) || "place not asked"}</small></td>
+    <td style="min-width:130px">${esc(winPrize(w))}<br><small class="mut">${WIN_KIND[w.kind] || "🪙 Coins"}${w.code ? `<br><code style="white-space:nowrap">${esc(w.code)}</code>` : ""}</small></td>
+    ${w.kind === "goodie" ? `<td><select id="wn-s-${i}" aria-label="Status" style="min-width:140px">${Object.entries(WN.statuses).map(([v, l]) => `<option value="${v}"${w.status === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <input id="wn-d-${i}" type="date" aria-label="Date sent" max="${esc(WN.today)}" value="${esc(w.sentAt || "")}" style="color-scheme:dark"></td>
+      <td><input id="wn-n-${i}" aria-label="Note" maxlength="200" value="${esc(w.staffNote)}" style="min-width:150px"><button class="btn" style="padding:5px 12px;margin-top:6px" onclick="saveWinner(${i}, this)">Save</button></td>`
+      : `<td><span class="pill">${esc(winStatus(w))}</span></td><td></td>`}</tr>`).join("")}</table></div>` : '<p class="mut">No winners yet. They show here when a contest ends.</p>';
 }
 async function saveWinner(i, btn) {
   const w = WN.winners[i], body = { contestId: w.contestId, rank: w.rank, status: $("wn-s-" + i).value, sentAt: $("wn-d-" + i).value, staffNote: $("wn-n-" + i).value };
@@ -557,7 +561,7 @@ async function saveWinner(i, btn) {
     await api("/api/admin/winners/update", body);
     // Only this row is taken from the answer: what is being typed in the other rows stays.
     const now = (await api("/api/admin/winners")).winners.find((x) => x.contestId === w.contestId && x.rank === w.rank);
-    if (now) { WN.winners[i] = now; $("wn-s-" + i).value = now.status; $("wn-d-" + i).value = now.sentAt || ""; $("wn-n-" + i).value = now.staffNote; }
+    if (now) { WN.winners[i] = now; $("wn-s-" + i).value = now.status; $("wn-d-" + i).value = now.sentAt || ""; $("wn-n-" + i).value = now.staffNote; winnerCounts(); }
     toast("Saved");
   } catch (e) { toast(e.message, true); }
   btn.disabled = false;
@@ -701,7 +705,7 @@ function contestForm(c) {
     <label>Max plays per player<input id="f-q-plays" type="number" min="1" max="20" value="${c.quiz.maxPlays}"></label></div></fieldset>
    <fieldset><legend>Prizes (paid by rank when the contest ends)</legend>
     <p class="mut" style="margin:0 0 8px">Each prize is coins, a reward, or both. A coupon is a code used at your store; a goodie is something you send (see Winners).${O.brand.demo ? "" : " Never cash, cash cards or money transfers."}</p>
-    ${prizes.map((p, i) => `<div class="grid"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Reward (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" maxlength="60" placeholder="e.g. Gift hamper"></label><label>Reward type<select id="f-p-k-${i}"><option value="">${O.brand.demo ? "Not set" : "Choose…"}</option>${[["coupon", "Coupon"], ["goodie", "Goodie"]].map(([v, l]) => `<option value="${v}"${p.kind === v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>`).join("")}
+    ${prizes.map((p, i) => `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin-bottom:8px"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Reward (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" maxlength="60" placeholder="e.g. Gift hamper"></label><label>Reward type<select id="f-p-k-${i}"><option value="">${O.brand.demo ? "Not set" : "Choose…"}</option>${[["coupon", "Coupon"], ["goodie", "Goodie"]].map(([v, l]) => `<option value="${v}"${p.kind === v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>`).join("")}
    </fieldset>
    <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn">${isNew ? "Launch contest" : "Save changes"}</button><button type="button" class="btn ghost" onclick="closeContestForm()">Cancel</button></div>
   </form></div>`;

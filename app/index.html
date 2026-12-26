@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Credexon League</title>
 <style>
-:root{--bg:#0d0f1e;--side:#14162b;--card:#1b1e38;--line:var(--line);--txt:#f1f2fb;--mut:#9599c2;--gold:#ffc24b;--acc:#7c5cff;--ok:#34d399;--red:#f87171;--field:var(--field);--side-txt:var(--txt);--btn:var(--gold);--btn-txt:#241700;--acc-txt:#fff;--hero-a:#5b3cff;--hero-b:#b23cff;--hero-txt:#fff;--wal-a:#3b2a00;--wal-b:#6b4a00;--wal-txt:var(--gold);--ok-bg:var(--ok-bg);--bad-bg:var(--bad-bg);--font:system-ui,-apple-system,Segoe UI,sans-serif;--head:var(--font);--hcase:none;--rs:1;--btnr:10px}
+:root{--bg:#0d0f1e;--side:#14162b;--card:#1b1e38;--line:#2b2f57;--txt:#f1f2fb;--mut:#9599c2;--gold:#ffc24b;--acc:#7c5cff;--ok:#34d399;--red:#f87171;--field:#11132a;--side-txt:var(--txt);--btn:var(--gold);--btn-txt:#241700;--acc-txt:#fff;--hero-a:#5b3cff;--hero-b:#b23cff;--hero-txt:#fff;--wal-a:#3b2a00;--wal-b:#6b4a00;--wal-txt:var(--gold);--ok-bg:#0f3d2c;--bad-bg:#3d1717;--font:system-ui,-apple-system,Segoe UI,sans-serif;--head:var(--font);--hcase:none;--rs:1;--btnr:10px}
 [data-mode=light]{--bg:#ffffff;--side:#f5f5f7;--card:#ffffff;--line:#e3e3e8;--txt:#1d1d1f;--mut:#6e6e73;--field:#f5f5f7;--gold:#a86400;--ok:#0a8a55;--red:#d03030;--ok-bg:#e3f6ec;--bad-bg:#fde9e9;--wal-a:#fff6dc;--wal-b:#ffe7a3;--wal-txt:#7a4a00;--btn-txt:#241700}
 [data-mode=light] .wal{color:#3a2a00}
 .hero .btn:not(.ghost){background:var(--hero-btn,var(--btn));color:var(--hero-btn-txt,var(--btn-txt))}
@@ -95,7 +95,7 @@ tr.demo td{opacity:.6}
 .adbar{height:8px;border-radius:calc(6px*var(--rs));background:var(--line);overflow:hidden;margin:10px 0}.adbar i{display:block;height:100%;width:0;background:var(--ok);transition:width .25s linear}
 .banner{background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 22%,var(--card)),color-mix(in srgb,var(--acc) 38%,var(--card)));border:1px solid var(--acc);border-radius:calc(14px*var(--rs));padding:14px 16px;margin-bottom:12px}
 .faq summary{cursor:pointer;font-weight:700;padding:8px 0}.faq p{margin:0 0 10px;color:var(--mut)}
-.consent{font-size:11px;color:var(--mut);margin-top:16px}
+.consent{font-size:11px;color:var(--mut);margin-top:16px}.consent a{color:inherit}
 @media(max-width:760px){.app{flex-direction:column}aside{width:auto}.nav{display:flex;flex-wrap:wrap;gap:4px}.nav button{white-space:nowrap;width:auto;padding:7px 9px}.sec{display:none}main{padding:16px}}
 .cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
 /* Instant games (Dec 10): Spin Wheel and Scratch Card */
@@ -440,18 +440,18 @@ const onDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric"
 function checkForm() {
   const k = D.check, close = '<button type="button" class="btn ghost sm" onclick="checkLater()">Close</button>';
   if (!k) return;
-  if (k.status === "refused") return quizModal(`<h2 style="margin-top:0">Sorry</h2><p>${esc(k.message)}</p>${close}`);
+  if (k.status === "refused") return quizModal(`<h2 style="margin-top:0">${esc(D.brand.name)} League</h2><p>${esc(k.message)}</p>${close}`);
   const moving = k.status === "closed";
-  if (moving && k.changeFrom > Date.now()) return quizModal(`<h2 style="margin-top:0">Not open where you live</h2><p>${esc(D.brand.name)}'s League isn't open for: <b>${esc(k.place)}</b>.</p><p class="mut">Moved? You can change where you live from ${onDate(k.changeFrom)}.</p>${close}`);
+  if (moving && k.changeFrom > Date.now()) return quizModal(`<h2 style="margin-top:0">Not open where you live</h2><p>${esc(D.brand.name)} League isn't open for: <b>${esc(k.place)}</b>.</p><p class="mut">Moved? You can change where you live from ${onDate(k.changeFrom)}.</p>${close}`);
   quizModal(`<h2 style="margin-top:0">${moving ? "Where do you live now?" : "Before you play"}</h2>
-   <p class="mut">${moving ? "You can change this once every 30 days." : `Two quick questions for ${esc(D.brand.name)}'s League.`}</p>
-   <form class="ph-no-capture" onsubmit="sendCheck(event)">
-   ${moving ? "" : `<label for="ck-birth" style="${SI_LABEL}">Your date of birth</label><input id="ck-birth" type="date" required max="${new Date().toLocaleDateString("en-CA")}" autocomplete="bday" style="${SI_INPUT}">`}
-   <label for="ck-country" style="${SI_LABEL}">Country you live in</label><select id="ck-country" required onchange="checkRegions()" style="${SI_INPUT}"><option value="">Choose…</option>${k.countries.map((c) => `<option value="${esc(c.code)}">${esc(c.name)}</option>`).join("")}<option value="${esc(k.other)}">Another country</option></select>
-   <div id="ck-where" style="display:none"><label for="ck-region" style="${SI_LABEL}">State</label><select id="ck-region" style="${SI_INPUT}"></select></div>
+   <p class="mut">${moving ? "You can change this once every 30 days." : `Two quick questions for ${esc(D.brand.name)} League.`}</p>
+   <form class="ph-no-capture" onsubmit="sendCheck(event)" style="color-scheme:${document.documentElement.dataset.mode === "light" ? "light" : "dark"}">
+   ${moving ? "" : `<label for="ck-birth" style="${SI_LABEL}">Your date of birth</label><input id="ck-birth" type="date" required max="${new Date().toLocaleDateString("en-CA")}" autocomplete="bday" style="${SI_INPUT};font-size:16px">`}
+   <label for="ck-country" style="${SI_LABEL}">Country you live in</label><select id="ck-country" required onchange="checkRegions()" style="${SI_INPUT};font-size:16px"><option value="">Choose…</option>${k.countries.map((c) => `<option value="${esc(c.code)}">${esc(c.name)}</option>`).join("")}<option value="${esc(k.other)}">Another country</option></select>
+   <div id="ck-where" style="display:none"><label for="ck-region" style="${SI_LABEL}">State</label><select id="ck-region" style="${SI_INPUT};font-size:16px"></select></div>
    <button class="btn" style="width:100%;margin-top:14px" id="ck-btn">Continue</button></form>
    <div id="ck-msg" class="note" style="font-size:14px" role="alert"></div>
-   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your country and state. <a href="/privacy" target="_blank" rel="noopener">Privacy</a></p>${close}`);
+   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your country and state. <a href="/privacy" target="_blank" rel="noopener" style="color:inherit">Privacy</a></p>${close}`);
 }
 function checkRegions() {
   const c = D.check.countries.find((x) => x.code === $("ck-country").value);

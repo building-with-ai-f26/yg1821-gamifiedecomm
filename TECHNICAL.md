@@ -26,6 +26,8 @@ Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, fr
 | `server.js` | HTTP server, routes, game rules, admin API, quiz generation and pools |
 | `lib/brands.js` | Seed data for the demo brands (GlowCart, Apple) |
 | `lib/games.js` | Instant-game engine (Spin Wheel, Scratch Card): weighted pick, average payout, settings checks, defaults, code-pool cleaning |
+| `lib/places.js` | Where client brands' Leagues are open (US and India, every state), the minimum age per country, and the age sum |
+| `lib/prizes.js` | Prize types (coupon, goodie), a goodie's progress, and the check that a reward isn't money |
 | `lib/quiz.js` | Quiz prompt (versions v1 and v2), output schema, category mix, question checks |
 | `lib/auth.js` | Magic-link tokens, session cookies, Brevo email, admin password hashing (scrypt) |
 | `lib/store.js` | Neon Postgres or local-file storage (state rows + log lines), change tracking |
@@ -36,7 +38,8 @@ Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, fr
 | `app/index.html`, `app/admin.html`, `app/verify.html`, `app/wait.html` | Player app, admin panel, sign-in confirmation page, the widget's "Getting you signed in" tab |
 | `evals/` | Quiz quality eval: rubric, 10 test inputs, results ([evals/README.md](evals/README.md)) |
 | `tests/app.test.mjs` | Automated game-rule tests (`npm test`) |
-| `tests/games.test.mjs` | Unit tests for `lib/games.js` (`npm test` runs both files) |
+| `tests/client-brand.test.mjs` | Tests for what only client brands do: age and place check, prize types, winner list (own throwaway server) |
+| `tests/games.test.mjs` | Unit tests for `lib/games.js` (`npm test` runs every test file) |
 | `tests/security-test.mjs` | Security test suite (local full, live safe-only) |
 | `scripts/hash-password.js` | Makes the admin password hash |
 | `scripts/make-openapi.mjs` | Writes `app/openapi.json` and `app/postman.json` (Postman v2.1, made from the same spec; each operation's `description` names the integration level that needs it, as on `/developers`) after client API changes; `--check` fails when either file is out of date (`npm test` runs it) |
@@ -141,6 +144,19 @@ The request reader decodes UTF-8 across network chunks. Review submission marks 
 
 Version 18 restores the empty top-level `done` map on accounts created without it, so older releases don't crash on it. It stays empty: every action is in the brand wallets, which releases before 9971af7 never read, so on version 17/18 data they let every player repeat each review, rating, photo, referral and demo purchase for new points (V1-3, B3-10). **Never deploy a commit older than 9971af7 on production**; to undo a release that changed the data version, restore the Neon backup branch made before it (see section 5). New accounts also start with this map. Version 17 moves product actions into `u.wallets[brandId].done`. Each brand can use the same product IDs. Players still receive `me.done` keyed by `type:productId` for the current brand. Reports count text reviews, demo photos and ratings from that brand's wallets. The migration first checks recorded actions, then looks for a single matching catalog among the player's wallets. If the brand is uncertain, `u.unassignedActions` retains the original count privately and guards against repeat awards only at the possible original brands. Those counts stay out of brand reports.
 
+**Client brands: age, place, prizes and winners (Dec 26).** A client brand is any brand outside `DEMO_BRANDS`, with pilot-safe mode on or off.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/state` | `check` is null when the player may play, else `{ status, message, countries, … }`: `needed` (not answered), `refused` (too young) or `closed` (their place isn't open). `me` stays null until the check passes; a player whose place closed later still gets `me` |
+| `POST /api/me/eligibility` | `{ birthDate, country, region }` answers the check; `{ country, region }` changes the place (once every 30 days). Returns `{ check, me }`. 400 for a date or place that isn't valid (costs nothing), 403 once refused, 400 at a demo brand; 20 a minute per player |
+| `GET /api/super/places`, `POST /api/super/places` | Super admin: countries and states with the minimum age, and which are closed for every client brand; `{ code: "US-NJ" or "IN", excluded, reason }` closes or opens one (a reason is required and logged) |
+| `POST /api/admin/contest` | Each prize takes `kind`: `coupon` or `goodie`. At a client brand a reward needs one, and money wording is refused (also in `POST /api/admin/shop` and game coupon prizes) |
+| `GET /api/admin/winners` | This brand's winners in ended contests: prize, name, email, place, code, status, date sent, staff note. The admin page exports them as CSV |
+| `POST /api/admin/winners/update` | `{ contestId, rank, status, sentAt, staffNote }` for goodies: `to_send`, `sent`, `delivered` or `problem`. The winner sees the status and date in My Coupons, never the note |
+
+Data: `u.checks[brandId] = { ok, at, country, region, placeAt }` (only `ok` and `at` when refused), `u.tooYoung` (time), `u.heldExt[brandId]` (store ids waiting for the check), `db.excludedPlaces[code] = { at, by, reason }` (meta row). A winner's progress is on the contest's saved row in `c.winners` (`kind`, `place`, `status`, `sentAt`, `staffNote`), so contests that ended earlier are listed too. No data version change. The birth date is never stored or logged.
+
 Rewards Shop previews points from joined live contests before each action. A zero-point preview explains why and links to eligible contests when the player can join one. Unsent review text stays in the current tab while the player joins a contest. It clears on submission or account change. The server determines the actual credits when the action is submitted. Later joins and scoring edits leave earlier awards and labels unchanged.
 
 **Instant games admin and library (Dec 10)**
@@ -174,7 +190,7 @@ Rewards Shop previews points from joined live contests before each action. A zer
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 189 tests (173 app, 7 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
+npm test                    # 202 tests (173 app, 13 client brand, 7 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

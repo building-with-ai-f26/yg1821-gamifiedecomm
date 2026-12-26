@@ -242,6 +242,7 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
  <li><b>One store session per browser.</b> While a browser holds a store session for one brand or vendor, a sign-in from another needs the tap, and that tap <b>replaces</b> the store session in this browser: open League tabs of the first brand switch to the new one. Coming back to the first brand then needs one tap again.</li>
 </ul>
 
+<div class="note" id="age-place"><b>Age and place check.</b> The first time a shopper opens your League, signed in through your store or by email, they give their date of birth, country and state on a short League screen. Until they pass, they aren't your player yet: no welcome coins, no <code>player.registered</code> event, <code>GET /brand/players</code> and <code>POST /brand/shoppers/context</code> answer 404, and <code>POST /brand/purchases</code> answers <code>player: false</code>. The ids you sent in the sign-in link are kept and applied when they pass. Shoppers who are too young, or live where the League isn't open, can look but not play, and you aren't told why: treat "not a player" as just that. The League is open to people in the United States and India, 13 and over. Our demo brands don't ask.</div>
 <h3 id="signin"><span class="ep POST">POST</span>/brand/shoppers/token</h3>
 <p>Server to server. Only ask for a link for a shopper your store has signed in and whose email you verified.</p>
 <table><tr><th>Field</th><th>Type</th><th></th></tr>
@@ -366,7 +367,7 @@ loadCredexon().then((CL) =&gt; CL.mount(el, { brand: "amazon", getPlayUrl: ({ co
     "startsAt": null, "endsAt": 1767900000000, "players": 42,
     "prizes": [ { "upTo": 1, "coins": 0, "note": "Amazon gift card (demo prize)" } ],
     "scoring": { "review": 30, "purchase": 100, "ad": 15, "streak": 5 } } ] }</code></pre>
-<p>Ended contests also have <code>winners</code> (rank, name, coins, reward). A contest id is also what <code>data-contest</code> on the embed takes.</p>
+<p>A prize with a <code>note</code> (its reward) can also have <code>kind</code>: <code>coupon</code> (a code used at your store) or <code>goodie</code> (something you send; fill in its progress in Admin → Winners). Ended contests also have <code>winners</code> (rank, name, coins, reward, and <code>kind</code>, or <code>null</code> for coins only). A contest id is also what <code>data-contest</code> on the embed takes.</p>
 
 <h2 id="leaderboard"><span class="ep GET">GET</span>/brand/leaderboard?contestId=…&amp;limit=20 <span class="tag opt">Level 3: optional</span></h2>
 <p>Standings of real players by rank (demo players left out). Names and points only. <code>limit</code> 1 to 100.</p>
@@ -405,7 +406,7 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 
 <h3 id="event-types">Event types</h3>
 <table><tr><th>Type</th><th>When</th><th><code>data</code></th></tr>
-<tr><td><code>player.registered</code></td><td>A shopper plays your League for the first time</td><td><code>coins</code> (welcome coins)</td></tr>
+<tr><td><code>player.registered</code></td><td>A shopper plays your League for the first time, once they pass the <a href="#age-place">age and place check</a></td><td><code>coins</code> (welcome coins)</td></tr>
 <tr><td><code>contest.joined</code></td><td>A player joins a contest</td><td><code>contestId</code>, <code>fee</code>, <code>streakBonus</code></td></tr>
 <tr><td><code>quiz.completed</code></td><td>A quiz play ends</td><td><code>contestId</code>, <code>correct</code>, <code>total</code>, <code>points</code></td></tr>
 <tr><td><code>points.earned</code></td><td>Any points go to a contest</td><td><code>contestId</code>, <code>points</code>, <code>reason</code></td></tr>
@@ -413,11 +414,11 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <tr><td><code>ad.watched</code></td><td>A rewarded ad watched to the end</td><td><code>adId</code>, <code>credited</code></td></tr>
 <tr><td><code>streak.checkin</code></td><td>Daily check-in</td><td><code>day</code>, <code>credited</code></td></tr>
 <tr><td><code>coupon.issued</code></td><td>A player buys a coupon in the Rewards Shop</td><td><code>code</code>, <code>item</code>, <code>itemId</code>, <code>coins</code></td></tr>
-<tr><td><code>prize.won</code></td><td>A contest pays a prize</td><td><code>contestId</code>, <code>rank</code>, <code>coins</code>, <code>reward</code>, <code>code</code> (WIN-, if a reward)</td></tr>
+<tr><td><code>prize.won</code></td><td>A contest pays a prize</td><td><code>contestId</code>, <code>rank</code>, <code>coins</code>, <code>reward</code>, <code>kind</code> (<code>coupon</code> or <code>goodie</code>, if a reward), <code>code</code> (WIN-, if a reward)</td></tr>
 <tr><td><code>coupon.used</code></td><td>A coupon is redeemed (API or admin)</td><td><code>code</code>, <code>orderId</code>, <code>amount</code>, <code>by</code></td></tr>
 <tr><td><code>purchase.recorded</code></td><td>You reported an order line</td><td><code>orderId</code>, <code>productId</code>, <code>amount</code>, <code>couponCode</code>, <code>credited</code></td></tr>
 <tr><td><code>game.played</code></td><td>A player plays an instant game (Spin Wheel or Scratch Card). Games pay coins or a coupon, never contest points</td><td><code>game</code> (<code>spin</code> or <code>scratch</code>), <code>cost</code>, <code>prize</code>, <code>kind</code> (<code>coins</code>, <code>coupon</code> or <code>none</code>), <code>coins</code>; for a coupon also <code>code</code> and <code>reward</code></td></tr>
-<tr><td><code>contest.ended</code></td><td>A contest ends (end date or admin)</td><td><code>contestId</code>, <code>name</code>, <code>endedAt</code>, <code>how</code>, <code>winners[]</code> (rank, name, coins, reward, code, player)</td></tr>
+<tr><td><code>contest.ended</code></td><td>A contest ends (end date or admin)</td><td><code>contestId</code>, <code>name</code>, <code>endedAt</code>, <code>how</code>, <code>winners[]</code> (rank, name, coins, reward, kind, code, player)</td></tr>
 <tr><td><code>webhook.test</code></td><td>Webhook only: a brand admin clicked <b>Send a test event</b>. Sent once (never retried), not in the events feed. Its <code>id</code> is <code>evt_test_…</code>, <code>seq</code> is <code>null</code>, and <code>player</code> and <code>context</code> are <code>null</code>. Don't dedupe or sort it by <code>seq</code> (several test events all have <code>null</code>); answer 2xx and otherwise ignore it</td><td><code>message</code></td></tr></table>
 <p class="mut">New event types and new fields may be added; ignore ones you don't know. Fields are never removed or renamed within v1.</p>
 
