@@ -116,6 +116,8 @@ export interface Context {
 export interface Coupon {
   code: string;
   valid: boolean;
+  /** Only on a goodie prize: something you send to the winner. Never valid at checkout. */
+  kind?: "goodie";
   status: "issued" | "used";
   source: "shop" | "prize" | "game";
   reward: string;

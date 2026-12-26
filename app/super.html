@@ -360,7 +360,7 @@ function exportCsv() {
 }
 
 async function load() {
-  try { [O, G, P] = await Promise.all([api("/api/super/overview"), api("/api/super/games"), api("/api/super/places")]); render(); }
+  try { [O, G, P] = await Promise.all([api("/api/super/overview"), api("/api/super/games"), api("/api/super/places").catch(() => null)]); render(); } // places: not on the server before this one (a deploy's overlap)
   catch (e) {
     $("app").innerHTML = `<div class="msg"><img src="/media/credexon-logo.png" alt="" style="width:56px;border-radius:50%"><h1 style="margin:14px 0">Super admin</h1>
       <p class="mut">${e.status === 401 ? "Sign in to the brand admin first, then come back to this page." : e.status === 403 ? "This account isn't a Credexon super admin." : esc(e.message)}</p>

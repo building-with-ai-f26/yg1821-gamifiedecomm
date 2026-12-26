@@ -550,7 +550,7 @@ function renderWinners() {
     <td>${esc(w.name)}<br><small class="mut">${esc(w.email || "no email")}<br>${esc(w.place) || "place not asked"}</small></td>
     <td style="min-width:130px">${esc(winPrize(w))}<br><small class="mut">${WIN_KIND[w.kind] || "🪙 Coins"}${w.code ? `<br><code style="white-space:nowrap">${esc(w.code)}</code>` : ""}</small></td>
     ${w.kind === "goodie" ? `<td><select id="wn-s-${i}" aria-label="Status" style="min-width:140px">${Object.entries(WN.statuses).map(([v, l]) => `<option value="${v}"${w.status === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      <input id="wn-d-${i}" type="date" aria-label="Date sent" max="${esc(WN.today)}" value="${esc(w.sentAt || "")}" style="color-scheme:dark"></td>
+      <input id="wn-d-${i}" type="date" aria-label="Date sent" max="${esc(WN.today)}" value="${esc(w.sentAt || "")}" onchange="if (this.value && $('wn-s-${i}').value === 'to_send') $('wn-s-${i}').value = 'sent'" style="color-scheme:dark"></td>
       <td><input id="wn-n-${i}" aria-label="Note" maxlength="200" value="${esc(w.staffNote)}" style="min-width:150px"><button class="btn" style="padding:5px 12px;margin-top:6px" onclick="saveWinner(${i}, this)">Save</button></td>`
       : `<td><span class="pill">${esc(winStatus(w))}</span></td><td></td>`}</tr>`).join("")}</table></div>` : '<p class="mut">No winners yet. They show here when a contest ends.</p>';
 }

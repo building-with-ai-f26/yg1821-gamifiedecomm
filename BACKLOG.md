@@ -114,7 +114,9 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 ## From pilot batches 2 and 3 (Dec 26)
 - [ ] **For the lawyer, before a real brand goes live:** can players aged 13 to 17 win goodies and is a parent's consent needed; India treats under-18s as children (DPDP Act); which US and Indian states to close; whether asking is enough proof; what to do with the email of someone who says they are under 13. Then set the closed places in `/super` and finish `/terms`, `/rules`, `/privacy`.
 - [ ] **Delete the account of someone under 13:** today the account and email stay (only "refused" is saved). Belongs with the privacy requests task (GitHub issue 14).
-- [ ] **Someone refused at one brand after passing at another** can still win a prize with points earned before. Decide with the lawyer.
+- [ ] **Someone refused at one brand after passing at another** drops off the boards and gets no prize there, and can no longer open the coins and coupons they had. Decide with the lawyer whether they keep them.
+- [ ] **A wrong birth date can't be undone.** The form reads the answers back before sending, but there is no staff action to clear a mistake. Decide if `/super` should have one (with a reason).
+- [ ] **Store sign-ins and the check:** ask for an emailed code before the check in a store session? It would stop a brand from answering for a shopper, at the cost of one more step for everyone coming from a store.
 - [ ] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it, and the pool has no error handler. Reconnect with a delay and log pool errors.
 
 ## Done

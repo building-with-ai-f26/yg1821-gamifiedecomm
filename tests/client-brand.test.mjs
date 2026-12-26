@@ -77,8 +77,13 @@ test("places: every US state, DC and territory, every Indian state and union ter
   assert.ok(!isOpen({ country: "other", region: null })); assert.ok(!isOpen(null));
 });
 test("prizes: money and near-money are spotted; coupons, goodies and amounts off are not", () => {
-  for (const t of ["$500", "500 USD", "₹1,000", "Rs. 500", "Win $500!", "Visa gift card", "Visa prepaid gift card", "PayPal $20", "Cash", "10% cashback", "1 lakh rupees", "Prize money", "$100 cash prize", "２００ USD"]) assert.ok(isMoney(t), t);
-  for (const t of ["20% off coupon", "$20 off coupon", "Cashmere scarf", "Tote bag", "Free AirPods", "Money clip", "$50 store voucher", "Coupon (no cash value)", "2 cinema tickets", "500 ml serum", "Playing cards", "Gift card", "iPhone 15", ""]) assert.ok(!isMoney(t), t);
+  for (const t of ["$500", "500 USD", "₹1,000", "Rs. 500", "Win $500!", "Visa gift card", "Visa prepaid gift card", "PayPal $20", "Cash", "10% cashback", "1 lakh rupees", "Prize money", "$100 cash prize", "２００ USD",
+    "₹500/-", "Rs. 500/-", "Rs 500 only", "₹500 each", "$500 bonus", "$500 money", "Money", "five hundred dollars", "Visa $100 gift card", "₹500 to your bank account", "Amazon Pay balance ₹500", "₹500 via UPI", "No entry fee cash prize"]) assert.ok(isMoney(t), t);
+  for (const t of ["20% off coupon", "$20 off coupon", "Cashmere scarf", "Tote bag", "Free AirPods", "Money clip", "$50 store voucher", "Coupon (no cash value)", "2 cinema tickets", "500 ml serum", "Playing cards", "Gift card", "iPhone 15", "",
+    "₹100 off on UPI payments", "Extra 5% off with Paytm", "10% off with Visa debit cards", "Free cash on delivery", "Coupon, cannot be exchanged for cash", "non-cash prize"]) assert.ok(!isMoney(t), t);
+  const name = { bareNumbers: false }; // contest names, descriptions and wheel labels
+  for (const t of ["Win ₹10,000 cash", "Top player gets ₹10,000 by UPI", "₹500"]) assert.ok(isMoney(t, name), t);
+  for (const t of ["50", "2027", "100 coins", "Top 3 win 500 coins"]) assert.ok(!isMoney(t, name), t);
   assert.equal(prizeKind({ note: "Tote", kind: "coupon" }), "coupon", "what the brand said wins");
   assert.equal(prizeKind({ note: "20% off" }), "coupon"); assert.equal(prizeKind({ note: "Free AirPods" }), "goodie"); assert.equal(prizeKind({ coins: 5 }), null);
 });
@@ -96,7 +101,8 @@ test("check: nothing opens at a client brand before it (no wallet, coins or even
   assert.equal(s.me, null); assert.equal(s.check.status, "needed");
   assert.equal(s.contests.length, 1, "they can look around");
   assert.ok(!/1[368]\b/.test(s.check.message), "the age limit isn't given away before the answer");
-  assert.equal(s.check.countries.find((c) => c.code === "US").regions.length, 56);
+  assert.equal(ok(await call("/api/places")).countries.find((c) => c.code === "US").regions.length, 56);
+  assert.deepEqual(ok(await call("/api/me/history", null, p, B)).events, [], "nothing that shows an older account");
   assert.equal((await state(null, B)).check, null, "signed out: nothing to answer yet");
   const item = s.shop.find((i) => i.name === "Mug").id;
   for (const [route, body] of [["/api/join", { contestId: cid }], ["/api/quiz/start", { contestId: cid }], ["/api/action", { type: "rating", productId: "p1", stars: 5 }], ["/api/checkin", {}],
@@ -111,7 +117,7 @@ test("check: nothing opens at a client brand before it (no wallet, coins or even
   assert.equal(ok(await v1(key, "/brand/purchases", { orderId: "G-1", productId: "p1", email: "gate@test.local", amount: 5 })).player, false);
 
   // A mistake is a plain error and costs nothing.
-  for (const bad of [{ birthDate: "" }, { birthDate: "1990-02-31" }, { birthDate: "2999-01-01" }, { country: "GB", region: "GB-LN" }, { region: "" }, { region: "IN-MH" }]) assert.equal((await check(p, B, bad)).status, 400, JSON.stringify(bad));
+  for (const bad of [{ birthDate: "" }, { birthDate: yearsAgo(0) }, { birthDate: yearsAgo(2) }, { birthDate: "1990-02-31" }, { birthDate: "2999-01-01" }, { country: "GB", region: "GB-LN" }, { region: "" }, { region: "IN-MH" }]) assert.equal((await check(p, B, bad)).status, 400, JSON.stringify(bad));
   const r = ok(await check(p, B));
   assert.equal(r.check, null); assert.equal(r.me.coins, 500);
   assert.equal((await events()).length, 1, "the brand hears of the player only now");
@@ -219,6 +225,7 @@ test("prize types: a client brand says coupon or goodie, never money; demo brand
   assert.equal((await save({ note: "Tote bag", kind: "constructor" })).status, 400);
   ok(await save({ note: "Tote bag", kind: "goodie" })); ok(await save({ coins: 20 }));
   assert.deepEqual((await state(null, B)).contests.map((c) => c.prizes[0]).sort((a, b) => a.coins - b.coins), [{ upTo: 1, coins: 0, note: "Tote bag", kind: "goodie" }, { upTo: 1, coins: 20, note: "" }]);
+  for (const extra of [{ name: "Win ₹10,000 cash" }, { desc: "Top player gets $100 by PayPal" }]) assert.equal((await call("/api/admin/contest", { name: "Fine", days: 7, prizes: [{ upTo: 1, coins: 5 }], scoring: { rating: 1 }, ...extra }, admin, B)).status, 400, JSON.stringify(extra));
   for (const name of ["$50 cash", "PayPal credit"]) assert.equal((await call("/api/admin/shop", { name, cost: 5 }, admin, B)).status, 400, name);
   ok(await call("/api/admin/shop", { name: "$5 off coupon", cost: 5 }, admin, B));
   ok(await save({ note: "Amazon gift card (demo prize)" }, "bonobos"));
@@ -246,6 +253,7 @@ test("winner list: coins, coupons and goodies of ended contests, filled in for g
   assert.equal((await update({}, admin, other)).status, 404, "not through another brand");
   for (const bad of [{ status: "constructor" }, { sentAt: "2026-02-31" }, { sentAt: "2999-01-01" }, { rank: 2 }]) assert.equal((await update(bad)).status, 400, JSON.stringify(bad));
   assert.equal((await update({ rank: 9 })).status, 404);
+  assert.match((await update({ status: "to_send", sentAt: "2026-01-05" })).data.error, /set the status to Sent/, "a date isn't dropped in silence");
   ok(await update({ staffNote: "Asked for the address by email" }));
   let row = (await list()).winners[0];
   assert.deepEqual([row.status, row.sentAt, row.staffNote], ["sent", (await list()).today, "Asked for the address by email"]);
@@ -265,6 +273,76 @@ test("winner list: coins, coupons and goodies of ended contests, filled in for g
   assert.equal(ok(await v1(key, "/brand/events")).events.find((e) => e.type === "prize.won" && e.data.rank === 1).data.kind, "goodie");
   await stop(); await start();
   assert.equal((await list()).winners.length, 3);
+  // Demo brands: a reward that doesn't say its kind stays a code for the store, as before.
+  const demo = (await state(null, "nike")).contests.find((x) => x.status === "live" && x.prizes[0].note), d = await player("demo-win@test.local");
+  if (demo) { ok(await call("/api/join", { contestId: demo.id }, d, "nike")); ok(await call("/api/action", { type: "rating", productId: (await state(d, "nike")).products[0].id, stars: 4 }, d, "nike")); ok(await call("/api/admin/contest/end", { id: demo.id }, admin, "nike"));
+    for (const c of (await state(d, "nike")).me.coupons) assert.equal(c.goodie, undefined, c.name); }
+});
+test("prize kind: what the brand said counts, whatever the words; a goodie's code never works at checkout", async () => {
+  const B = await brandOf("Kind Co"), key = await keyOf(B);
+  const cid = await contest(B, "Kind cup", { prizes: [{ upTo: 1, coins: 0, note: "Off-White hoodie", kind: "goodie" }, { upTo: 2, coins: 0, note: "Free shipping", kind: "coupon" }] });
+  const ps = [await player("kind-0@test.local"), await player("kind-1@test.local")];
+  for (const p of ps) { ok(await check(p, B)); ok(await call("/api/join", { contestId: cid }, p, B)); ok(await rate(p, B)); }
+  ok(await call("/api/admin/contest/end", { id: cid }, admin, B));
+  const w = ok(await call("/api/admin/winners", null, admin, B)).winners;
+  assert.deepEqual(w.map((x) => [x.reward, x.kind, x.status]), [["Off-White hoodie", "goodie", "to_send"], ["Free shipping", "coupon", "issued"]]);
+  const look = async (code) => ok(await v1(key, `/brand/coupons?code=${code}`));
+  assert.deepEqual([(await look(w[0].code)).valid, (await look(w[0].code)).kind], [false, "goodie"]);
+  assert.equal((await v1(key, "/brand/coupons/redeem", { code: w[0].code, orderId: "K-1" })).status, 409);
+  assert.equal((await call("/api/admin/coupon", { code: w[0].code, status: "used" }, admin, B)).status, 400);
+  assert.equal((await look(w[1].code)).valid, true); ok(await v1(key, "/brand/coupons/redeem", { code: w[1].code, orderId: "K-1" }));
+  const stats = ok(await v1(key, "/brand/stats")), reports = ok(await call("/api/admin/reports", null, admin, B));
+  assert.deepEqual([stats.couponsIssued, stats.couponsUsed, reports.couponTotals.issued, reports.coupons.length], [1, 1, 1, 1], "goodies aren't counted as coupons");
+});
+test("too young at one brand: off the boards and prizes of the others too, and the next player moves up", async () => {
+  const A = await brandOf("Board A"), B = await brandOf("Board B"), cid = await contest(A, "Board cup", { prizes: [{ upTo: 1, coins: 50, note: "Tote bag", kind: "goodie" }] });
+  const kid = await player("kid@test.local"), adult = await player("adult@test.local");
+  for (const p of [kid, adult]) { ok(await check(p, A)); ok(await call("/api/join", { contestId: cid }, p, A)); ok(await rate(p, A)); }
+  assert.equal((await state(kid, A)).me.joined[cid].rank, 1);
+  ok(await check(kid, B, { birthDate: yearsAgo(10) }));
+  const s = await state(adult, A);
+  assert.equal(s.me.joined[cid].rank, 1); assert.equal(s.contests[0].players, 1);
+  assert.equal((await state(kid, A)).me, null);
+  ok(await call("/api/admin/contest/end", { id: cid }, admin, A));
+  assert.deepEqual(ok(await call("/api/admin/winners", null, admin, A)).winners.map((x) => [x.rank, x.email]), [[1, "adult@test.local"]]);
+});
+test("one brand's store sign-in can't shut a shopper out of another brand, and says nothing about people who aren't its players", async () => {
+  const A = await brandOf("Lock A"), B = await brandOf("Lock B"), key = await keyOf(B), email = "lock@test.local";
+  const own = await player(email); ok(await check(own, A)); ok(await call("/api/profile", { name: "SkaterSam" }, own, A));
+  // Brand B can open a session for any email and answer for them.
+  const store = (await call("/api/auth/verify", { token: new URL(ok(await v1(key, "/brand/shoppers/token", { email })).url).searchParams.get("token") })).cookie;
+  assert.deepEqual(ok(await call("/api/me/history", null, store)).events, []);
+  assert.equal(ok(await check(store, null, { birthDate: yearsAgo(6) })).check.status, "refused");
+  assert.equal((await state(own, B)).check.status, "refused", "final at B");
+  assert.equal((await state(own, A)).me.coins, 500, "and only at B"); assert.equal((await savedUser(email)).tooYoung, undefined);
+  assert.ok(!JSON.stringify(ok(await call("/api/admin/overview", null, admin, B))).includes("SkaterSam"));
+});
+test("a place that closes: an open quiz, a store purchase and the player's own place", async () => {
+  const B = await brandOf("Shut Co"), key = await keyOf(B);
+  ok(await call("/api/super/brand/pilot-safe", { id: B, brandId: B, on: false, reason: "test" }, admin));
+  const cid = await contest(B, "Shut cup", { scoring: { rating: 5, purchase: 25, quiz_correct: 10 }, quiz: { enabled: true, questions: 3 } });
+  const p = await player("shut@test.local"); ok(await check(p, B, { region: "US-VT" })); ok(await call("/api/join", { contestId: cid }, p, B));
+  const me = (await state(p, B)).me;
+  assert.equal(me.place, "Vermont, United States"); assert.ok(me.changeFrom > Date.now());
+  assert.equal((await state(p, "apple")).me.place, undefined, "demo brands show none");
+  // A ready quiz set, so no AI is needed.
+  await stop();
+  const { createStore } = await import("../lib/store.js");
+  const s = await createStore({ file: DB_FILE }), db = await s.load(), c = db.contests.find((x) => x.id === cid);
+  db.pools[cid] = { key: `${c.quiz.topic}|${c.quiz.difficulty}|${c.quiz.questions}`, sets: [{ uses: 0, questions: [0, 1, 2].map((i) => ({ question: `Q${i}?`, options: ["Right", "a", "b", "c"], correct: 0, explanation: "x", difficulty: "easy", category: "general" })) }] };
+  s.save(db); s.checkAll(true); await s.close(); await start();
+  const quiz = ok(await call("/api/quiz/start", { contestId: cid }, p, B));
+  ok(await call("/api/super/places", { code: "US-VT", excluded: true, reason: "test" }, admin));
+  for (let i = 0; i < 3; i++) {
+    const q = i ? ok(await call("/api/quiz/next", { quizId: quiz.quizId, index: i }, p, B)).question : quiz.questions[0];
+    assert.equal(ok(await call("/api/quiz/answer", { quizId: quiz.quizId, index: i, choice: q.options.indexOf("Right") }, p, B)).correct, true);
+  }
+  const end = ok(await call("/api/quiz/finish", { quizId: quiz.quizId }, p, B));
+  assert.deepEqual([end.correct, end.points], [3, 0], "the score shows, without points");
+  const buy = ok(await v1(key, "/brand/purchases", { orderId: "S-1", productId: "p1", email: "shut@test.local", amount: 5 }));
+  assert.deepEqual([buy.player, buy.credited], [true, []], "recorded, no points");
+  assert.equal((await state(p, B)).me.joined[cid].points, 0);
+  ok(await call("/api/super/places", { code: "US-VT", excluded: false, reason: "test" }, admin));
 });
 test("winner list: contests that ended before it existed are listed, and nothing was left unsaved", async () => {
   await stop();

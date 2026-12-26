@@ -95,7 +95,7 @@ tr.demo td{opacity:.6}
 .adbar{height:8px;border-radius:calc(6px*var(--rs));background:var(--line);overflow:hidden;margin:10px 0}.adbar i{display:block;height:100%;width:0;background:var(--ok);transition:width .25s linear}
 .banner{background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 22%,var(--card)),color-mix(in srgb,var(--acc) 38%,var(--card)));border:1px solid var(--acc);border-radius:calc(14px*var(--rs));padding:14px 16px;margin-bottom:12px}
 .faq summary{cursor:pointer;font-weight:700;padding:8px 0}.faq p{margin:0 0 10px;color:var(--mut)}
-.consent{font-size:11px;color:var(--mut);margin-top:16px}.consent a{color:inherit}
+.consent{font-size:11px;color:var(--mut);margin-top:16px}#profilebody a{color:var(--acc)}.consent a{color:inherit}
 @media(max-width:760px){.app{flex-direction:column}aside{width:auto}.nav{display:flex;flex-wrap:wrap;gap:4px}.nav button{white-space:nowrap;width:auto;padding:7px 9px}.sec{display:none}main{padding:16px}}
 .cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
 /* Instant games (Dec 10): Spin Wheel and Scratch Card */
@@ -295,6 +295,7 @@ async function refresh() {
   if (ME !== nextPlayer) PS = {}; // never carry a draft across accounts
   ME = nextPlayer;
   if (ME && identified !== ME) { try { posthog.identify(ME); } catch (e) {} identified = ME; }
+  if (checkOpen && checkOpen !== "place" && !D.check) { checkOpen = ""; $("quizmodal").style.display = "none"; } // passed in another tab
   render();
   if (ME && !D.check && checkedIn !== ME) { checkedIn = ME; checkIn(); }
 }
@@ -371,7 +372,9 @@ function tick() {
 setInterval(tick, 1000);
 function joinLabel(c) { return c.entry.type === "free" ? "Join free" : c.entry.type === "coins" ? `Enter for ${c.entry.fee} coins` : (D.me && D.me.hasVipPass ? "Enter with VIP pass" : "🔒 Needs VIP pass"); }
 // The Join button of a live contest: closed once the end time has passed (tick() closes one already on screen).
+const closedNote = () => `📍 <b>This League isn't open for ${esc(D.check.place)} right now.</b> You keep your coins, coupons and the contests you've joined, but you can't join or earn more. <button class="btn ghost sm" onclick="checkForm()">I've moved</button>`;
 function joinButton(c) {
+  if (D.check && D.me) return '<button class="btn" disabled>Not open where you live</button>';
   const closed = c.endsAt && c.endsAt <= Date.now();
   return `<button class="btn" ${c.endsAt ? `data-until="${Number(c.endsAt)}"` : ""} ${closed ? "disabled" : ""} onclick="join('${c.id}')">${closed ? "Entry closed" : joinLabel(c)}</button>`;
 }
@@ -437,40 +440,64 @@ function joinPending() {
 // D.check is set when a signed-in shopper hasn't passed it here: needed (not answered), refused (too young) or closed
 // (their place isn't open). The server decides; this only asks. Nothing typed here goes to analytics (ph-no-capture).
 const onDate = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-function checkForm() {
-  const k = D.check, close = '<button type="button" class="btn ghost sm" onclick="checkLater()">Close</button>';
-  if (!k) return;
-  if (k.status === "refused") return quizModal(`<h2 style="margin-top:0">${esc(D.brand.name)} League</h2><p>${esc(k.message)}</p>${close}`);
-  const moving = k.status === "closed";
-  if (moving && k.changeFrom > Date.now()) return quizModal(`<h2 style="margin-top:0">Not open where you live</h2><p>${esc(D.brand.name)} League isn't open for: <b>${esc(k.place)}</b>.</p><p class="mut">Moved? You can change where you live from ${onDate(k.changeFrom)}.</p>${close}`);
-  quizModal(`<h2 style="margin-top:0">${moving ? "Where do you live now?" : "Before you play"}</h2>
-   <p class="mut">${moving ? "You can change this once every 30 days." : `Two quick questions for ${esc(D.brand.name)} League.`}</p>
+let PLACES = null; // countries and states on offer, loaded when the form first opens
+let checkOpen = ""; // why the form is on screen: the check's status, or "place" (changing where they live from My Profile)
+const checkClose = '<button type="button" class="btn ghost sm" onclick="checkLater()">Close</button>';
+function checkModal(html, focus) {
+  quizModal(`<div role="dialog" aria-modal="true" aria-labelledby="ck-title" tabindex="-1" id="ck-box" style="outline:none">${html}</div>`);
+  checkOpen = D.check?.status || "place"; $(focus || "ck-box").focus();
+}
+// said: a line shown above the form (e.g. the place they picked isn't open either).
+async function checkForm(said = "") {
+  const k = D.check, moving = !k || k.status === "closed", from = (k || D.me)?.changeFrom, place = (k || D.me)?.place;
+  if (!k && !place) return; // nothing to ask here (demo brands)
+  if (k?.status === "refused") return checkModal(`<h2 id="ck-title" style="margin-top:0">${esc(D.brand.name)} League</h2><p>${esc(k.message)}</p>${checkClose}`);
+  if (moving && from > Date.now()) return checkModal(k
+    ? `<h2 id="ck-title" style="margin-top:0">Not open where you live</h2><p>${esc(D.brand.name)} League isn't open for: <b>${esc(place)}</b>.</p><p class="mut">Moved? You can change where you live from ${onDate(from)}.</p>${checkClose}`
+    : `<h2 id="ck-title" style="margin-top:0">Where you live</h2><p><b>${esc(place)}</b></p><p class="mut">You can change this from ${onDate(from)}.</p>${checkClose}`);
+  try { PLACES ??= await api("/api/places"); } catch (e) { return toast(e.message, true); }
+  checkModal(`<h2 id="ck-title" style="margin-top:0">${moving ? "Where do you live now?" : "Before you play"}</h2>
+   <p class="mut">${said ? esc(said) : moving ? "You can change this once every 30 days." : `Two quick questions for ${esc(D.brand.name)} League.`}</p>
    <form class="ph-no-capture" onsubmit="sendCheck(event)" style="color-scheme:${document.documentElement.dataset.mode === "light" ? "light" : "dark"}">
+   <div id="ck-ask">
    ${moving ? "" : `<label for="ck-birth" style="${SI_LABEL}">Your date of birth</label><input id="ck-birth" type="date" required max="${new Date().toLocaleDateString("en-CA")}" autocomplete="bday" style="${SI_INPUT};font-size:16px">`}
-   <label for="ck-country" style="${SI_LABEL}">Country you live in</label><select id="ck-country" required onchange="checkRegions()" style="${SI_INPUT};font-size:16px"><option value="">Choose…</option>${k.countries.map((c) => `<option value="${esc(c.code)}">${esc(c.name)}</option>`).join("")}<option value="${esc(k.other)}">Another country</option></select>
-   <div id="ck-where" style="display:none"><label for="ck-region" style="${SI_LABEL}">State</label><select id="ck-region" style="${SI_INPUT};font-size:16px"></select></div>
+   <label for="ck-country" style="${SI_LABEL}">Country you live in</label><select id="ck-country" required onchange="checkRegions()" style="${SI_INPUT};font-size:16px"><option value="">Choose…</option>${PLACES.countries.map((c) => `<option value="${esc(c.code)}">${esc(c.name)}</option>`).join("")}<option value="${esc(PLACES.other)}">Another country</option></select>
+   <div id="ck-where" style="display:none"><label for="ck-region" style="${SI_LABEL}">State</label><select id="ck-region" style="${SI_INPUT};font-size:16px"></select></div></div>
+   <div id="ck-sure" style="display:none"></div>
    <button class="btn" style="width:100%;margin-top:14px" id="ck-btn">Continue</button></form>
    <div id="ck-msg" class="note" style="font-size:14px" role="alert"></div>
-   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your country and state. <a href="/privacy" target="_blank" rel="noopener" style="color:inherit">Privacy</a></p>${close}`);
+   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your country and state${moving ? "" : "; you can change them once every 30 days"}. <a href="/privacy" target="_blank" rel="noopener" style="color:inherit">Privacy</a></p>${checkClose}`, moving ? "ck-country" : "ck-birth");
 }
 function checkRegions() {
-  const c = D.check.countries.find((x) => x.code === $("ck-country").value);
+  const c = PLACES.countries.find((x) => x.code === $("ck-country").value);
   $("ck-where").style.display = c ? "block" : "none"; $("ck-region").required = Boolean(c);
   $("ck-region").innerHTML = c ? `<option value="">Choose…</option>${c.regions.map((r) => `<option value="${esc(r.code)}">${esc(r.name)}</option>`).join("")}` : "";
+}
+// The answers can't be changed afterwards (the place: for 30 days), so they are read back once before they are sent. A
+// date picker left on this year is caught here. It never says what the age limit is.
+function checkAgain(sure) {
+  $("ck-ask").style.display = sure ? "none" : "block"; $("ck-sure").style.display = sure ? "block" : "none";
+  $("ck-btn").textContent = sure ? "Yes, that's right" : "Continue"; $("ck-msg").textContent = "";
+  if (sure) $("ck-btn").focus(); else ($("ck-birth") || $("ck-country")).focus();
 }
 // Closed without answering: don't open by itself again in this tab (Sign in and Join still open it).
 function checkLater() { pendingJoin = null; try { sessionStorage.setItem("crx_check_later", "1"); } catch (e) {} closeQuiz(); }
 async function sendCheck(ev) {
   ev.preventDefault();
+  const birth = $("ck-birth")?.value, country = $("ck-country"), region = $("ck-region"), where = [region.value && region.selectedOptions[0].text, country.selectedOptions[0].text].filter(Boolean).join(", ");
+  if ($("ck-sure").style.display === "none") {
+    $("ck-sure").innerHTML = `<p style="font-size:17px;line-height:1.5">${birth ? `You were born on <b>${onDate(birth + "T00:00:00")}</b> and you live in` : "You live in"} <b>${esc(where)}</b>. Is that right?</p><button type="button" class="btn ghost sm" onclick="checkAgain(false)">Change</button>`;
+    return checkAgain(true);
+  }
   $("ck-btn").disabled = true;
   try {
-    const r = await api("/api/me/eligibility", { birthDate: $("ck-birth")?.value, country: $("ck-country").value, region: $("ck-region").value });
-    D.check = r.check;
-    if (r.check) return checkForm(); // too young, or not open there
+    const r = await api("/api/me/eligibility", { birthDate: birth, country: country.value, region: region.value });
+    const had = Boolean(D.me); D.check = r.check; if (r.me) D.me = r.me;
+    if (r.check) return checkForm(`${D.brand.name} League isn't open for ${where} right now.`); // too young, or not open there
     closeQuiz(); await refresh();
-    toast(`You're in${D.me ? `: ${fmt(D.me.coins)} coins in your wallet` : ""}`);
+    toast(had ? "Saved" : `You're in${D.me ? `: ${fmt(D.me.coins)} coins in your wallet` : ""}`);
     joinPending();
-  } catch (e) { $("ck-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; $("ck-btn").disabled = false; }
+  } catch (e) { checkAgain(false); $("ck-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; $("ck-btn").disabled = false; }
 }
 async function signOut() {
   await act(async () => { await api("/api/auth/logout", {}); try { posthog.reset(); } catch (e) {} identified = null; toast("Signed out"); await refresh(); });
@@ -522,7 +549,7 @@ async function redeem(itemId) {
 // never the ones after it (B1-3): each next question comes from /api/quiz/next when it is shown. QZ.total = how many.
 let QZ = null, quizLoading = null; // quizLoading: the start in progress (✕ while loading cancels showing it)
 function quizModal(html) { $("quizcard").innerHTML = html; $("quizmodal").style.display = "flex"; }
-function closeQuiz() { quizLoading = null; if (QZ) { clearInterval(QZ.tick); clearTimeout(QZ.timer); } $("quizmodal").style.display = "none"; QZ = null; liveWaiting = false; refresh(); }
+function closeQuiz() { quizLoading = null; checkOpen = ""; if (QZ) { clearInterval(QZ.tick); clearTimeout(QZ.timer); } $("quizmodal").style.display = "none"; QZ = null; liveWaiting = false; refresh(); }
 async function startQuiz(id) {
   const c = C(id);
   quizModal(`<div class="row"><h2 style="margin:0">🧠 ${esc(c.name)} quiz</h2><button class="qx" onclick="closeQuiz()" title="Close: your quiz stays ready, Play again to carry on" aria-label="Close">✕</button></div><div class="spinner"></div><p class="mut" style="text-align:center">Getting your questions ready…<br><small>Topic: ${esc(D.topics[c.quiz.topic])} · ${esc(c.quiz.difficulty)}</small></p>`);
@@ -647,13 +674,15 @@ function scoringRows(c) {
     + `<div class="row" style="padding:8px 0"><span class="mut">Live contests you can join at once</span><span class="price">${D.maxActiveContests} max</span></div>`;
 }
 
-// Preview the current offer only. The server decides the actual award at submission time.
+// Playing and earning are off here for this player: the brand is paused, or their place has closed.
+const earnOff = () => (D.brand.paused ? "Earning is paused." : D.check ? "Earning is off: this League isn't open where you live." : "");
+// Preview the current offer only. The server decides the actual award at submission time. paused: why earning is off, if it is.
 function reviewOffer(type, live, me, paused, atLimit) {
   const offers = live.filter((c) => c.scoring[type] > 0);
   const joined = offers.filter((c) => me?.joined[c.id]);
   const points = paused ? 0 : joined.reduce((sum, c) => sum + c.scoring[type], 0);
   let detail;
-  if (paused) detail = "Earning is paused.";
+  if (paused) detail = typeof paused === "string" ? paused : "Earning is paused.";
   else if (!live.length) detail = "No live contest.";
   else if (!offers.length) detail = "No live contest scores this action.";
   else if (joined.length) {
@@ -670,7 +699,7 @@ function render() {
   if (!D) return;
   $("pausednote").innerHTML = D.brand.paused ? `<div class="banner">⏸️ <b>${esc(D.brand.name)}'s League is paused for now.</b> You can look around; joining, quizzes and earning are off until it's back. Your points and coins are safe.</div>` : "";
   // A player whose state or country was closed after they started: they keep what they have.
-  if (D.check && D.me) $("pausednote").innerHTML += `<div class="banner">📍 <b>This League isn't open for ${esc(D.check.place)} right now.</b> You keep your coins, coupons and the contests you've joined, but you can't join or earn more. <button class="btn ghost sm" onclick="checkForm()">I've moved</button></div>`;
+  if (D.check && D.me) $("pausednote").innerHTML += `<div class="banner">${closedNote()}</div>`;
   $("brandname").textContent = D.brand.name; $("maxc").textContent = D.maxActiveContests;
   applyBrand(D.brand);
   const me = D.me;
@@ -767,16 +796,17 @@ function render() {
     const joinedLive = live.filter((c) => me?.joined[c.id]);
     const ptsFor = (type) => { const hits = joinedLive.map((c) => c.scoring[type] || 0).filter((x) => x > 0); return hits.length ? `+${hits.reduce((s, x) => s + x, 0)} pts · ${hits.length} contest${hits.length > 1 ? "s" : ""}` : "no joined contest scores this"; };
     const done = (t, pid) => me && me.done[`${t}:${pid}`];
-    const offer = (type) => reviewOffer(type, live, me, D.brand.paused, joinedLive.length >= D.maxActiveContests);
-    const signInButton = '<button class="btn sm" onclick="signIn()">Sign in</button>';
+    const offer = (type) => reviewOffer(type, live, me, me ? earnOff() : D.brand.paused, joinedLive.length >= D.maxActiveContests);
+    const signInButton = `<button class="btn sm" onclick="signIn()">${D.check ? "Continue" : "Sign in"}</button>`;
     let prompt = "";
     if (!D.brand.paused) {
       if (!live.length) prompt = `<b>No live contests</b><div class="note">Reviews earn 0 points right now. Joining later won't add points for earlier submissions.</div>${me ? "" : signInButton}`;
-      else if (!me) prompt = `Sign in and join a contest to earn points. ${signInButton}`;
+      else if (!me) prompt = D.check && D.check.status !== "needed" ? esc(D.check.message) : `${D.check ? "Answer two quick questions" : "Sign in"} and join a contest to earn points. ${signInButton}`;
+      else if (D.check) prompt = closedNote();
       else if (!joinedLive.length) prompt = `Join a contest before you submit. Earlier submissions won't earn points. <button class="btn sm" onclick="go('contests')">Browse contests</button>`;
     }
     $("shopbody").innerHTML = (prompt ? `<div class="card">${prompt}</div>` : "")
-      + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
+      + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 || earnOff() ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
       + `<div class="grid">${D.products.map((p) => { PS[p.id] ??= { open: false, stars: 0 }; const s = PS[p.id];
         return `<div class="card prod"><div class="img">${esc(p.emoji)}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
          ${p.url ? `<a class="mut" style="font-size:13px" href="${esc(shopLink(p))}" target="_blank" rel="noopener">Shop at ${esc(D.brand.name)} ↗</a>` : ""}
@@ -785,10 +815,10 @@ function render() {
           <div class="act"><b>✍️ Write a review</b>${done("review", p.id) ? '<div class="done">✓ Review posted</div>' : `${offer("review")}
             <div class="note" id="review-note-${p.id}">You get contest points for any honest review, good or bad.</div>
             <textarea id="t-${p.id}" class="ph-no-capture ph-mask" aria-label="Review of ${esc(p.name)}" aria-describedby="review-note-${p.id} review-limit-${p.id}" maxlength="2000" rows="3" placeholder="30+ words about this product"
-              data-product="${esc(p.id)}" oninput="PS[this.dataset.product].draft=this.value">${esc(s.draft)}</textarea><button class="btn sm" onclick="earnAction('${p.id}','review')">Post review</button>
+              data-product="${esc(p.id)}" oninput="PS[this.dataset.product].draft=this.value">${esc(s.draft)}</textarea><button class="btn sm" onclick="earnAction('${p.id}','review')" ${me && earnOff() ? "disabled" : ""}>Post review</button>
             <div class="note" id="review-limit-${p.id}">30 words minimum · 2,000 characters maximum</div>`}</div>
           ${D.brand.pilotSafe ? "" : `<div class="act"><b>📸 Photo review</b>${done("photo", p.id) ? '<div class="done">✓ Photo added</div>' : `${offer("photo")}<button class="btn ghost sm" onclick="earnAction('${p.id}','photo')">Upload photo (demo)</button>`}</div>`}
-          <div class="act"><b>⭐ Star rating</b>${done("rating", p.id) ? '<div class="done">✓ Rated</div>' : `${offer("rating")}<div class="stars">${[1, 2, 3, 4, 5].map((n) => `<span class="${n <= s.stars ? "on" : ""}" onclick="PS['${p.id}'].stars=${n};render()">★</span>`).join("")}</div><button class="btn ghost sm" onclick="earnAction('${p.id}','rating')">Submit rating</button>`}</div>
+          <div class="act"><b>⭐ Star rating</b>${done("rating", p.id) ? '<div class="done">✓ Rated</div>' : `${offer("rating")}<div class="stars">${[1, 2, 3, 4, 5].map((n) => `<span class="${n <= s.stars ? "on" : ""}" onclick="PS['${p.id}'].stars=${n};render()">★</span>`).join("")}</div><button class="btn ghost sm" onclick="earnAction('${p.id}','rating')" ${me && earnOff() ? "disabled" : ""}>Submit rating</button>`}</div>
           ${D.brand.pilotSafe ? "" : D.brand.storeConnected ? `<div class="act"><b>🛒 Shop at ${esc(D.brand.name)}</b><div class="note">${ptsFor("purchase")} · counted automatically when you check out signed in with this email</div></div>` : `<div class="act"><b>👥 Refer a friend</b><div class="note">${ptsFor("referral")} · demo simulates the friend signing up</div>${done("referral", p.id) ? '<div class="done">✓ Friend referred</div>' : `<button class="btn ghost sm" onclick="earnAction('${p.id}','referral')">Copy referral link</button>`}</div>
           <div class="act"><b>🛒 Buy with coupon GLOWLEAGUE</b><div class="note">${ptsFor("purchase")} · demo purchase, no payment</div>${done("purchase", p.id) ? '<div class="done">✓ Bought</div>' : `<button class="btn sm" onclick="earnAction('${p.id}','purchase')">Buy now (demo)</button>`}</div>`}
          </div>` : ""}</div>`; }).join("")}</div>`;
@@ -804,7 +834,7 @@ function render() {
   // Wallet & coupons
   $("wbal").textContent = fmt(me ? me.coins : 0); $("wearn").textContent = "+" + fmt(me ? me.stats.coinsEarned : 0); $("wspent").textContent = "−" + fmt(me ? me.stats.coinsSpent : 0);
   $("hist").innerHTML = me && me.history.length ? `<table><tr><th>Activity</th><th>Coins</th></tr>${me.history.map((h) => `<tr><td>${esc(h.what)}</td><td class="${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : ""}${fmt(h.coins)}</td></tr>`).join("")}</table>` : '<span class="mut">No activity yet</span>';
-  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.status === "used" ? '<td class="mut">Used</td>' : c.goodie ? `<td>${goodieText(c.goodie)}</td>` : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop' + (D.brand.pilotSafe ? " or win a contest prize" : ", win a contest prize or win one in Games") + ' to get a coupon.</span>';
+  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.goodie ? `<td>${goodieText(c.goodie)}</td>` : c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop' + (D.brand.pilotSafe ? " or win a contest prize" : ", win a contest prize or win one in Games") + ' to get a coupon.</span>';
 }
 
 // ---------- My Profile (Build 5) ----------
@@ -817,6 +847,7 @@ async function loadHistory() {
 const agoText = (t) => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 function renderProfile() {
   const me = D && D.me;
+  if (!me && D?.check) { $("profilebody").innerHTML = `<div class="card">${D.check.status === "needed" ? "Answer two quick questions to start playing." : esc(D.check.message)} ${D.check.status === "refused" ? "" : `<button class="btn sm" onclick="checkForm()">${D.check.status === "needed" ? "Continue" : "Details"}</button>`}</div>`; return; }
   if (!me) { $("profilebody").innerHTML = `<div class="card">Sign in to see your profile, stats and game history. <button class="btn sm" onclick="signIn()">Sign in</button></div>`; return; }
   const st = me.stats, live = Object.keys(me.joined).filter((id) => C(id) && C(id).status === "live");
   const ended = Object.keys(me.joined).filter((id) => C(id) && C(id).status !== "live");
@@ -828,7 +859,7 @@ function renderProfile() {
   $("profilebody").innerHTML = `
   <div class="card"><div style="display:flex;gap:14px;align-items:center">
     <div class="avatar">${esc((me.name || "?")[0].toUpperCase())}</div>
-    <div style="flex:1"><h2 style="margin:0">${esc(me.name)}</h2><small class="mut">${esc(me.email || "")} · playing since ${new Date(me.createdAt || Date.now()).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}</small></div>
+    <div style="flex:1"><h2 style="margin:0">${esc(me.name)}</h2><small class="mut">${esc(me.email || "")} · playing since ${new Date(me.createdAt || Date.now()).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}${me.place ? `<br>Lives in ${esc(me.place)} · <a href="#" onclick="checkForm();return false">Change</a>` : ""}</small></div>
     <button class="btn ${/^Player \d+$/.test(me.name) ? "" : "ghost "}sm" onclick="editName()">${/^Player \d+$/.test(me.name) ? "Pick a name" : "Edit name"}</button></div></div>
   <div class="pkpis">
     ${k("🪙 Coins", fmt(me.coins), `<a href="#" onclick="go('wallet');return false">wallet →</a>`)}
@@ -864,8 +895,9 @@ function oddsTable(g) {
    ${g.id === "spin" ? '<p class="mut" style="font-size:12px;margin:6px 0 0">Every slice is drawn the same size; these are the real chances.</p>' : ""}</details>`;
 }
 function gameButton(g) {
-  if (!D.me) return `<button class="btn" onclick="signIn()">Sign in to play</button>`;
+  if (!D.me) return `<button class="btn" onclick="signIn()">${D.check ? "Continue" : "Sign in to play"}</button>`;
   if (D.brand.paused) return `<button class="btn" disabled>Paused</button>`;
+  if (D.check) return '<button class="btn" disabled>Not open where you live</button>';
   if (g.playsLeft <= 0) return `<button class="btn" disabled>No plays left today</button>`;
   if (D.me.coins < g.cost) return `<button class="btn" disabled>Need ${g.cost - D.me.coins} more coins</button>`;
   return `<button class="btn acc" id="play-${g.id}" onclick="playGame('${g.id}')">${g.id === "spin" ? "Spin" : "Buy a card"} · ${g.cost} coins</button>`;

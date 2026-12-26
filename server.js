@@ -19,7 +19,7 @@ import * as auth from "./lib/auth.js";
 import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
 import { PRIZE_KINDS, GOODIE_STATUSES, prizeKind, isMoney } from "./lib/prizes.js";
-import { COUNTRIES, OTHER, readPlace, placeName, minAge, isOpen, excludableName, ageOn } from "./lib/places.js";
+import { COUNTRIES, OTHER, readPlace, placeName, placeZone, minAge, isOpen, excludableName, ageOn } from "./lib/places.js";
 import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "./lib/games.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -515,7 +515,8 @@ function scoreQuiz(u, qz, how = "finished") {
   const correct = qz.questions.filter((q, i) => qz.answers[i] === q.correct).length;
   const total = qz.questions.length;
   const perfect = correct === total;
-  const points = isLive(c) ? correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0) : 0;
+  // Nor for a player who can't earn here any more (their place closed while the quiz was open).
+  const points = isLive(c) && !checkStatus(u, brandOf(c)) ? correct * (c.scoring.quiz_correct || 0) + (perfect ? c.scoring.quiz_perfect || 0 : 0) : 0;
   if (points > 0) credit(u, c, points, `Quiz: ${correct}/${total} correct${perfect ? " (perfect!)" : ""}`, "quiz");
   u.stats.quizCorrect += correct;
   if (j) j.correct = (j.correct ?? j.bestQuiz ?? 0) + correct; // this contest's right answers (brand stats); before Dec 11 only the best play was kept
@@ -609,6 +610,11 @@ function checkStatus(u, B) {
   if (!k.ok || u.tooYoung) return "refused";
   return isOpen(k, excludedCodes()) ? null : "closed";
 }
+// Under age: off this brand's boards and without prizes too, also where they had passed before (the next player moves up).
+// The brand on a store sign-in's log line: at a client brand only for its players, or its admins would see people who
+// were refused or haven't answered yet.
+const signedInAt = (u, brandId) => (brandId && (DEMO_BRANDS.has(brandId) || u.wallets?.[brandId]) ? { brandId } : {});
+const refusedHere = (u, B) => Boolean(u.tooYoung) && isClientBrand(B);
 const CHECK_MESSAGES = {
   needed: "Answer the two questions about your age and where you live first",
   refused: "Sorry, you can't take part in this League.",
@@ -626,9 +632,9 @@ function checkView(u, B) {
   if (!status) return null;
   const k = u.checks?.[B.id];
   return { status, message: CHECK_MESSAGES[status],
-    ...(status === "closed" ? { place: placeName(k), changeFrom: k.placeAt + PLACE_CHANGE_MS } : {}),
-    ...(status === "refused" ? {} : { countries: Object.entries(COUNTRIES).map(([code, c]) => ({ code, name: c.name, regions: c.regions })), other: OTHER }) };
+    ...(status === "closed" ? placeView(k) : {}) };
 }
+const placeView = (k) => ({ place: placeName(k), changeFrom: k.placeAt + PLACE_CHANGE_MS });
 // The signed-in player as this brand's page may show them: null until they pass the check (or have a wallet from before).
 const playerHere = (u, B) => { const status = checkStatus(u, B); return !status || (status === "closed" && u.wallets?.[B.id]) ? u : null; };
 
@@ -787,7 +793,7 @@ function standings(c) {
 }
 function buildStandings(c) {
   const v = boardKey(c.id);
-  const real = contestPlayers(c)
+  const real = contestPlayers(c).filter((u) => !refusedHere(u, brandOf(c)))
     .map((u) => { const j = u.joined[c.id]; return { name: publicName(u), points: j.points, user: u.key, at: j.lastScoredAt ?? j.joinedAt ?? 0 }; })
     .sort((a, b) => b.points - a.points || a.at - b.at)
     // A rank (and a prize) needs at least 1 point (Dec 9 QA, G-01): joining and doing nothing wins nothing.
@@ -812,7 +818,7 @@ function publicBoard(c, me) {
 }
 function prizeFor(c, rank) {
   const p = c.prizes.find((x) => rank <= x.upTo);
-  return p ? { coins: p.coins, note: p.note || "" } : null;
+  return p ? { coins: p.coins, note: p.note || "", ...(p.kind && p.note ? { kind: p.kind } : {}) } : null;
 }
 // kind: the Earn action type (review, rating, purchase, …), "quiz" or "streak"; counted per contest for admin Reports.
 function credit(u, c, points, reason, kind) {
@@ -836,7 +842,7 @@ function playerAtBrand(u, B) {
   const joined = Object.entries(u.joined).filter(([id]) => db.contests.find((c) => c.id === id)?.brandId === B.id).map(([, j]) => j);
   const onlyHere = Object.keys(u.wallets || {}).every((id) => id === B.id) && joined.length === Object.keys(u.joined).length
     && !u.unassignedActions && Object.keys(done).length === Object.keys(W.done || {}).length;
-  if (onlyHere) return { stats: u.stats, done, since: u.createdAt };
+  if (onlyHere) return { stats: u.stats, done, since: isClientBrand(B) ? W.openedAt ?? u.createdAt : u.createdAt };
   const sum = (f) => joined.reduce((s, j) => s + (f(j) || 0), 0);
   const times = (type) => Object.entries(done).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
   const coins = W.history.map((h) => h.coins || 0);
@@ -860,7 +866,8 @@ function publicUser(u, B) {
   }));
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
   // The internal user key is never sent: the page uses the per-brand player id (pid), the same id the client API shows.
-  return { pid: playerId(B, u.key), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
+  const at = isClientBrand(B) ? u.checks?.[B.id] : null; // where they said they live, and when they can change it
+  return { pid: playerId(B, u.key), ...(at?.country ? placeView(at) : {}), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -1016,7 +1023,7 @@ function endContest(c, how = "manual") {
     const coins = p.prize.coins || 0, note = prizeNote(p.prize.note), kind = prizeKind({ note, kind: p.prize.kind });
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
     const code = note ? newCouponCode(brandOf(c), "WIN") : null;
-    if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued", ...(kind === "goodie" ? { goodie: { status: "to_send", sentAt: null } } : {}) });
+    if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued", ...(p.prize.kind === "goodie" ? { goodie: { status: "to_send", sentAt: null } } : {}) }); // only when the brand said so: a guess (demo brands, older prizes) stays a code for the store
     if (coins) moveCoins(u, brandOf(c), coins, "prize", `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, c.id);
     else W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name} ${note}`, coins: 0 });
     log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code, ...(kind ? { kind } : {}) });
@@ -1128,6 +1135,7 @@ function applyExt(u, B, ext) {
     (u.heldExt ??= {})[B.id] = { ...u.heldExt[B.id], ...ext };
     return null;
   }
+  if (!u.wallets?.[B.id] && u.heldExt?.[B.id]) { ext = { ...u.heldExt[B.id], ...ext }; markUser(u); delete u.heldExt[B.id]; }
   if (ext.externalId) { const other = userByExternalId(B, ext.externalId); if (other && other.key !== u.key) { delete ext.externalId; log("ext_conflict", { brandId: B.id }); } }
   if (!Object.keys(ext).length) return walletOf(u, B);
   const W = u.wallets?.[B.id];
@@ -1191,12 +1199,15 @@ function findCoupon(B, code, orderId) {
   if (open.length > 1) fail(409, "This code belongs to more than one League coupon: don't apply it, and ask Credexon support");
   return open[0] || all[0];
 }
-const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used", status: k.status || "issued", source: k.game ? "game" : k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
+const isCoupon = (k) => !k.goodie; // a goodie is sent, not used at checkout: counted under Winners, not with the coupons
+// A goodie's code is only a reference for the brand and the winner: it is never valid at checkout.
+const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used" && !k.goodie, ...(k.goodie ? { kind: "goodie" } : {}), status: k.status || "issued", source: k.game ? "game" : k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
   issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
 const money = (x) => { if (x === undefined || x === null || x === "") return null; const n = Number(x); if (!(n >= 0 && n < 1e8)) fail(400, "amount must be a number"); return Math.round(n * 100) / 100; };
 function redeemCoupon(B, code, orderId, amount, test) {
   const found = findCoupon(B, code, orderId) || fail(404, "Coupon not found for this brand");
   const { u, k } = found;
+  if (k.goodie) fail(409, "This code is for a goodie you send to the winner (Admin → Winners), not a coupon for checkout");
   if (k.status === "used") { if (orderId && k.orderId === orderId) return { ...couponView(B, found), duplicate: true }; fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`); }
   if (test) return { ...couponView(B, found), status: "used", valid: false, test: true };
   Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount });
@@ -1277,7 +1288,7 @@ const v1Routes = {
     const W = u?.wallets?.[B.id];
     if (B.api.orders.includes(line) || B.api.orders.includes(orderId) || W?.orders?.includes(line)) return { ok: true, duplicate: true, player: Boolean(u), credited: [] };
     const credited = [];
-    if (u && !B.paused) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = scoringOf(c).purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); } // paused brand: sales still tracked, no points
+    if (u && !B.paused && !checkStatus(u, B)) for (const id of activeJoins(u, B)) { const c = contestById(id), pts = scoringOf(c).purchase || 0; if (pts > 0) credited.push({ contestId: c.id, points: pts }); } // paused brand, or a player whose place closed: sales still tracked, no points
     if (ctx.apiTest) return { ok: true, duplicate: false, player: Boolean(u), credited, test: true };
     B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
     B.productStats[p.id].purchases++;
@@ -1314,7 +1325,7 @@ const v1Routes = {
   // Totals for dashboards and invoices.
   "GET /api/v1/brand/stats": (q, b, ctx) => {
     const B = ctx.brand, players = brandPlayers(B);
-    const coupons = players.flatMap((u) => u.wallets[B.id].coupons);
+    const coupons = players.flatMap((u) => u.wallets[B.id].coupons).filter(isCoupon);
     return { currency: B.currency, players: players.length, contests: brandContests(B).length, liveContests: brandContests(B).filter((c) => c.status === "live").length,
       joins: players.reduce((n, u) => n + Object.keys(u.joined).filter((id) => contestById(id)?.brandId === B.id).length, 0),
       couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, ...B.api.totals };
@@ -1397,6 +1408,9 @@ const routes = {
   // good (each is logged by kind and id). Both should stay 0: anything else needs a look at the log (B3-1).
   "GET /api/health": () => ({ ok: true, storage: store.kind, failedSaves: store.stats.failed, rowsSetAside: store.stats.setAside,
     ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
+
+  // The countries and states the age and place check offers (lib/places.js).
+  "GET /api/places": () => ({ countries: Object.entries(COUNTRIES).map(([code, c]) => ({ code, name: c.name, regions: c.regions })), other: OTHER }),
 
   "GET /api/state": (q, b, ctx) => {
     const B = ctx.brand, check = checkView(ctx.user, B), me = playerHere(ctx.user, B);
@@ -1547,7 +1561,7 @@ const routes = {
       delete db.loginTokens[h]; delete db.loginCodes[t.email];
       if (!t.brand) clearLimit(`code:wrong:${t.email}`); // the emailed link proves the inbox: codes work again (R1-3)
       if (t.brand && t.ext && db.brands[t.brand]) applyExt(ctx.user, db.brands[t.brand], t.ext);
-      log("signed_in", { user: ctx.user.key, how: t.brand ? "brand store, already signed in" : "link, already signed in", ...(t.brand ? { brandId: t.brand } : {}) });
+      log("signed_in", { user: ctx.user.key, how: t.brand ? "brand store, already signed in" : "link, already signed in", ...signedInAt(ctx.user, t.brand) });
       save();
       return { ok: true, next: t.brand ? storeNext() : "/" };
     }
@@ -1559,7 +1573,7 @@ const routes = {
       if (t.ext && db.brands[t.brand]) applyExt(u, db.brands[t.brand], t.ext); // the client's ids, on this brand's wallet only
       const session = auth.newToken();
       setSession(auth.hashToken(session), { user: u.key, exp: Date.now() + auth.SESSION_TTL_MS, brand: t.brand });
-      log("signed_in", { user: u.key, how: "brand store", brandId: t.brand });
+      log("signed_in", { user: u.key, how: "brand store", ...signedInAt(u, t.brand) });
       save();
       ctx.setCookie(auth.sessionCookie(session, { secure: IS_PROD, maxAgeMs: auth.SESSION_TTL_MS }));
       return { ok: true, next: storeNext() };
@@ -1607,9 +1621,16 @@ const routes = {
         Object.assign(k, place, { placeAt: now });
       }
     } else {
-      const age = ageOn(b.birthDate, dayIn(B.timeZone)) ?? fail(400, "Enter your date of birth");
+      // On the calendar of the country they live in: the brand's could still be a day behind on their birthday.
+      const age = ageOn(b.birthDate, dayIn(placeZone(place.country))) ?? fail(400, "Enter your date of birth");
+      if (age < 4) fail(400, "Check the year in your date of birth"); // a date picker left on this year, not an answer
       const ok = age >= minAge(place.country) && !u.tooYoung;
-      if (!ok) { u.tooYoung ??= now; delete u.heldExt; }
+      if (!ok) {
+        // Final. For the whole account only when they signed in themselves: a store opens sessions for any email, so an
+        // answer given in one counts for that store alone (one brand must never shut a shopper out of another).
+        if (!ctx.brandScope && !u.tooYoung) { u.tooYoung = now; for (const id of Object.keys(u.joined)) touchBoard(db.contests.find((c) => c.id === id)); for (const id of Object.keys(u.wallets || {})) touchBrandBoards({ id }); }
+        if (u.tooYoung) delete u.heldExt; else if (u.heldExt) delete u.heldExt[B.id];
+      }
       (u.checks ??= {})[B.id] = ok ? { ok, at: now, ...place, placeAt: now } : { ok, at: now };
       log("age_checked", { ok }); // a count only: with a brand or a player, the brand's admins would see who was refused
     }
@@ -1733,6 +1754,7 @@ const routes = {
 
   "POST /api/quiz/start": async (_, b, ctx) => {
     const u = requireUser(ctx), c = playerContest(ctx, b.contestId);
+    refuseUnchecked(u, brandOf(c), { walletOk: true }); // a started quiz can still be finished in a closed place, for 0 points
     closeOldQuizzes(u);
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
@@ -1750,7 +1772,7 @@ const routes = {
   "POST /api/quiz/answer": (_, b, ctx) => {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
-    playerContest(ctx, qz.contestId);
+    refuseUnchecked(u, brandOf(playerContest(ctx, qz.contestId)), { walletOk: true });
     const i = Number(b.index), choice = Number(b.choice);
     const q = qz.questions[i] || fail(400, "Bad question");
     if (!Number.isInteger(choice) || choice < -1 || choice >= q.options.length) fail(400, "Bad answer"); // -1 = time's up
@@ -1771,7 +1793,7 @@ const routes = {
   "POST /api/quiz/next": (_, b, ctx) => {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
-    playerContest(ctx, qz.contestId);
+    refuseUnchecked(u, brandOf(playerContest(ctx, qz.contestId)), { walletOk: true });
     if (Number(b.index) !== qz.answers.length || !qz.questions[qz.answers.length]) fail(400, "Answer the questions in order");
     if (showNextQuestion(qz)) save();
     return { secondsLeft: quizSecondsLeft(qz), question: publicQuestion(qz.questions[qz.answers.length]) };
@@ -1781,6 +1803,7 @@ const routes = {
     const u = requireUser(ctx);
     const qz = openQuiz(u, b.quizId) || fail(404, "Quiz not found or already finished");
     const c = playerContest(ctx, qz.contestId);
+    refuseUnchecked(u, brandOf(c), { walletOk: true });
     // Only after the last answer (R1-2). A page loaded before questions came one at a time (B1-3) counts the questions
     // it was sent, so it would end the quiz after the first answer, scoring the unseen ones as wrong and using the play.
     // It gets this error instead, and a reload carries on with the same quiz. Past QUIZ_TTL_MS it is scored as it is.
@@ -1886,6 +1909,7 @@ const routes = {
   // Read from the activity log the server keeps in memory (newest 5,000 lines across all players).
   "GET /api/me/history": (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
+    if (!playerHere(u, B)) return { events: [] }; // nothing before the age and place check: it would show an older account
     const cn = (id) => db.contests.find((c) => c.id === id)?.name || "a contest";
     // This brand's lines only: contest lines by the contest's brand, others by the brandId they were logged with
     // (lines from before brands existed have none and show on every brand).
@@ -1948,7 +1972,7 @@ const generalCache = new Map(); // brandId -> { v, at, boards: { name -> { list,
 let contestBrand = new Map();
 function buildGeneral(B) {
   contestBrand = new Map(db.contests.map((c) => [c.id, c.brandId]));
-  const users = brandPlayers(B), boards = {};
+  const users = brandPlayers(B).filter((u) => !refusedHere(u, B)), boards = {};
   for (const [k, fn] of Object.entries(PLAYER_BOARDS)) {
     const list = users.map((u) => ({ name: publicName(u), value: fn(u, B), user: u.key })).filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
     boards[k] = { list, rankOf: new Map(list.map((r, i) => [r.user, i])) };
@@ -1989,7 +2013,7 @@ function brandEvents(B) {
 function brandSummary(B, now = Date.now()) {
   const contests = brandContests(B), ev = brandEvents(B);
   const players = brandPlayers(B).filter((u) => u.email);
-  const coupons = players.flatMap((u) => u.wallets[B.id].coupons || []);
+  const coupons = players.flatMap((u) => u.wallets[B.id].coupons || []).filter(isCoupon);
   const quizDone = ev.filter((e) => e.type === "quiz_completed");
   const ai = db.aiUsage.filter((a) => a.brandId === B.id);
   const activeIn = (from, to) => new Set(ev.filter((e) => e.user && e.t >= from && e.t < to).map((e) => e.user)).size;
@@ -2421,7 +2445,7 @@ Object.assign(routes, {
     if (isPilotSafe(B)) fail(400, NO_GAMES);
     const { config, error } = validateGameConfig(b.config);
     if (error) fail(400, error);
-    for (const s of config.segments) if (s.kind === "coupon") refuseMoney(B, s.coupon);
+    for (const s of config.segments) { refuseMoney(B, s.label, { bareNumbers: false }); if (s.kind === "coupon") refuseMoney(B, s.coupon); }
     for (const s of config.segments) if (s.pool && !Object.hasOwn(B.codePools || {}, s.pool)) fail(400, `There's no code pool "${s.pool}". Add its codes first.`);
     B.games[id] = config;
     log("game_settings", { brandId: B.id, game: id, on: config.on, by: ctx.user.key });
@@ -2474,7 +2498,7 @@ const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(N
 // payout records and audit log, and return only the display fields to brand admins.
 const adminStanding = (p) => p && ({ name: p.name, rank: p.rank, points: p.points, prize: p.prize, demo: p.demo });
 // No money as a prize, shop item or game prize at a client brand (see isMoney in lib/prizes.js).
-function refuseMoney(B, text) { if (isClientBrand(B) && isMoney(text)) fail(400, `"${text}" looks like money. Prizes and rewards can be coins, coupons or goodies, never cash.`); }
+function refuseMoney(B, text, opts) { if (isClientBrand(B) && isMoney(text, opts)) fail(400, `"${text}" looks like money. Prizes and rewards can be coins, coupons or goodies, never cash.`); }
 const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, kind: prizeKind(w), code: w.code });
 function adminEvent({ user, by, reason, ...event }) {
   if (user) event.user = db.users[user] ? publicName(db.users[user]) : "Player";
@@ -2556,6 +2580,7 @@ Object.assign(routes, {
     const isNew = !b.id;
     const c = isNew ? null : brandContest(b.id, ctx.brand);
     const name = cleanText(String(b.name || "").trim()) || fail(400, "Contest needs a name");
+    for (const text of [name, b.desc]) refuseMoney(ctx.brand, text, { bareNumbers: false });
     const topic = Object.hasOwn(TOPICS, String(b.quiz?.topic)) ? b.quiz.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
@@ -2779,6 +2804,7 @@ Object.assign(routes, {
   // Mark a Rewards Shop coupon as used at the store's checkout (or back to issued if marked by mistake).
   "POST /api/admin/coupon": (_, b, ctx) => {
     const found = findCoupon(ctx.brand, b.code) || fail(404, "Coupon not found");
+    if (found.k.goodie) fail(400, "This is a goodie, not a coupon: fill it in under Winners");
     const status = b.status === "issued" ? "issued" : "used";
     found.k.status = status;
     markUser(found.u);
@@ -2849,7 +2875,8 @@ Object.assign(routes, {
       const kind = prizeKind(w);
       return { contestId: c.id, contest: c.name, endedAt: c.endedAt || null, rank: w.rank, name: winnerName(w), email: u?.email || "", place: placeName(w.place),
         coins: w.coins || 0, reward: w.note || "", kind, code: w.code || null,
-        status: kind === "goodie" ? w.status || "to_send" : kind === "coupon" ? (coupon?.status === "used" ? "used" : "issued") : "paid",
+        // Handed over at the store with its code before anyone filled it in (prizes from before Dec 26): nothing to send.
+        status: kind === "goodie" ? w.status || (coupon?.status === "used" ? "delivered" : "to_send") : kind === "coupon" ? (coupon?.status === "used" ? "used" : "issued") : "paid",
         sentAt: kind === "goodie" ? w.sentAt || null : null, staffNote: w.staffNote || "" };
     }));
     return { winners, statuses: GOODIE_STATUSES, today: dayIn(B.timeZone) };
@@ -2863,7 +2890,10 @@ Object.assign(routes, {
     const status = Object.hasOwn(GOODIE_STATUSES, String(b.status)) ? b.status : fail(400, "Pick a status from the list");
     const today = dayIn(B.timeZone), wasSent = status === "sent" || status === "delivered";
     let sentAt = b.sentAt ? String(b.sentAt) : wasSent ? w.sentAt || today : null;
-    if (status === "to_send") sentAt = null;
+    if (status === "to_send") {
+      if (sentAt && sentAt !== w.sentAt) fail(400, "You filled in a date sent: set the status to Sent");
+      sentAt = null;
+    }
     if (sentAt && ageOn(sentAt, today) === null) fail(400, "The date sent must be a real date, today or earlier");
     Object.assign(w, { status, sentAt, staffNote: cleanText(String(b.staffNote ?? w.staffNote ?? "").trim(), 200), updatedAt: Date.now() });
     const u = w.user ? db.users[w.user] : null, coupon = w.code && u?.wallets?.[B.id]?.coupons.find((k) => k.code === w.code);
@@ -2899,7 +2929,7 @@ Object.assign(routes, {
       }
     }
     const shopCost = Object.fromEntries(B.shop.map((x) => [x.name, x.cost]));
-    const coupons = users.flatMap((u) => (W(u).coupons || []).map((k) => ({
+    const coupons = users.flatMap((u) => (W(u).coupons || []).filter(isCoupon).map((k) => ({
       code: k.code, item: k.name, cost: k.cost ?? shopCost[k.name] ?? null, t: k.t, status: k.status || "issued", usedAt: k.usedAt || null,
       player: u.name, email: u.email || "",
     }))).sort((a, b) => b.t - a.t);

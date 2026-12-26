@@ -3460,7 +3460,7 @@ test("a contest closes at its end time, not up to a minute later: no joining, ea
   assert.deepEqual(end.data.paid.map((w) => [w.rank, w.coins]), [[1, 300]], "one winner: the late joiner never got in");
 });
 test("player page (B1-2): Join switches off when the countdown reaches 0; a contest past its end time shows it closed", () => {
-  const joinButton = new Function("joinLabel", `${pageFunction("app/index.html", "joinButton")}; return joinButton;`)(() => "Join free");
+  const joinButton = new Function("joinLabel", "D", `${pageFunction("app/index.html", "joinButton")}; return joinButton;`)(() => "Join free", {});
   const open = joinButton({ id: "c1", status: "live", endsAt: Date.now() + 60_000, entry: { type: "free" } });
   assert.match(open, /onclick="join\('c1'\)"/); assert.match(open, /data-until="\d+"/); assert.ok(!open.includes("disabled") && open.includes("Join free"));
   const past = joinButton({ id: "c1", status: "live", endsAt: Date.now() - 1000, entry: { type: "free" } });
@@ -3856,7 +3856,7 @@ test("refresh clears drafts when the account changes and identifies only the bra
   let currentPlayer = me;
   const calls = [];
   const page = new Function("api", "posthog", "render", "checkIn", `
-    let D, ME, identified, checkedIn, PS = {};
+    let D, ME, identified, checkedIn, checkOpen = "", PS = {};
     ${pageFunction("app/index.html", "refresh")}
     return { refresh, drafts: () => PS };
   `)(async () => ({ contests: [], me: currentPlayer }), { identify: (...args) => calls.push(args) }, () => {}, () => {});

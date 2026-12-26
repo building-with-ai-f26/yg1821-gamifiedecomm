@@ -414,7 +414,7 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <tr><td><code>ad.watched</code></td><td>A rewarded ad watched to the end</td><td><code>adId</code>, <code>credited</code></td></tr>
 <tr><td><code>streak.checkin</code></td><td>Daily check-in</td><td><code>day</code>, <code>credited</code></td></tr>
 <tr><td><code>coupon.issued</code></td><td>A player buys a coupon in the Rewards Shop</td><td><code>code</code>, <code>item</code>, <code>itemId</code>, <code>coins</code></td></tr>
-<tr><td><code>prize.won</code></td><td>A contest pays a prize</td><td><code>contestId</code>, <code>rank</code>, <code>coins</code>, <code>reward</code>, <code>kind</code> (<code>coupon</code> or <code>goodie</code>, if a reward), <code>code</code> (WIN-, if a reward)</td></tr>
+<tr><td><code>prize.won</code></td><td>A contest pays a prize</td><td><code>contestId</code>, <code>rank</code>, <code>coins</code>, <code>reward</code>, <code>kind</code> (<code>coupon</code> or <code>goodie</code>, if a reward), <code>code</code> (WIN-, if a reward). A goodie is sent by you: its code is only a reference and never works at checkout</td></tr>
 <tr><td><code>coupon.used</code></td><td>A coupon is redeemed (API or admin)</td><td><code>code</code>, <code>orderId</code>, <code>amount</code>, <code>by</code></td></tr>
 <tr><td><code>purchase.recorded</code></td><td>You reported an order line</td><td><code>orderId</code>, <code>productId</code>, <code>amount</code>, <code>couponCode</code>, <code>credited</code></td></tr>
 <tr><td><code>game.played</code></td><td>A player plays an instant game (Spin Wheel or Scratch Card). Games pay coins or a coupon, never contest points</td><td><code>game</code> (<code>spin</code> or <code>scratch</code>), <code>cost</code>, <code>prize</code>, <code>kind</code> (<code>coins</code>, <code>coupon</code> or <code>none</code>), <code>coins</code>; for a coupon also <code>code</code> and <code>reward</code></td></tr>
@@ -440,7 +440,7 @@ X-Credexon-Signature: t=1765300100,v1=5f2b…
 { "id": "evt_1043", "seq": 1043, "type": "prize.won", "created": 1765300100000, "brandId": "amazon", "brandExternalId": "vendor-17",
   "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
   "context": { "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
-  "data": { "contestId": "amazon-league", "rank": 1, "coins": 0, "reward": "Amazon gift card", "code": "WIN-3FA91C" } }</code></pre>
+  "data": { "contestId": "amazon-league", "rank": 1, "coins": 0, "reward": "20% off coupon", "kind": "coupon", "code": "WIN-3FA91C" } }</code></pre>
 <ul>
  <li>Answer with any 2xx within 5 seconds. Do slow work after answering.</li>
  <li>If you don't, we retry after 1, 5 and 30 minutes (4 tries in all). <code>X-Credexon-Delivery</code> shows the try number.</li>
@@ -462,7 +462,7 @@ app.post("/credexon/webhook", express.raw({ type: "application/json" }), (req, r
   res.sendStatus(200);                       // answer first
   const event = JSON.parse(req.body);
   if (alreadyHandled(event.id)) return;      // events can repeat
-  if (event.type === "prize.won" &amp;&amp; event.data.code) issueReward(event.player.externalId || event.player.email, event.data.reward, event.data.code);
+  if (event.type === "prize.won" &amp;&amp; event.data.kind === "coupon") issueReward(event.player.externalId || event.player.email, event.data.reward, event.data.code);
 });</code></pre>
 <pre><code># Python (Flask)
 import hmac, hashlib, time, os, re

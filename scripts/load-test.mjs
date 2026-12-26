@@ -77,6 +77,7 @@ function fill() {
           history: Array.from({ length: 8 }, (_, k) => ({ t: Date.now() - k * 1000, what: "Welcome bonus", coins: 0 })) } },
         stats: { quizPlays: 0, quizCorrect: 0, reviews: 0, ratings: 0, referrals: 0, purchases: 0, pointsEarned: 500, coinsEarned: 500, coinsSpent: 0, contestsJoined: 2 },
         createdAt: Date.now(),
+        checks: { [id]: { ok: true, at: Date.now(), country: "US", region: "US-PA", placeAt: Date.now() } }, // load brands are client brands: without the age and place check every action is refused
       };
       // Sessions for the players who will be active during the test (spread over all brands).
       if (i < Math.ceil((VUS * 4) / BRANDS)) {
@@ -151,7 +152,7 @@ async function vu(n, sessions, until) {
       const email = `new${n}x${signups}x${crypto.randomBytes(3).toString("hex")}@load.test`;
       const a = await call("auth/request", "/api/auth/request", { ...o(), body: { email } });
       const token = a.data?.devLink && new URL(a.data.devLink).searchParams.get("token");
-      if (token) { const v = await call("auth/verify", "/api/auth/verify", { ...o(), body: { token } }); if (v.cookie) { cookie = v.cookie; st = null; } }
+      if (token) { const v = await call("auth/verify", "/api/auth/verify", { ...o(), body: { token } }); if (v.cookie) { cookie = v.cookie; st = null; await call("me/eligibility", "/api/me/eligibility", { ...o(), body: { birthDate: "1990-05-04", country: "US", region: "US-PA" } }); } }
     } else if (r < 96) {
       const item = st.shop?.find((i) => i.stock > 0 && i.cost <= (st.me?.coins || 0) && !i.grantsPass);
       if (item) await call("redeem", "/api/redeem", { ...o(), body: { itemId: item.id } });

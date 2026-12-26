@@ -1606,6 +1606,12 @@
           "valid": {
             "type": "boolean"
           },
+          "kind": {
+            "enum": [
+              "goodie"
+            ],
+            "description": "Only on a goodie prize: something you send to the winner. Never valid at checkout; redeeming it answers 409"
+          },
           "status": {
             "enum": [
               "issued",
