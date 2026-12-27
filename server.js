@@ -3677,13 +3677,26 @@ function readBody(req, max = 100_000) {
   return new Promise((resolve, reject) => {
     let data = "";
     req.setEncoding("utf8"); // A Hindi character or emoji can span multiple network chunks.
-    req.on("data", (ch) => { data += ch; if (data.length > max) { reject(new HttpError(413, "Request too large")); req.destroy(); } });
-    req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new HttpError(400, "Invalid JSON")); } });
+    let over = false;
+    req.on("data", (ch) => { if (over) return; data += ch; if (data.length > max) { over = true; data = ""; reject(new HttpError(413, "Request too large")); } }); // the rest is dropped; the answer closes the connection
+    req.on("end", () => {
+      if (over) return;
+      let b; try { b = data ? JSON.parse(data) : {}; } catch { return reject(new HttpError(400, "Invalid JSON")); }
+      if (!b || typeof b !== "object" || Array.isArray(b)) return reject(new HttpError(400, "Send a JSON object, like {}")); // null made every route fail with a 500
+      resolve(b);
+    });
     req.on("error", reject);
   });
 }
 
-const server = http.createServer(async (req, res) => {
+// A request that can't be read (its address or Host header) is answered 400, like any other bad request.
+const server = http.createServer((req, res) => handle(req, res).catch((err) => {
+  const bad = err instanceof URIError || ["ERR_INVALID_URL", "ERR_INVALID_ARG_VALUE"].includes(err?.code);
+  if (!bad) console.error(err);
+  if (!res.headersSent) res.writeHead(bad ? 400 : 500, { "Content-Type": "text/plain" });
+  res.end(bad ? "Bad request" : "Server error");
+}));
+async function handle(req, res) {
   securityHeaders(res);
   const url = new URL(req.url, `http://${req.headers.host}`);
   // A private demo stays out of search engines, whichever address shows it (/b/, /embed/, ?brand=, API answers).
@@ -3719,7 +3732,7 @@ const server = http.createServer(async (req, res) => {
         // CSRF defence: only accept JSON posted from our own pages.
         if (!String(req.headers["content-type"] || "").startsWith("application/json")) fail(415, "Send JSON");
         const origin = req.headers.origin;
-        if (origin && new URL(origin).host !== req.headers.host) fail(403, "Cross-site request blocked");
+        if (origin && !(URL.canParse(origin) && new URL(origin).host === req.headers.host)) fail(403, "Cross-site request blocked"); // "null" (a sandboxed frame) isn't an address
       }
       if (url.pathname.startsWith("/api/admin/")) {
         // The admin cookie wins; a player session of an admin email also works (sign-in link opened as a player),
@@ -3780,6 +3793,7 @@ const server = http.createServer(async (req, res) => {
       const named = req.headers["x-brand"] || url.searchParams.get("brand") || ctx.brandScope || url.pathname.startsWith("/api/v1/");
       countHealth(named ? ctx.brand?.id : null, status);
       if (err.retryAfter) res.setHeader("Retry-After", String(err.retryAfter));
+      if (status === 413) res.setHeader("Connection", "close");
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
       res.writeHead(status); res.end(JSON.stringify({ error: status === 500 ? "Server error" : err.message }));
     }
@@ -3830,7 +3844,7 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
     const download = url.pathname.startsWith("/sdk/") ? { "Content-Disposition": `attachment; filename="${DOWNLOAD_AS[path.basename(full)] || path.basename(full)}"` } : {};
     send(req, res, 200, data, { "Content-Type": TYPES[path.extname(full)] || "application/octet-stream", "Cache-Control": cache, ...download });
   });
-});
+}
 
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
