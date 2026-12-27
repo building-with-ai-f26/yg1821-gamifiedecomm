@@ -2063,14 +2063,12 @@ const routes = {
   },
 
   // My Profile → game history: the player's own recent activity (points, joins, quiz, ads, coins), newest first.
-  // Read from the activity log the server keeps in memory (newest 5,000 lines across all players).
-  "GET /api/me/history": (_, b, ctx) => {
+  // Read from the whole stored log, this brand's lines only. Lines from before brands existed name none and are left out.
+  "GET /api/me/history": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
-    if (!playerHere(u, B)) return { events: [] }; // nothing before the age and place check: it would show an older account
+    if (!playerHere(u, B)) return { items: [] }; // nothing before the age and place check: it would show an older account
     const cn = (id) => db.contests.find((c) => c.id === id)?.name || "a contest";
-    // This brand's lines only: contest lines by the contest's brand, others by the brandId they were logged with
-    // (lines from before brands existed have none and show on every brand).
-    const mine = (e) => e.contestId ? db.contests.find((c) => c.id === e.contestId)?.brandId === B.id : !e.brandId || e.brandId === B.id;
+    limit(`history:${u.key}`, 60, 60_000); // each one asks the database
     const text = {
       points: (e) => ({ icon: "⭐", text: e.reason, points: e.points, contest: cn(e.contestId) }),
       joined: (e) => ({ icon: "🏅", text: `Joined ${cn(e.contestId)}`, coins: e.fee ? -e.fee : 0 }),
@@ -2079,15 +2077,11 @@ const routes = {
       prize_paid: (e) => ({ icon: "🏆", text: `Prize: #${e.rank} in ${cn(e.contestId)}`, coins: e.coins }),
       checkin: (e) => ({ icon: "🔥", text: `Day ${e.day} login streak` }),
       ad_completed: () => ({ icon: "📺", text: "Watched an ad to the end" }),
-      registered: () => ({ icon: "👋", text: "Joined Credexon League" }),
       wallet_opened: (e) => ({ icon: "👋", text: `Welcome to ${B.name} League: +${e.coins} welcome coins`, coins: e.coins }),
     };
-    const items = [];
-    for (let i = db.events.length - 1; i >= 0 && items.length < 60; i--) {
-      const e = db.events[i];
-      if (e.user === u.key && text[e.type] && mine(e)) items.push({ t: e.t, type: e.type, ...text[e.type](e) });
-    }
-    return { items };
+    await store.written().catch(() => {}); // what the player did a moment ago is in the log too
+    const lines = await store.linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id) }, 60);
+    return { items: lines.map((e) => ({ t: e.t, type: e.type, ...text[e.type](e) })) };
   },
 
   "POST /api/redeem": async (_, b, ctx) => {
@@ -2932,15 +2926,10 @@ Object.assign(routes, {
 
   // Quiz questions of one contest for the brand admin: every ready set in the pool (with the right answer) plus how
   // players did on each question so far (from the quiz_answer log). Admin only, so the answer key never reaches players.
-  "GET /api/admin/questions": (q, b, ctx) => {
+  "GET /api/admin/questions": async (q, b, ctx) => {
     const c = brandContest(q.id, ctx.brand);
-    const stats = new Map();
-    for (const e of db.events) {
-      if (e.type !== "quiz_answer" || e.contestId !== c.id || !e.q) continue;
-      const st = stats.get(e.q) || { answered: 0, right: 0 };
-      st.answered++; if (e.correct) st.right++;
-      stats.set(e.q, st);
-    }
+    await store.written().catch(() => {});
+    const stats = new Map((await store.answersIn(c.id)).map(({ q, ...st }) => [q, st]));
     const sets = (db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets : []).map((set, i) => ({
       set: i + 1, uses: set.uses, maxUses: POOL_MAX_USES,
       questions: set.questions.map((x) => ({ question: x.question, category: x.category, difficulty: x.difficulty, answer: x.options[x.correct], ...(stats.get(x.question.slice(0, 200)) || { answered: 0, right: 0 }) })),

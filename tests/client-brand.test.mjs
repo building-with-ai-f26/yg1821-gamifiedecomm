@@ -102,7 +102,7 @@ test("check: nothing opens at a client brand before it (no wallet, coins or even
   assert.equal(s.contests.length, 1, "they can look around");
   assert.ok(!/1[368]\b/.test(s.check.message), "the age limit isn't given away before the answer");
   assert.equal(ok(await call("/api/places")).countries.find((c) => c.code === "US").regions.length, 56);
-  assert.deepEqual(ok(await call("/api/me/history", null, p, B)).events, [], "nothing that shows an older account");
+  assert.deepEqual(ok(await call("/api/me/history", null, p, B)).items, [], "nothing that shows an older account");
   assert.equal((await state(null, B)).check, null, "signed out: nothing to answer yet");
   const item = s.shop.find((i) => i.name === "Mug").id;
   for (const [route, body] of [["/api/join", { contestId: cid }], ["/api/quiz/start", { contestId: cid }], ["/api/action", { type: "rating", productId: "p1", stars: 5 }], ["/api/checkin", {}],
@@ -311,7 +311,7 @@ test("one brand's store sign-in can't shut a shopper out of another brand, and s
   const own = await player(email); ok(await check(own, A)); ok(await call("/api/profile", { name: "SkaterSam" }, own, A));
   // Brand B can open a session for any email and answer for them.
   const store = (await call("/api/auth/verify", { token: new URL(ok(await v1(key, "/brand/shoppers/token", { email })).url).searchParams.get("token") })).cookie;
-  assert.deepEqual(ok(await call("/api/me/history", null, store)).events, []);
+  assert.deepEqual(ok(await call("/api/me/history", null, store)).items, []);
   assert.equal(ok(await check(store, null, { birthDate: yearsAgo(6) })).check.status, "refused");
   assert.equal((await state(own, B)).check.status, "refused", "final at B");
   assert.equal((await state(own, A)).me.coins, 500, "and only at B"); assert.equal((await savedUser(email)).tooYoung, undefined);

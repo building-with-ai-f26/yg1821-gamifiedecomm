@@ -56,11 +56,18 @@ for (const [name, databaseUrl] of [["file", ""], ["Postgres", PG]]) test(`totals
   log({ t, type: "quiz_started", user: "u1", contestId: "quietquiz", source: "pool" });
   for (const correct of [true, false]) log({ t, type: "quiz_answer", user: "u1", contestId: "quietquiz", q: "Q1?", correct });
   for (let i = 0; i < 12_000; i++) log({ t, type: "quiz_started", user: "b" + (i % 40), contestId: "busyquiz", source: "pool" }); // more than one page of 10,000
+  // The same player elsewhere, and lines from before brands existed: never in this brand's history.
+  for (const l of [{ type: "redeemed", brandId: "busy" }, { type: "redeemed" }, { type: "checkin", day: 3 }, { type: "registered" }, { type: "joined", contestId: "gone", brandId: "quiet" }]) log({ t, user: "u1", ...l });
+  log({ t: t + 1, type: "checkin", user: "u1", brandId: "quiet", day: 1 });
   await s.written();
-  assert.equal((await s.loadLog("events", 5000)).filter((l) => l.contestId === "quietquiz").length, 0, "the newest 5,000 lines hold nothing of the quiet brand");
+  const mine = await s.linesOf("u1", ["quiz_started", "redeemed", "checkin", "registered", "joined"], { brandId: "quiet", contestIds: ["quietquiz"] }, 60);
+  assert.deepEqual(mine.map((l) => [l.type, l.t]), [["checkin", t + 1], ["quiz_started", t]], "this brand's lines only, newest first");
+  assert.equal((await s.linesOf("b1", ["quiz_started"], { brandId: "busy", contestIds: ["busyquiz"] }, 60)).length, 60);
+  assert.deepEqual(await s.answersIn("quietquiz"), [{ q: "Q1?", answered: 2, right: 1 }]);
+  assert.equal((await s.loadLog("events", 5000)).filter((l) => l.contestId === "quietquiz" && l.type !== "joined").length, 0, "the newest 5,000 lines hold nothing of the quiet brand");
   await close(s); s = await open();
   const T = await count(s);
-  assert.deepEqual([brandTotals(T, "quiet").fromPool, brandTotals(T, "busy").fromPool, activeOn(brandTotals(T, "busy"), lastDays(1, t))], [1, 12_000, 40]);
+  assert.deepEqual([brandTotals(T, "quiet").fromPool, brandTotals(T, "busy").fromPool, activeOn(brandTotals(T, "busy"), lastDays(1, t))], [1, 12_000, 41]);
   assert.deepEqual(plain(T), plain(live));
   if (databaseUrl) {
     // A deploy: the old copy writes a line after the new one counted, and the new one writes one too. Each counts once.
