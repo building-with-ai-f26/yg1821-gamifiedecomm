@@ -47,6 +47,9 @@ Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, fr
 | `scripts/make-openapi.mjs` | Writes `app/openapi.json` and `app/postman.json` (Postman v2.1, made from the same spec; each operation's `description` names the integration level that needs it, as on `/developers`) after client API changes; `--check` fails when either file is out of date (`npm test` runs it) |
 | `app/sdk/credexon.mjs`, `app/sdk/credexon.py` | Starter kit for brands' servers (downloads, not published packages): Node 18+ and Python 3.9+ clients with no dependencies, one method per `/api/v1` endpoint, retries on 429/502/503/504 with `Retry-After` (max 3; a coupon redeem without `orderId` retries only a 429), timeouts, and `verifyWebhook` / `verify_webhook` matching `lib/brandapi.js` |
 | `app/sdk/credexon.d.ts`, `app/sdk/embed.d.ts` | Hand-written TypeScript declarations (downloads): the Node client (`CredexonClient`, options, every method's request and response as in `/openapi.json`, `CredexonError`, `signWebhook`, `verifyWebhook`, events and players) and the embed's `window.CredexonLeague` (`mount()` options, handle, widget events, `setPlayUrlProvider`). A test checks every `CredexonClient` method is declared and has a snake_case Python counterpart, and every embed option and event is typed; update them with any client or embed change |
+| `scripts/load-products.mjs` | Loads up to 100 products for one brand with `PUT /api/v1/brand/catalog`, from our CSV or a Shopify product export. Check only, unless `--save`. Reads `CREDEXON_API_KEY` (that brand's key, typed in the terminal, kept nowhere); `--site` is local, staging or live |
+| `lib/csv.js` | CSV reader (vendor import, private demos, product loader); each row knows its line in the file |
+| `app/shopify.html` | Guide for a Shopify theme person, `/shopify.html` (not yet tested on a real store, not linked) |
 | `scripts/usage-report.js` | AI calls, tokens, cost and latency report (`npm run usage`) |
 | `render.yaml` | Render blueprint: build/start commands and required environment variables |
 
@@ -197,7 +200,7 @@ Rewards Shop previews points from joined live contests before each action. A zer
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 231 tests (177 app, 17 client brand, 11 private demo, 7 discount codes, 4 totals, 6 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
+npm test                    # 242 tests (178 app, 17 client brand, 11 private demo, 7 discount codes, 4 totals, 10 product loader, 6 games, 9 study) on a throwaway database (no AI, no email; 3 need TEST_DATABASE_URL)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

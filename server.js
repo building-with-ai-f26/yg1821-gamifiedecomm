@@ -16,6 +16,7 @@ import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DE
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import { COUNTED, NOT_COUNTED, newTotals, addLine, brandTotals, contestTotals, forgetBrand, activeOn, sumOf, lastDays, utcDay } from "./lib/totals.js";
 import { cleanText } from "./lib/text.js";
+import { parseCsv as readCsv } from "./lib/csv.js";
 import * as auth from "./lib/auth.js";
 import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
@@ -1384,7 +1385,7 @@ const v1Routes = {
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
 
   // Replaces the whole catalog (up to 100 products). Keeps stats for ids that stay; the quiz pools start again.
-  "PUT /api/v1/brand/catalog": (q, b, ctx) => {
+  "PUT /api/v1/brand/catalog": async (q, b, ctx) => {
     const B = ctx.brand;
     if (!Array.isArray(b.products) || !b.products.length || b.products.length > 100) fail(400, "Send products: a list of 1 to 100 products");
     const seen = new Set();
@@ -1408,7 +1409,7 @@ const v1Routes = {
     B.productStats = Object.fromEntries(products.map((p) => [p.id, statsOf(B, p.id)]));
     clearPools(B);
     log("catalog_synced", { brandId: B.id, products: products.length });
-    save();
+    await save({ waitForWrite: true }); // "ok" means it is stored
     return { ok: true, products: products.length };
   },
 
@@ -2261,26 +2262,8 @@ const IMPORT_MAX = 200;
 // client's "vendor id" is our externalId. Any other header is 400, so a misspelt column can't quietly fall back to a default.
 const IMPORT_COLS = { name: "name", industry: "industry", market: "market", currency: "currency", timezone: "timeZone", externalid: "externalId", vendorid: "externalId" };
 const importCol = (h) => String(h).trim().toLowerCase().replace(/[\s_-]+/g, "");
-// CSV for the vendor import: commas, double quotes ("" inside quotes is one "), line breaks inside quotes, CRLF, a
-// leading BOM. Returns rows of cells (not trimmed). An unclosed quote is 400. sep: "\t" for cells pasted from a spreadsheet.
-function parseCsv(text, sep = ",") {
-  const src = String(text ?? "").replace(/^\uFEFF/, "");
-  const rows = []; let row = [], cell = "", quoted = false;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quoted) {
-      if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; }
-      else if (ch === '"') quoted = false;
-      else cell += ch;
-    } else if (ch === '"' && !cell.trim()) { quoted = true; cell = ""; }
-    else if (ch === sep) { row.push(cell); cell = ""; }
-    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && src[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
-    else cell += ch;
-  }
-  if (quoted) fail(400, "A quoted value is never closed (check the double quotes)");
-  if (cell || row.length) { row.push(cell); rows.push(row); }
-  return rows;
-}
+// CSV for the vendor import and private demos (lib/csv.js). An unclosed quote is 400.
+const parseCsv = (text, sep) => { try { return readCsv(text, sep); } catch (e) { fail(400, e.message); } };
 // Make an API key for brand B: stored only as a hash; the key itself is returned once, to show to the caller.
 function addApiKey(B, { test = false, label = "" } = {}) {
   B.api ??= { keys: [] };
@@ -2433,7 +2416,7 @@ const superRoutes = {
     const twice = header.find((k, j) => k && header.indexOf(k) !== j);
     if (twice) fail(400, `The header has the ${twice} column twice`);
     if (!header.includes("name") || !header.includes("industry")) fail(400, "The header line needs at least name and industry");
-    const data = rows.slice(1).map((cells, i) => ({ line: i + 2, cells })).filter((r) => r.cells.some((c) => c.trim()));
+    const data = rows.slice(1).map((cells) => ({ line: cells.line, cells })).filter((r) => r.cells.some((c) => c.trim()));
     if (!data.length) fail(400, "No vendor rows under the header");
     if (data.length > IMPORT_MAX) fail(400, `Up to ${IMPORT_MAX} vendors per import (this one has ${data.length})`);
     const results = data.map(({ line, cells }) => {

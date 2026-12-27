@@ -4558,6 +4558,38 @@ test("admin totals: a quiet brand's numbers stay the same, and equal Reports, wh
   } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("product loader: a second load from a file keeps each product's ratings and its once-per-player limit (Dec 27)", async () => {
+  const { run } = await import("../scripts/load-products.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-")), side = await sideServer(dir), file = path.join(dir, "products.csv");
+  try {
+    const sb = side.base, sadmin = await side.admin();
+    const made = await call("/api/super/brand/new", { name: "Loader Shop", industry: "Tea", market: "United States", currency: "USD" }, sadmin, null, sb);
+    assert.equal(made.status, 200, JSON.stringify(made.data));
+    const id = made.data.id ?? made.data.brand?.id, key = (await call("/api/admin/api/key/new", { label: "Product loader" }, sadmin, id, sb)).data.key;
+    const load = async (csv, ...args) => { fs.writeFileSync(file, csv); const out = [];
+      const code = await run([file, "--brand", id, ...args], { CREDEXON_API_KEY: key }, (s) => out.push(s), (url, o) => fetch(String(url).replace("http://localhost:3000", sb), o)); return { code, out: out.join("\n") }; };
+    const products = async () => (await call("/api/state", null, null, id, sb)).data.products;
+    assert.match((await load("id,name,price\nmint,Mint Tea,12\nrose,Rose Tea,14\n")).out, /Nothing was saved/);
+    assert.deepEqual((await products()).map((p) => p.name), ["First product"]);
+    assert.equal((await load("id,name,price\nmint,Mint Tea,12\nrose,Rose Tea,14\n", "--save")).code, 0);
+    const c = await call("/api/admin/contest", { name: "Tea League", days: 3, scoring: { rating: 5 }, quiz: { enabled: false } }, sadmin, id, sb);
+    assert.equal(c.status, 200, JSON.stringify(c.data));
+    const contestId = (await call("/api/state", null, null, id, sb)).data.contests[0].id;
+    const p = await player("tea@test.local", sb), tea = (url, body) => call(url, body, p, id, sb);
+    assert.equal((await tea("/api/me/eligibility", { birthDate: "1990-05-05", country: "US", region: "US-TX" })).status, 200);
+    assert.equal((await tea("/api/join", { contestId })).status, 200);
+    const rate = () => tea("/api/action", { type: "rating", productId: "mint", stars: 5 });
+    const first = await rate(); assert.equal(first.status, 200, JSON.stringify(first.data));
+    const again = await load("id,name,price\nrose,Rose Tea,14\nmint,Mint Tea,13\n", "--save");
+    assert.equal(again.code, 0, again.out); assert.match(again.out, /price: 12 → 13/);
+    const now = await products();
+    assert.deepEqual(now.map((x) => [x.id, x.price]), [["rose", 14], ["mint", 13]], "the file's order is the order on the page");
+    assert.equal(now[1].ratingCount ?? now[1].stats?.ratings?.length ?? now[1].ratings, 1, JSON.stringify(now[1]));
+    assert.match((await rate()).data.error, /Already done for this product/);
+    assert.match((await load("id,name,price\nrose,Rose Tea,14\nmint-2,Mint Tea,13\n", "--save", "--remove")).out, /keep the old id/); assert.equal((await products()).length, 2);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("quiz: a crowd on an empty pool costs one AI call, not one each, and never goes past the daily AI limit (Dec 27)", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
   const fakeAi = `let n = 0;

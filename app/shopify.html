@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><!-- take this line and the box at the top away once it has worked on a real store -->
+<title>Put your League on a Shopify store · Credexon</title>
+<link rel="icon" type="image/png" href="/media/credexon-icon.png">
+<style>
+body{max-width:780px;margin:0 auto;padding:24px 20px 48px;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#1d1d1f;background:#fff}
+h1{font-size:26px;margin:0 0 10px}h2{font-size:17px;margin:20px 0 6px}p,ul,ol{margin:6px 0}ul,ol{padding-left:22px}li{margin:3px 0}
+.untested{background:#fff4d6;border:1px solid #e0b341;border-radius:8px;padding:10px 14px}
+code,pre{font:13px/1.5 Menlo,Consolas,monospace;background:#f3f3f6;border-radius:5px}code{padding:1px 4px}pre{padding:10px 12px;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+table{border-collapse:collapse;width:100%}td{border-top:1px solid #ddd;padding:6px 10px 6px 0;vertical-align:top}td:first-child{width:34%;font-weight:600}
+@media print{body{font-size:12px;padding:0}h1{font-size:20px}h2{font-size:14px;margin-top:12px}pre,code{font-size:11px}}
+</style></head><body>
+<h1>Put your League on a Shopify store</h1>
+<p class="untested"><b>Not yet tested on a real store.</b> What the League does comes from our code. The Shopify steps come from general knowledge, so a menu name may differ. Work on a copy of your theme, and tell us what was different.</p>
+<p>For the person who edits the store's theme. It adds a box to one page with the live contests, the top of each leaderboard and a Play button, which opens the League in a new tab. There is no app to install and no theme file to change. The script doesn't read your customers, carts or orders. If your store uses Google Tag Manager, it tells it when the box is seen or clicked, with no shopper details; tell whoever looks after your cookie banner.</p>
+
+<h2>1. Before you start</h2>
+<ul>
+<li><b>Send Credexon every address your store opens at</b>, copied from the browser's address bar: <code>https://www.your-store.com</code>, also <code>https://your-store.com</code> if it opens without changing to www, any country site, and <code>https://your-store.myshopify.com</code> for previews. Up to 10, each written out in full, with nothing after the name. They are saved in part 3, after your first look.</li>
+<li><b>Get your brand id from Credexon.</b> It replaces <code>your-brand-id</code> below.</li>
+</ul>
+
+<h2>2. Add the box</h2>
+<ol>
+<li>In Shopify, open <b>Online Store → Themes</b>. Duplicate your live theme and work on the copy.</li>
+<li>On the copy, choose <b>Customize</b>. In the page menu at the top, pick the home page or a page you made for the League.</li>
+<li>Choose <b>Add section → Custom Liquid</b> and paste this:
+<pre>&lt;div id="credexon-league"&gt;&lt;/div&gt;
+&lt;script src="https://credexon-league.onrender.com/embed.js" data-brand="your-brand-id" async&gt;&lt;/script&gt;</pre></li>
+<li><b>Save</b>, then open the copy's <b>Preview</b> and go through the checks in part 3.</li>
+</ol>
+<p>Use it once per page. Don't set a height: the box sizes itself. You can add these inside the <code>&lt;script&gt;</code> tag: <code>data-mode="light"</code> or <code>"dark"</code> to match your page, <code>data-layout="compact"</code> for a narrow space, <code>data-rows="5"</code> for longer leaderboards (3 to 20).</p>
+
+<h2>3. Check it, then publish</h2>
+<ol>
+<li>In the preview, on a phone and on a computer, go through the list below.</li>
+<li>Tell Credexon it works. They, or your League admin, now save the addresses from part 1 in Admin → Developers → "Websites allowed to show it". From then on the box stays empty anywhere else, also inside the theme editor and on shared <code>shopifypreview.com</code> links.</li>
+<li><b>Publish</b> the copy, then go through the list again in a private window, at every address you sent.</li>
+</ol>
+<ul>
+<li>The box shows your League's name and contests, isn't cut off and has no scroll bar of its own.</li>
+<li><b>Play now</b> opens your League in a new tab, on that contest.</li>
+<li>Your menu, cart and checkout work as before.</li>
+</ul>
+<table>
+<tr><td>"No live contests right now"</td><td>The box works. No contest has been launched yet.</td></tr>
+<tr><td>An empty box, or "refused to connect"</td><td>This address isn't on the saved list (www and no www count as two), or the brand id has a typing mistake.</td></tr>
+<tr><td>"This League is paused for now"</td><td>The League is paused. Ask Credexon.</td></tr>
+<tr><td>Nothing at all, not even a gap</td><td>The script didn't run. A cookie banner or another app may hold it back until the visitor agrees. If it never runs, paste this instead and change 700 until nothing is cut off:
+<pre>&lt;iframe src="https://credexon-league.onrender.com/embed/your-brand-id" title="League" style="width:100%;height:700px;border:0"&gt;&lt;/iframe&gt;</pre></td></tr>
+</table>
+
+<h2>4. Shoppers who are signed in to your store</h2>
+<p>They still sign in to the League, with a code we email them, and the first time they say their date of birth and where they live. Carrying your store's sign-in over needs a server that keeps a secret key and answers on your store's own address. A Shopify theme has no such server, so that is a separate job for a developer (<a href="/developers#sso">how it works</a>). Never put an API key in a theme: every visitor can read it.</p>
+
+<h2>5. Take it away</h2>
+<p>Open <b>Customize</b>, pick the same page, remove the Custom Liquid section and save. Nothing else stays in the theme. Players keep their points and coins, and the League stays open at its own address.</p>
+</body></html>

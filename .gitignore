@@ -31,3 +31,6 @@ out/
 
 # Local app data (demo database written by server.js)
 data/
+
+# Clients' product files (can hold cost prices)
+*.csv

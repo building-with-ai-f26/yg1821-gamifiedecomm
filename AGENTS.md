@@ -15,10 +15,11 @@
 - **AI cost and token report:** `npm run usage`
 - **Reset demo data (local only):** stop the server and delete `data/db.json`, or use "Reset demo data" in the admin panel (disabled on the live site)
 - **Run security tests:** start a local copy with `BREVO_API_KEY=` (so no real emails go out), then `BASE_URL=http://localhost:3000 ADMIN_EMAIL=<an ADMIN_EMAILS address> node tests/security-test.mjs` (add `--with-ai` for the quiz-ownership check; one AI call). Live site, safe checks only: `BASE_URL=https://credexon-league.onrender.com node tests/security-test.mjs --live`
-- **Run game-rule tests:** `npm test` (231 tests: 177 game-rule, 17 client-brand, 11 private-demo and 7 discount-code tests on throwaway databases, 4 totals, 6 game-engine and 9 study unit tests; no AI calls, no emails; `TEST_DATABASE_URL=<local Postgres>` runs them on Postgres, 3 of them only run there)
+- **Run game-rule tests:** `npm test` (242 tests: 178 game-rule, 17 client-brand, 11 private-demo and 7 discount-code tests on throwaway databases, 4 totals, 10 product-loader, 6 game-engine and 9 study unit tests; no AI calls, no emails; `TEST_DATABASE_URL=<local Postgres>` runs them on Postgres, 3 of them only run there)
 - **Run the load test:** `npm run load -- --brands 20 --players 5000 --vus 200 --seconds 60` (throwaway database, 100,000 players, 200 playing at once; `--pg <local url>` for a local Postgres, `--app <dir>` to compare another commit). Run it before and after changes to storage or anything every request touches
 - **Run the speed test:** `npm run speed -- --players 5000` (throwaway database filled with fake players; prints save size, page-load and Earn-action times). Run it before and after changes to storage, leaderboards or `/api/state`
 - **Run the quiz eval:** `npm run eval -- --prompt v2` (or `v1` for the Build 3 prompt); about $0.13 a run. Rubric and results: `evals/README.md`
+- **Load a brand's products from a CSV or a Shopify export (up to 100):** `node scripts/load-products.mjs products.csv --brand <id> --site staging` checks the file and shows the changes; add `--save` to save. The brand's API key goes in `CREDEXON_API_KEY`, never on the command line; how is at the top of the script. `--site live --save` changes production data: ask first. Load before the brand's first contest
 - **Make the admin password hash:** `node scripts/hash-password.js`, then put `ADMIN_PASSWORD_HASH=…` in `.env` and in Render (never the password itself)
 
 ## Project structure
@@ -43,6 +44,7 @@
 | `tests/games.test.mjs` | Unit tests for `lib/games.js` (odds over 10,000 picks, payout maths, settings checks) |
 | `scripts/hash-password.js` | Makes `ADMIN_PASSWORD_HASH` |
 | `TECHNICAL.md` | Architecture, API reference, third-party services and credentials inventory |
+| `lib/csv.js` | CSV reader shared by the vendor import, private demos and the product loader; each row knows its line |
 | `lib/totals.js` | Adds up the whole activity and AI-call log per brand and contest, for the numbers no row holds (quiz scores, activity per day, last seen, AI cost) |
 | `lib/ratelimit.js` | In-memory fixed-window rate limiter |
 | `lib/text.js` | `cleanText()`: makes stored text safe for Postgres (no NUL, no half emoji, cut by whole characters) |
@@ -56,6 +58,8 @@
 | `app/super.html` | Super admin (Credexon staff, `SUPER_ADMIN_EMAILS`): every client brand's players, activity, coupons, tracked sales, AI cost, plan and monthly usage, error and rate-limit counts, 30-day trends, per-brand drill-down, pause/resume a brand, CSV export and a printable client report (PDF) |
 | `app/admin.html` | Brand admin panel for staff and invited brand admins with analytics, Reviews (list, export and delete), Reports (coins, coupons, earn actions, winners), launch/edit/end contests, quiz settings and question pools, brand facts and product catalog editors, shop items, player list, AI cost |
 | `data/db.json` | Local demo database, created on first run (git-ignored) |
+| `scripts/load-products.mjs` | Loads one brand's products from a CSV or a Shopify export through the client API; tests in `tests/load-products.test.mjs` |
+| `app/shopify.html` | One-page guide for a Shopify theme person at `/shopify.html` (not yet tested on a real store, not linked) |
 | `scripts/usage-report.js` | Prints AI calls, tokens, cost per quiz and latency from the local log |
 | `docs/demo/` | Client demo kit on GitHub Pages: mock store per demo brand with the live embed (`scripts/make-demo-stores.mjs`), one-pager PDF (`scripts/html-to-pdf.swift`), recorded tour; talk tracks in `journal/client-demo-scripts.md` |
 | `docs/` | Public Product Page (`index.html`) and the Build 1 static prototype (`prototype.html`) on GitHub Pages |
