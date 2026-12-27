@@ -25,13 +25,14 @@ table{border-collapse:collapse;width:100%}td{border-top:1px solid #ddd;padding:6
 <h2>2. Add the box</h2>
 <ol>
 <li>In Shopify, open <b>Online Store → Themes</b>. Duplicate your live theme and work on the copy.</li>
-<li>On the copy, choose <b>Customize</b>. In the page menu at the top, pick the home page or a page you made for the League.</li>
+<li>On the copy, choose <b>Customize</b>. In the page menu at the top, pick the home page. For a page of its own, first choose <b>Pages → Create template</b> in that menu and give your League page that template: a change to "Default page" shows on every page of the store.</li>
 <li>Choose <b>Add section → Custom Liquid</b> and paste this:
 <pre>&lt;div id="credexon-league"&gt;&lt;/div&gt;
-&lt;script src="https://credexon-league.onrender.com/embed.js" data-brand="your-brand-id" async&gt;&lt;/script&gt;</pre></li>
+&lt;script src="https://credexon-league.onrender.com/embed.js" data-brand="your-brand-id" data-mode="light" async&gt;&lt;/script&gt;</pre>
+If your page is dark, write <code>dark</code> instead of <code>light</code>.</li>
 <li><b>Save</b>, then open the copy's <b>Preview</b> and go through the checks in part 3.</li>
 </ol>
-<p>Use it once per page. Don't set a height: the box sizes itself. You can add these inside the <code>&lt;script&gt;</code> tag: <code>data-mode="light"</code> or <code>"dark"</code> to match your page, <code>data-layout="compact"</code> for a narrow space, <code>data-rows="5"</code> for longer leaderboards (3 to 20).</p>
+<p>Use it once per page. Don't set a height: the box sizes itself. You can add these inside the <code>&lt;script&gt;</code> tag: <code>data-layout="compact"</code> for a narrow space, <code>data-rows="5"</code> for longer leaderboards (3 to 20).</p>
 
 <h2>3. Check it, then publish</h2>
 <ol>
@@ -48,8 +49,9 @@ table{border-collapse:collapse;width:100%}td{border-top:1px solid #ddd;padding:6
 <tr><td>"No live contests right now"</td><td>The box works. No contest has been launched yet.</td></tr>
 <tr><td>An empty box, or "refused to connect"</td><td>This address isn't on the saved list (www and no www count as two), or the brand id has a typing mistake.</td></tr>
 <tr><td>"This League is paused for now"</td><td>The League is paused. Ask Credexon.</td></tr>
-<tr><td>Nothing at all, not even a gap</td><td>The script didn't run. A cookie banner or another app may hold it back until the visitor agrees. If it never runs, paste this instead and change 700 until nothing is cut off:
-<pre>&lt;iframe src="https://credexon-league.onrender.com/embed/your-brand-id" title="League" style="width:100%;height:700px;border:0"&gt;&lt;/iframe&gt;</pre></td></tr>
+<tr><td>The League's name can hardly be seen</td><td>Change <code>data-mode</code>: <code>light</code> for a light page, <code>dark</code> for a dark one.</td></tr>
+<tr><td>Nothing at all, not even a gap</td><td>First check the brand id: small letters, numbers and dashes only, no spaces. If it is right, the script didn't run. A cookie banner or another app may hold it back until the visitor agrees. If it never runs, paste this instead and change 700 until nothing is cut off:
+<pre>&lt;iframe src="https://credexon-league.onrender.com/embed/your-brand-id?mode=light" title="League" style="width:100%;height:700px;border:0"&gt;&lt;/iframe&gt;</pre></td></tr>
 </table>
 
 <h2>4. Shoppers who are signed in to your store</h2>

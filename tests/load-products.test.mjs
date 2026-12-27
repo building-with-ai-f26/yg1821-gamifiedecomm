@@ -43,9 +43,9 @@ test("parseCsv: each row knows the line it starts on, also after line breaks ins
   assert.throws(() => parseCsv('a,b\nc,"d\ne'), /never closed.*line 2/);
 });
 
-test("our CSV: every problem is listed with its line, not only the first", () => {
+test("our CSV: every problem is listed with its row, not only the first", () => {
   const { problems } = readProducts('id,name,price\nab c,One,1\n,Two,2\nx1,,3\nx1,Four,"49,99"\nx2,Five,\nx3,Six,€20\nx4,Seven,0\nconstructor,Eight,8\nx5,Nine,9,extra', brandOf());
-  assert.deepEqual(problems.map((p) => p.split(":")[0]).sort(), ["Line 10", "Line 2", "Line 3", "Line 4", "Line 5", "Line 5", "Line 6", "Line 7", "Line 8", "Line 9"]);
+  assert.deepEqual(problems.map((p) => p.split(":")[0]).sort(), ["Row 10", "Row 2", "Row 3", "Row 4", "Row 5", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"]);
   assert.match(readProducts("sku,name,price\n1,A,1", brandOf()).problems.join(), /unknown column "sku"/);
   assert.match(readProducts("id,name\n1,A", brandOf()).problems.join(), /no price column/);
   const many = "id,name,price\n" + Array.from({ length: 101 }, (_, i) => `s${i},N${i},1`).join("\n");
@@ -72,9 +72,10 @@ test("Shopify export: variants and photos are one product, hidden ones are left 
   assert.match(products[1].id, /^the-extremely-long-and-descript-[0-9a-f]{8}$/); assert.equal(products[1].id.length, 40);
   assert.equal(readProducts(SHOPIFY, brandOf()).products[1].id, products[1].id, "same id every time");
   assert.match(notes.join("\n"), /Left out.*Old Soap/);
-  // Different prices, or a free sample, are never guessed at: the lines are named.
-  assert.match(readProducts(SHOPIFY.replace("AO-100,24.00", "AO-100,39.50"), brandOf()).problems.join(), /^Line 2: Argan Oil: it has prices from 24 to 39.5 \(lines 2, 4\)/);
-  assert.match(readProducts(SHOPIFY.replace("AO-100,24.00", "AO-100,0.00"), brandOf()).problems.join(), /^Line 4: Argan Oil: "0.00" isn't a price.*option 100 ml/);
+  // Different prices, or a free sample, are never guessed at: the rows and options are named. A
+  // description with a line break is one row, as a spreadsheet shows it.
+  assert.match(readProducts(SHOPIFY.replace("AO-100,24.00", "AO-100,39.50"), brandOf()).problems.join(), /^Row 2: Argan Oil: it has prices from 24 to 39.5 \(row 2 50 ml: 24, row 3 100 ml: 39.5\).*clear the price cells/);
+  assert.match(readProducts(SHOPIFY.replace("AO-100,24.00", "AO-100,0.00"), brandOf()).problems.join(), /^Row 3: Argan Oil: "0.00" isn't a price.*option 100 ml.*clear the price cell/);
 });
 
 test("long details are cut after a whole word, never down to their first sentence; HTML codes are read", () => {
@@ -119,4 +120,32 @@ test("a key for another brand, a problem in the file or a test key saves nothing
   assert.equal((await load(L, "id,name,price\na,A,free\n", "--save")).code, 1); assert.equal(L.puts, 0);
   const T = league(SAMPLE, { test: true });
   assert.match((await load(T, "id,name,price\na,A,5\n", "--save")).out, /test key/); assert.deepEqual(T.saved, SAMPLE);
+});
+
+test("a file that would load something wrong is refused: a price split at its comma, a lost quote, other separators", () => {
+  const bad = (csv) => { const { problems, products } = readProducts(csv, brandOf()); assert.ok(problems.length, `not refused: ${csv} -> ${JSON.stringify(products)}`); return problems.join("\n"); };
+  assert.match(bad("id,name,price,category,details\nx,Phone X,1,299,Phones"), /Row 2: Phone X: the category is "299".*without a comma/);
+  assert.match(bad("id,name,price\nx,Phone X,1,299"), /Row 2: it has more values than there are columns/);
+  // The quote opened on a2 is closed by the stray one on a3: two products became one.
+  assert.match(bad('id,name,price,category,details\na1,Soap,3,Care,Soft\na2,"Big Soap,10,Care,x\na3,Small Soap",4,Care,y'), /Row 3: the name runs on.*double quotes from line 3/);
+  assert.match(bad('id,name,price,details\na2,Big Soap,10,"Care\na3,Small Soap,4,Fine"'), /the details runs on/);
+  assert.equal(readProducts('id,name,price,details\na2,Big Soap,10,"Soft on skin.\nLight, airy, clean"', brandOf()).problems.length, 0, "a real line break in the details is fine");
+  assert.match(bad("id;name;price\na;A;5"), /separates its columns with semicolons/); assert.match(bad("id\tname\tprice\na\tA\t5"), /with tabs/);
+  assert.match(bad("id,name,price,emoji\na,A,5,oil"), /emoji "oil" can't be used/); assert.equal(readProducts("id,name,price,emoji\na,A,5,🧴", brandOf()).products[0].emoji, "🧴");
+  assert.match(readProducts(`id,name,price,category\na,A,5,${"Health & Beauty > Personal Care > Soap"}`, brandOf()).notes.join(), /category shortened to/);
+});
+
+test("Shopify descriptions: hidden comments go, half-bold words stay whole, leftover codes are pointed out", () => {
+  const about = (html) => { const r = readProducts(`Handle,Title,Variant Price,Body (HTML)\na,A,5,"${html}"`, brandOf()); return [r.products[0].details, r.notes.join()]; };
+  assert.deepEqual(about("<!-- was $90 --><b>B</b>est in H<sub>2</sub>O &pound;20 &hellip; caf&eacute;"), ["Best in H2O £20 … café", ""]);
+  assert.match(about("A &blah; B")[1], /leftover code \(&blah;\)/);
+});
+
+test("messages for whoever runs it: no file, a folder, a wrong --store, a site that isn't there, a save that isn't confirmed", async () => {
+  const L = league(), env = { CREDEXON_API_KEY: KEY }, go = (args, fetch = L.fetch) => run(["--brand", "acme", ...args], env, () => {}, fetch);
+  await assert.rejects(go([path.join(DIR, "none.csv")]), /There is no file/); await assert.rejects(go([DIR]), /is a folder/);
+  await assert.rejects(go(["x.csv", "--store", "acme.com"]), /full address, like https/);
+  await assert.rejects(go(["x.csv"], async () => { throw new TypeError("fetch failed"); }), /Couldn't reach http:\/\/localhost:3000.*--site staging/);
+  const down = async (url, o) => (o.method === "PUT" ? new Response('{"error":"Server error"}', { status: 500 }) : L.fetch(url, o));
+  await assert.rejects(load({ fetch: down }, "id,name,price\na,A,5\n", "--save"), /The save wasn't confirmed.*failedSaves 0/);
 });
