@@ -23,7 +23,7 @@ const PLAYERS = Number(arg("players", 1000));
 const ROUNDS = Number(arg("rounds", 40));
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-speed-"));
 const DB_FILE = path.join(DIR, "db.json");
-const PORT = 4000 + Math.floor(Math.random() * 90);
+const PORT = 4100 + Math.floor(Math.random() * 90); // not 4045 or 4190: fetch refuses those ports
 const BASE = `http://127.0.0.1:${PORT}`;
 let server;
 

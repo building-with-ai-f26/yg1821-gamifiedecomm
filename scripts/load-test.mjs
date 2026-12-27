@@ -30,7 +30,7 @@ const SECONDS = Number(arg("seconds", 60)), SSE = Number(arg("sse", 300)), APP =
 if (PG && !/@(localhost|127\.0\.0\.1)(:\d+)?\//.test(PG)) throw new Error("--pg must be a local Postgres (localhost)");
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-load-"));
 const DB_FILE = path.join(DIR, "db.json");
-const PORT = 4100 + Math.floor(Math.random() * 400), BASE = `http://127.0.0.1:${PORT}`;
+const PORT = 4200 + Math.floor(Math.random() * 400), BASE = `http://127.0.0.1:${PORT}`;
 
 let server, startMs = 0;
 const saves = [];

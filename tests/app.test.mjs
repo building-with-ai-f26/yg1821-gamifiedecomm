@@ -20,7 +20,7 @@ import * as brandApiLib from "../lib/brandapi.js";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-test-"));
 const DB_FILE = path.join(DIR, "db.json");
-const PORT = 3900 + Math.floor(Math.random() * 90);
+const PORT = 3950 + Math.floor(Math.random() * 40); // also used + 100, + 200 and + 300; never 4045 or 4190, which fetch refuses
 const BASE = `http://127.0.0.1:${PORT}`;
 const ADMIN = "admin@test.local", ADMIN_PW = "test-only-password-123";
 let server;
