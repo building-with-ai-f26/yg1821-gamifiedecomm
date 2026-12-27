@@ -1,0 +1,23 @@
+# Makes one backup of the live database every day (scripts/daily-backup.mjs). GitHub emails the owner when it fails.
+# It runs only in a repository where the variable NEON_PROJECT_ID is set. Set it, and the secret NEON_API_KEY, only in
+# Credexon's own private repository, never in the public class repository.
+name: Daily database backup
+on:
+  schedule:
+    - cron: "30 20 * * *" # 2:00 AM in India
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  backup:
+    if: vars.NEON_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/daily-backup.mjs
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}

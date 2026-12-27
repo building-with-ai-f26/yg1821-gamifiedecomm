@@ -52,6 +52,7 @@
 | `app/verify.html` | Page the sign-in email links to ("Sign me in" button) |
 | `app/legal.html` | Draft terms, official contest rules and privacy at `/terms`, `/rules`, `/privacy` (marked "pending legal review") |
 | `.github/workflows/test.yml` | Runs `npm test` on every push and pull request (no secrets) |
+| `scripts/daily-backup.mjs`, `.github/workflows/daily-backup.yml` | Daily backup of the live database as a Neon branch that deletes itself; off until Credexon's private repository has the Neon key |
 | `render.yaml` | Render blueprint: build/start commands and which environment variables the live app needs |
 | `tests/security-test.mjs` | Security test suite (second account, admin lock, CSRF, headers, rate limit) |
 | `SECURITY.md` | Security audit: what was checked, found, fixed and left |

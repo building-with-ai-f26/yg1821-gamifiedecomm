@@ -19,7 +19,7 @@ What Build 2 deliberately left out, so the next builds stay small and reviewable
 - [ ] Admin second factor, or admin sign-in only from a verified company domain.
 - [ ] Move inline scripts and click handlers into files so the Content-Security-Policy can drop `'unsafe-inline'`.
 - [ ] Shared rate-limit store (e.g. Redis) before running more than one server instance.
-- [ ] Scheduled database backups beyond Neon's free restore window.
+- [ ] Scheduled database backups beyond Neon's free restore window. The daily job is written and tested against a pretend Neon (`scripts/daily-backup.mjs`); it needs Credexon's own private repository and a Neon API key to run. It keeps copies inside Neon only: once the database is paid for, add a weekly copy kept somewhere else.
 - [ ] A Neon `dev` branch for local Postgres testing (today local runs use `data/db.json`).
 - [ ] Auto-deploy from GitHub once the class organization approves Render's access (today: Manual Deploy).
 
