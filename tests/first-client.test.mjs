@@ -69,15 +69,21 @@ test("names: Hindi, Tamil and other names keep their marks; nothing piles up, no
   assert.equal(ok(await set("Kim\u3164   Lee\u200b")).name, "Kim Lee");
   assert.equal(ok(await set("Zed" + "\u0301".repeat(30))).name, "Zed\u0301"); assert.equal(ok(await set("कम" + "\u0947".repeat(30))).name, "कम" + "\u0947".repeat(3));
   for (const n of ["\u3164\u3164", "..", "-- --", "\u0301\u0301\u0301", "x"]) assert.equal((await set(n)).status, 400, JSON.stringify(n));
-  assert.equal([...ok(await set("க்".repeat(40))).name].length, 48, "24 letters, each with its mark");
+  assert.equal([...ok(await set("க்".repeat(24))).name].length, 48, "24 letters, each with its mark");
+  assert.match((await set("Venkata Satyanarayana Rao")).data.error, /at most 24 letters \(this has 25\)/); // refused, not cut
+  for (const n of ["Maria D'Souza", "రాజ్\u200cకుమార్"]) assert.equal(ok(await set(n)).name, n.normalize("NFC")); assert.equal(ok(await set("Pat O’Brien")).name, "Pat O'Brien");
 });
 test("names: one that looks like another player's, a sample player's or the app's own is refused; a freed one can be taken", async () => {
   const a = await player("names-2@test.local"), b = await player("names-3@test.local"), set = (who, name) => call("/api/profile", { name }, who);
   ok(await set(a, "Zara Ilyas"));
   for (const n of ["zara  ilyas", "ZARA.ILYAS", "Zаrа Ilyas", "Zara Ilyas-", "Zarà Ilyas", "Ｚara Ilyas", "Zara llyas", "Zara\u3164 Ilyas", "Vikram  L", "Vikrаm L"]) assert.equal((await set(b, n)).status, 409, n);
   for (const n of ["Player.12345", "Рlayer 12345", "Player １２", "P1ayer 7"]) assert.equal((await set(b, n)).status, 400, n);
-  for (const n of ["Zara Ilya", "Zaralilyas", "Vikram P"]) ok(await set(b, n));
-  ok(await set(a, "zara ilyas")); ok(await set(a, "Zed Quill")); ok(await set(b, "Zara Ilyas")); assert.equal((await set(a, "Zara Ilyas")).status, 409);
+  for (const n of ["Zara Ilya", "Zaralilyas", "Vikram P", "Vikram I", "Player One"]) ok(await set(b, n));
+  ok(await set(a, "Priya L")); ok(await set(b, "Priya I")); assert.equal((await set(a, "Priya l")).status, 409, "a small l looks like a capital I");
+  const c = await player("names-4@test.local"); for (const n of ["Player 5I437", "Player 1O234", "Player 1०234"]) assert.equal((await set(c, n)).status, 400, n);
+  ok(await set(a, "Rohan Dcosta")); for (const n of ["R०han Dcosta", "Rohan Dcᴏsta", "Rohan D'Costa"]) assert.equal((await set(c, n)).status, 409, n);
+  ok(await set(a, "zara ilyas")); ok(await set(a, "Zed Quill")); ok(await set(c, "Zara Ilyas")); assert.equal((await set(a, "Zara Ilyas")).status, 409);
+  for (let i = 0; i < 20; i++) await set(c, "x"); assert.equal((await set(c, "Someone Else")).status, 429, "20 tries in 10 minutes");
 });
 test("contest and shop item names: at most 60 characters, refused not cut; a longer one saved before can still be edited", async () => {
   const B = await brandOf("Name Lengths"), sixty = "a".repeat(59) + "😀";
@@ -138,6 +144,7 @@ test("a contest that closes while someone plays: an action that would now earn 0
   await new Promise((r) => setTimeout(r, Math.max(0, endsAt - Date.now()) + 50));
   const late = await rate({ expects: true }); assert.equal(late.status, 400); assert.match(late.data.error, /0 points now/);
   const me = (await state(p, B)).me; assert.equal(me.done[`rating:${product}`], undefined, "still to be done"); assert.equal(me.stats.ratings, 0);
+  for (const extra of [{ prizes: [{ upTo: 1, coins: 1 }] }, { days: 7 }]) assert.match((await call("/api/admin/contest", { ...contestBody("Closes Soon", extra), id }, admin, B)).data.error, /has ended/, "nor in the minute before it is paid");
   const next = await contest(B, "The Next One"); ok(await call("/api/join", { contestId: next }, p, B));
   assert.equal(ok(await rate({ expects: true })).me.joined[next].points, 5, "and it counts in the next contest");
   ok(await call("/api/admin/contest/end", { id }, admin, B));
@@ -154,11 +161,12 @@ test("sign-in link: it leads back to the client brand's League; asked for at a d
   const B = await brandOf("Link Co"), link = async (brand, email) => new URL(ok(await call("/api/auth/request", { email }, null, brand)).devLink).searchParams.get("brand");
   assert.equal(await link(B, "link-1@test.local"), B); assert.equal(await link("glowcart", "link-2@test.local"), null);
 });
-test("quiz sets: players get different ones, picked at random, never a question twice; a cut-off answer's cost is on record", async () => {
+test("quiz sets: players get different ones, picked at random; a cut-off answer's cost is on record; saving the same brand and catalog keeps them", async () => {
   // A stand-in for the AI service (no network, no cost). Its first answer is cut off, as when the model runs out of room.
   const fakeAi = `let n = 0;
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input?.url ?? input); if (!url.startsWith("http://ai.test.invalid/")) throw new Error("no network in tests: " + url);
+  if (String(init.body).includes("AI-DOWN")) { await new Promise((r) => setTimeout(r, 400)); return new Response(JSON.stringify({ type: "error", error: { type: "api_error", message: "down" } }), { status: 500, headers: { "content-type": "application/json" } }); }
   const call = ++n, cut = call === 1, q = (cat, i) => ({ question: "Set " + call + " " + cat + " question " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
   const text = JSON.stringify({ questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("general", 1)] });
   return new Response(JSON.stringify({ id: "msg_" + call, type: "message", role: "assistant", model: "test", content: [{ type: "text", text: cut ? text.slice(0, 80) : text }], stop_reason: cut ? "max_tokens" : "end_turn", stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 2000 } }), { status: 200, headers: { "content-type": "application/json" } });
@@ -178,4 +186,16 @@ globalThis.fetch = async (input, init = {}) => {
     const q = ok(await call("/api/quiz/start", { contestId: id }, p, B)); first.add(setOf(q.questions[0]));
   }
   assert.ok(first.size > 1, "handed out in order, all eight would get the same set"); // false alarm: 1 in 12 to the 7th
+  const O = ok(await call("/api/admin/overview", null, admin, B)), brandForm = { name: O.brand.name, industry: O.brand.industry, market: O.brand.market, currency: O.brand.currency, timeZone: O.brand.timeZone };
+  const facts = ["One", "Two", "Three"]; assert.equal(ok(await call("/api/admin/brand", { ...brandForm, facts }, admin, B)).poolsCleared, true);
+  ok(await call("/api/admin/pool/refill", { id }, admin, B)); const had = await sets(); assert.ok(had >= 1);
+  assert.equal(ok(await call("/api/admin/brand", { ...brandForm, facts, tagline: "New words" }, admin, B)).poolsCleared, false);
+  const key = await keyOf(B), products = [{ id: "sku-1", name: "Mug", price: 5 }]; ok(await v1(key, "/catalog", { products }, "PUT")); assert.equal(await sets(), 0, "a new catalog clears them");
+  ok(await call("/api/admin/pool/refill", { id }, admin, B)); ok(await v1(key, "/catalog", { products }, "PUT")); assert.ok((await sets()) >= 1, "the same catalog again doesn't");
+  // The AI service is down: five taps by one player are answered together, not one after the other, and use no play.
+  ok(await call("/api/admin/brand", { ...brandForm, facts: ["AI-DOWN", "Two", "Three"] }, admin, B));
+  const p = await player("tapper@test.local"); ok(await check(p, B)); ok(await call("/api/join", { contestId: id }, p, B));
+  const t = Date.now(), taps = await Promise.all([0, 60, 120, 180, 240].map(async (ms) => { await new Promise((r) => setTimeout(r, ms)); const r = await call("/api/quiz/start", { contestId: id }, p, B); return { ...r, at: Date.now() - t }; }));
+  for (const r of taps) { assert.ok(r.status >= 500, JSON.stringify(r.data)); assert.ok(!/anthropic|api key|ai service/i.test(r.data.error), r.data.error); }
+  assert.ok(Math.max(...taps.map((r) => r.at)) - Math.min(...taps.map((r) => r.at)) < 350, `together: ${taps.map((r) => r.at)}`); assert.equal((await state(p, B)).me.joined[id].plays, 0);
 });

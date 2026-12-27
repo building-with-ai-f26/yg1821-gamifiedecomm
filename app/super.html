@@ -216,7 +216,7 @@ async function openBrand(id, tapped) {
   <div class="card"><h2>Contests and question pools</h2><table><thead><tr><th>Contest</th><th>Status</th><th class="n">Players</th><th class="n">Quiz plays</th><th class="n">% right</th><th class="n">Ready question sets</th><th>Top players (names only)</th></tr></thead><tbody>
     ${d.contests.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td><span class="tag ${c.status === "live" ? "live" : ""}">${esc(c.status)}</span></td><td class="n">${num(c.players)}</td><td class="n">${c.quizEnabled ? num(c.quizPlays) : "no quiz"}</td>
       <td class="n">${c.pctRight == null ? "–" : c.pctRight + "%"}</td><td class="n">${c.quizEnabled ? `${c.pool.sets} / ${c.pool.target}${c.status === "live" && c.pool.sets === 0 ? ' <span class="tag bad">empty</span>' : ""}` : "–"}</td>
-      <td>${c.top.map((p) => `${p.rank}. ${esc(p.name)} (${num(p.points)})`).join(" · ") || '<span class="mut">no real players yet</span>'}</td></tr>`).join("")}</tbody></table></div>
+      <td>${c.top.map((p) => `${p.rank ? p.rank + ". " : ""}${esc(p.name)} (${num(p.points)})`).join(" · ") || '<span class="mut">no real players yet</span>'}</td></tr>`).join("")}</tbody></table></div>
   <div class="cols">
     <div class="card"><h2>API and website</h2><table><tbody>
       <tr><td>Live keys / test keys</td><td class="n">${d.api.liveKeys} / ${d.api.testKeys}</td></tr>
@@ -258,7 +258,7 @@ async function openBrand(id, tapped) {
 // Three forms with a button each on one card: what is typed in one and not saved yet must survive saving another.
 function typedInControl() {
   const first = (f) => (f.options ? ([...f.options].find((o) => o.defaultSelected) || f.options[0]).value : f.defaultValue);
-  return ["k-end", "k-paid", "k-note", "n-text"].map((id) => $(id)).filter((f) => f && f.value !== first(f)).map((f) => [f.id, f.value]);
+  return ["k-end", "k-paid", "k-note", "n-text", "wel"].map((id) => $(id)).filter((f) => f && f.value !== first(f)).map((f) => [f.id, f.value]);
 }
 let justSaved = ""; // which form says "Saved" the next time the card is drawn
 const savedTag = (form) => `<span class="mut" role="status">${justSaved === form ? "✓ Saved" : ""}</span>`;

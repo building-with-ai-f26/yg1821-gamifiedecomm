@@ -70,7 +70,9 @@ test("a copy whose listening connection was closed takes in what another copy sa
   const [{ pid }] = await listeners(); await db.query("select pg_terminate_backend($1)", [pid]); await until("its connection closed", async () => !(await listeners()).length);
   neu = await copy(); neu.state.brands.b.given = 1; neu.s.save(neu.state); await neu.s.sync();
   await sleep(300); assert.deepEqual([old.state.brands.b.given, heard, (await listeners()).length], [0, [], 1], "quiet: only the other copy listens, nothing opens this one's again by itself");
-  await Promise.all([old.s.hear(), old.s.hear()]); // two requests at once open one connection
+  // Requests keep coming in while it catches up: whichever is let through, it already knows what the other copy saved.
+  const knew = []; let busy = true; const more = (async () => { while (busy) { old.s.hear().then(() => knew.push(old.state.brands.b.given)); await new Promise(setImmediate); } })();
+  await old.s.hear(); busy = false; await more; await sleep(50); assert.ok(knew.length > 3 && knew.every((n) => n === 1), `let through too early: ${knew.filter((n) => n !== 1).length} of ${knew.length}`);
   assert.deepEqual([old.state.brands.b.given, heard, (await listeners()).length], [1, ["brand:b"], 2], "only what differs is taken in");
   neu.state.users.u1.coins = 7; neu.s.mark("user", "u1"); neu.s.save(neu.state); await until("it hears the other copy again", () => old.state.users.u1.coins === 7);
 });

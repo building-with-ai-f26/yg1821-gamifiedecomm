@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
+import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import Anthropic from "@anthropic-ai/sdk";
@@ -16,7 +17,7 @@ import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } fro
 import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, privateDemoContests, privateDemoShop, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import { COUNTED, NOT_COUNTED, newTotals, addLine, brandTotals, contestTotals, forgetBrand, activeOn, sumOf, lastDays, utcDay } from "./lib/totals.js";
-import { cleanText, cleanName, nameKeys, APP_NAME } from "./lib/text.js";
+import { cleanText, cleanName, nameKeys, nameLetters, APP_NAME } from "./lib/text.js";
 import { parseCsv as readCsv } from "./lib/csv.js";
 import * as auth from "./lib/auth.js";
 import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
@@ -1135,9 +1136,11 @@ function takeFromPool(c, seenQuestions) {
 }
 function addToPool(c, questions) {
   const pool = poolFor(c);
-  if (pool.sets.length < POOL_TARGET) pool.sets.push({ questions, uses: 1, t: Date.now() });
+  // Up to one set per play: with 20 plays a player gets past 12 sets, and a set written for one player then serves the others.
+  if (pool.sets.length < Math.max(POOL_TARGET, c.quiz.maxPlays)) pool.sets.push({ questions, uses: 1, t: Date.now() });
 }
 const refilling = new Map(); // contestId -> { pool, job }: the refill in progress (one AI call per pool at a time)
+const poolSize = (c) => { const sets = db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0; return { sets, target: Math.max(POOL_TARGET, sets) }; };
 // The set being written for the contest's pool as it is now. One for a pool that a facts, catalog or quiz setting change has
 // replaced doesn't count: it will be thrown away, so nobody should wait for it.
 const refillOf = (c) => { const r = refilling.get(c.id); return r && r.pool === db.pools[c.id] && r.pool.key === poolKey(c) ? r.job : null; };
@@ -1152,7 +1155,7 @@ function refillPool(c, misses = 0) {
   const job = (async () => {
     let ok = false, again = false;
     try {
-      const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question)).slice(-60);
+      const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question));
       const questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
       if (db.pools[c.id] === pool) { pool.sets.push({ questions, uses: 0, t: Date.now() }); save(); ok = true; }
     } catch (err) {
@@ -1173,6 +1176,10 @@ function refillPool(c, misses = 0) {
 }
 // A brand's facts or catalog changed: its old questions may be wrong now, so start that brand's pools again.
 // Other brands' pools are left alone.
+// A store that sends the same catalog every hour, or a new colour, changes nothing the questions are written from: the ready
+// sets stay (writing 12 new ones costs 12 AI calls). before = briefOf(B) from before the change.
+const briefOf = (B) => JSON.stringify(brandBrief(B));
+function clearPoolsIfChanged(B, before) { const changed = briefOf(B) !== before; if (changed) clearPools(B); return changed; }
 function clearPools(B) { for (const c of brandContests(B)) delete db.pools[c.id]; }
 
 // ---------- Needs attention (Dec 27) ----------
@@ -1253,13 +1260,13 @@ function endContest(c, how = "manual") {
 async function autoEndContests() {
   expirePrivateDemos(); // first, so an expired demo's contests go with it instead of paying prizes
   const due = () => db.contests.filter((c) => c.status === "live" && c.endsAt && c.endsAt <= Date.now());
-  if (due().length) await store.hear(); // another copy (a deploy) may have paid it already
+  if (due().length) await store.hear(true); // another copy (a deploy) may have paid it already
   for (const c of due()) endContest(c, "auto");
 }
 // The start-up check runs just before listening (see server.listen below): ending a contest logs events through
 // track(), whose TRACKED table is defined further down, so calling it here crashed start-up whenever a live contest
 // had passed its end date while the server was down.
-setInterval(autoEndContests, 60_000).unref();
+setInterval(() => autoEndContests().catch((err) => console.error("[contests] auto-end failed:", err)), 60_000).unref();
 
 // ---------- Client API v1 (lib/brandapi.js; reference at /developers) ----------
 // ---- Tracking: brand-facing events ----
@@ -1585,9 +1592,10 @@ const v1Routes = {
       return { id, name, emoji: cleanText(x.emoji || "🛍️", 4), price: Math.round(price * 100) / 100, category: cleanText(String(x.category || "Products").trim(), 30), details: cleanText(String(x.details || "").trim(), 400), ...(url ? { url } : {}) };
     });
     if (ctx.apiTest) return { ok: true, products: products.length, test: true };
+    const before = briefOf(B);
     B.products = products;
     B.productStats = Object.fromEntries(products.map((p) => [p.id, statsOf(B, p.id)]));
-    clearPools(B);
+    clearPoolsIfChanged(B, before);
     log("catalog_synced", { brandId: B.id, products: products.length });
     await save({ waitForWrite: true }); // "ok" means it is stored
     return { ok: true, products: products.length };
@@ -2000,9 +2008,10 @@ const routes = {
     const u = requireUser(ctx);
     refuseUnchecked(u, ctx.brand, { walletOk: true });
     limit(`profile:${u.key}`, 20, 10 * 60_000); // each new name makes every board be worked out again
-    const name = cleanName(b.name, 24), keys = nameKeys(name);
+    const name = cleanName(b.name, 200), keys = nameKeys(name), letters = nameLetters(name);
+    if (letters > 24) fail(400, `Names can have at most 24 letters (this has ${letters})`); // not cut: a name with its end missing isn't theirs
     if ([...name].length < 2 || !keys[0]) fail(400, "Pick a name of 2–24 letters or numbers");
-    if (keys.some((k) => APP_NAME.test(k))) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
+    if (APP_NAME.test(keys[0])) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
     // No impersonation on leaderboards: a name already shown for another player (real or demo) is taken. Compared with
     // the names others see (publicName), never the stored ones: an older player's hidden email-based name must not
     // answer "taken", or anyone could test which email first parts play here (B1-8).
@@ -2118,8 +2127,9 @@ const routes = {
     closeOldQuizzes(u);
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
-    // while, not if: when that start fails, one of the waiting tabs starts the quiz and the others wait for it in turn.
-    while (quizStarting.has(key)) await quizStarting.get(key).catch(() => {});
+    // When that start fails, everyone who waited gets the same answer at once. If each then tried by itself, one player's
+    // taps could use several plays (before Dec 27) or wait for each other for minutes.
+    if (quizStarting.has(key)) await quizStarting.get(key).catch((err) => { throw err.status >= 500 ? new HttpError(err.status, "The quiz isn't ready right now. Please try again in a few minutes.") : err; });
     const open = u.quizzes?.[c.id];
     if (open) { if (showNextQuestion(open)) save(); return { ...quizView(u, c, open), resumed: true }; } // the page shows the next question now
     // A paused brand starts no new quiz (the contest's brand, whatever brand the page named). Resuming one above still
@@ -2890,7 +2900,7 @@ const superRoutes = {
           id: c.id, name: c.name, status: c.status, endsAt: c.endsAt, players: real.length, quizEnabled: Boolean(c.quiz?.enabled),
           quizPlays: contestSums(c).quizPlays,
           pctRight: t.asked ? Math.round((t.right / t.asked) * 100) : null,
-          pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET },
+          pool: { ...poolSize(c) },
           top: real.slice(0, 5).map((p) => ({ rank: p.rank, name: p.name, points: p.points })), // names only, never emails
         };
       }),
@@ -3154,7 +3164,7 @@ Object.assign(routes, {
           realPlayers: realPlayers(c), // as on the board and in /super: not those refused for their age
           quizPlays: sum.quizPlays, pointsAwarded: sum.points, coinsPaid: sum.coinsPaid,
           leader: adminStanding(lb[0]), bestRealPlayer: adminStanding(firstReal) || null,
-          pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: contestTotals(totals, c.id).fromPool },
+          pool: { ...poolSize(c), fromPool: contestTotals(totals, c.id).fromPool },
         };
       }),
       // This brand's stats only: a brand admin never sees what the player did at other brands.
@@ -3183,7 +3193,7 @@ Object.assign(routes, {
   "POST /api/admin/contest": (_, b, ctx) => {
     const isNew = !b.id;
     const c = isNew ? null : brandContest(b.id, ctx.brand);
-    if (c && c.status !== "live") fail(400, "This contest has ended and its prizes are paid, so it can't be changed"); // a form left open while it ended
+    if (c && !isLive(c)) fail(400, "This contest has ended, so it can't be changed"); // a form left open while it ended, or in the minute before its prizes are paid
     const name = nameUpTo(60, b.name, "Contest", c?.name);
     for (const text of [name, b.desc]) refuseMoney(ctx.brand, text, { bareNumbers: false });
     const topic = Object.hasOwn(TOPICS, String(b.quiz?.topic)) ? b.quiz.topic : DEFAULT_TOPIC;
@@ -3298,6 +3308,7 @@ Object.assign(routes, {
     const facts = (Array.isArray(b.facts) ? b.facts : String(b.facts || "").split("\n"))
       .map((f) => cleanText(String(f).trim(), 240)).filter(Boolean).slice(0, 40);
     if (facts.length < 3) fail(400, "Add at least 3 brand facts (one per line)");
+    const before = briefOf(B);
     B.name = cleanText(String(b.name || "").trim(), 40) || B.name;
     B.industry = cleanText(String(b.industry || "").trim(), 100) || B.industry;
     if (Object.hasOwn(CURRENCIES, String(b.currency))) B.currency = b.currency;
@@ -3306,10 +3317,10 @@ Object.assign(routes, {
     if (b.theme) B.theme = cleanTheme(b.theme);
     if (b.tagline !== undefined) B.tagline = cleanText(String(b.tagline || "").trim(), 80);
     B.facts = facts;
-    clearPools(B);
+    const poolsCleared = clearPoolsIfChanged(B, before);
     log("brand_updated", { brandId: B.id, facts: facts.length });
     save();
-    return { ok: true };
+    return { ok: true, poolsCleared };
   },
 
   // Product catalog editor: products players review/rate/buy, and the brand quiz's product facts.
@@ -3736,7 +3747,7 @@ function readBody(req, max = 100_000) {
       if (!b || typeof b !== "object" || Array.isArray(b)) return reject(new HttpError(400, "Send a JSON object, like {}")); // null made every route fail with a 500
       resolve(b);
     });
-    req.on("error", reject);
+    req.on("error", () => reject(new HttpError(400, "The request was cut off"))); // the shopper's connection, not an error of ours
   });
 }
 
@@ -3828,6 +3839,8 @@ async function handle(req, res) {
         B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 };
       }
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req, url.pathname === "/api/admin/codes" ? 300_000 : undefined) : {}; // room for 5,000 codes of 40 characters
+      if (leaving && req.method !== "GET" && req.method !== "HEAD") fail(503, "The League is restarting. Please try again in a few seconds."); // its body arrived after the last save began
+      if (url.pathname.startsWith("/api/auth/")) for (const k of ["email", "token", "code", "password"]) if (body[k] && typeof body[k] === "object") fail(400, "Send text");
       if (!hasBrand(ctx.brand.id)) fail(404, "League not found"); // a private demo deleted while the request was arriving
       // After the body: a request can be held open for minutes, and one begun before a pause or a lock must not slip through.
       const route = `${req.method} ${url.pathname}`;
@@ -3887,7 +3900,7 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
       const start = m && m[1] ? Number(m[1]) : 0, end = m && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
       if (m && (start > end || start >= st.size)) { res.writeHead(416, { "Content-Range": `bytes */${st.size}` }); return res.end(); }
       res.writeHead(m ? 206 : 200, { "Content-Type": "video/mp4", "Accept-Ranges": "bytes", "Content-Length": end - start + 1, "Cache-Control": "public, max-age=86400", ...(m ? { "Content-Range": `bytes ${start}-${end}/${st.size}` } : {}) });
-      fs.createReadStream(full, { start, end }).pipe(res);
+      pipeline(fs.createReadStream(full, { start, end }), res, () => {}); // also closes the file when the visitor leaves early (pipe() left it open)
     });
   }
   fs.readFile(full, (err, data) => {

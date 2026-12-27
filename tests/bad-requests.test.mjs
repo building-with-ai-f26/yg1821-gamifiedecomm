@@ -40,6 +40,14 @@ test("a body that isn't an object is a 400 on every route; one that is too large
   const big = await post("/api/profile", JSON.stringify({ name: "x".repeat(200_000) }), { Cookie: admin });
   assert.equal(big.status, 413); assert.equal((await big.json()).error, "Request too large"); await up("a large body");
 });
+test("sign-in with something that isn't text is a 400, and a shopper whose connection drops isn't an error of ours", async () => {
+  const odd = { toString: 1, valueOf: 1 };
+  for (const p of ["request", "code", "verify", "admin-login"]) for (const k of ["email", "token", "code", "password"]) for (const v of [odd, [odd], {}]) {
+    const r = await post(`/api/auth/${p}`, JSON.stringify({ email: "a@test.local", code: "1234", token: "x", password: "x", [k]: v })); assert.ok(r.status === 400 || r.status === 429, `${p} ${k} ${r.status}`);
+  }
+  await new Promise((done) => { const s = net.connect(PORT, "127.0.0.1", () => { s.write("POST /api/checkin HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{"); setTimeout(() => { s.destroy(); done(); }, 100); }); });
+  await new Promise((r) => setTimeout(r, 100)); await up("a dropped connection"); assert.equal(errors, "", "nothing in the error log");
+});
 test("a page of another site, or a sandboxed frame, can't post", async () => {
   for (const Origin of ["https://evil.example", "null", "not an address"]) assert.equal((await post("/api/profile", "{}", { Cookie: admin, Origin })).status, 403, Origin);
 });

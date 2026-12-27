@@ -280,7 +280,7 @@ function startAnalytics() {
   if (ME && identified !== ME) { try { posthog.identify(ME); } catch (e) {} identified = ME; }
 }
 
-function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), 2600); }
+function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), bad ? Math.max(6000, String(msg).length * 70) : 2600); }
 
 // Which brand's League this page shows: ?brand=apple in the link (Step 3 adds /b/<slug> pages); none = the default brand.
 const BRAND = (location.pathname.match(/^\/b\/([a-z0-9-]+)/) || [])[1] || new URLSearchParams(location.search).get("brand") || "";
@@ -781,7 +781,7 @@ async function finishQuiz() {
      <div class="stats"><div><b>${r.correct}/${r.total}</b>correct</div><div><b class="price">+${r.points}</b>points</div><div><b>${r.playsLeft}</b>plays left</div></div>
      <p class="mut">${r.ended ? `<b>${esc(c.name)}</b> ended before you finished, so this quiz added 0 points.` : `Points were added to <b>${esc(c.name)}</b> only.`}</p>
      ${QZ.log.length ? `<details style="margin:0 0 12px"><summary class="mut">Review your answers</summary>${QZ.log.map((x, i) => `<p style="margin:8px 0"><b>${x.correct ? "✓" : "✗"} ${i + 1}. ${esc(x.question)}</b><br><span class="mut">${esc(x.answer)}: ${esc(x.explanation)}</span></p>`).join("")}</details>` : ""}
-     <div class="row" style="justify-content:flex-start;gap:8px">${r.playsLeft > 0 ? `<button class="btn" onclick="startQuiz('${c.id}')">Play again</button>` : ""}<button class="btn ghost" onclick="closeQuiz();openC('${c.id}','leaderboard')">See leaderboard</button></div>`);
+     <div class="row" style="justify-content:flex-start;gap:8px">${r.playsLeft > 0 && !r.ended ? `<button class="btn" onclick="startQuiz('${c.id}')">Play again</button>` : ""}<button class="btn ghost" onclick="closeQuiz();openC('${c.id}','leaderboard')">See leaderboard</button></div>`);
   } catch (e) {
     toast(e.message, true);
     if (!QZ) return;
@@ -883,7 +883,7 @@ function render() {
     $("d-hero").innerHTML = `<span class="pill" style="background:rgba(0,0,0,.3);color:#fff">${esc(c.tag)}</span>
      <h1 style="margin-top:10px">${esc(c.name)}</h1><p style="margin:0;opacity:.9">${esc(c.desc)}</p>
      <div class="stats"><div><b>${timeLeft(c)}</b>left</div><div><b>${fmt(c.players)}</b>players</div><div><b>${j ? fmt(j.points) : "—"}</b>your points</div><div><b>${j?.rank ? "#" + j.rank : "—"}</b>your rank</div></div>
-     <div style="margin-top:14px">${j ? `<button class="btn" onclick="go('shop')">Earn points in the Rewards Shop →</button>` : c.status === "live" ? joinButton(c) : '<span class="pill ended">This contest has ended</span>'}</div>`;
+     <div style="margin-top:14px">${c.status === "live" && !closing(c) ? (j ? `<button class="btn" onclick="go('shop')">Earn points in the Rewards Shop →</button>` : joinButton(c)) : '<span class="pill ended">This contest has ended</span>'}</div>`;
     const left = j ? c.quiz.maxPlays - j.plays : c.quiz.maxPlays;
     $("d-quiz").innerHTML = c.quiz.enabled ? `<div class="card" style="margin-top:12px"><div class="row"><div><b>🧠 Contest quiz</b><br><small class="mut">${esc(D.topics[c.quiz.topic])} · ${esc(c.quiz.difficulty)} · ${c.quiz.questions} questions per play · questions written by AI</small></div>
       ${closing(c) && !j?.openQuiz ? '<span class="mut">This contest has ended</span>' : j && c.status === "live" ? (j.openQuiz ? `<button class="btn acc" onclick="startQuiz('${c.id}')">Resume quiz · play ${j.plays} of ${c.quiz.maxPlays}</button>` : `<button class="btn acc" ${left <= 0 ? "disabled" : ""} onclick="startQuiz('${c.id}')">${left > 0 ? `Play quiz · ${left} of ${c.quiz.maxPlays} left` : "No plays left"}</button>`) : `<span class="mut">Join to play</span>`}</div></div>` : "";
@@ -907,7 +907,7 @@ function render() {
   // My contests
   $("minelist").innerHTML = me && Object.keys(me.joined).length ? Object.entries(me.joined).map(([id, j]) => {
     const k = C(id); if (!k) return "";
-    return `<div class="card"><div class="row"><div><span class="pill ${k.status}">${k.status}</span> <b style="font-size:16px">${esc(k.name)}</b><br><small class="mut">${timeLeft(k)} left · ${k.quiz.enabled ? `quiz plays ${j.plays}/${k.quiz.maxPlays}` : "no quiz"}</small></div>
+    return `<div class="card"><div class="row"><div><span class="pill ${closing(k) ? "ended" : k.status}">${closing(k) ? "ended" : k.status}</span> <b style="font-size:16px">${esc(k.name)}</b><br><small class="mut">${k.status !== "live" ? "Ended" : closing(k) ? "results in a minute" : timeLeft(k) + " left"} · ${k.quiz.enabled ? `quiz plays ${j.plays}/${k.quiz.maxPlays}` : "no quiz"}</small></div>
      <div style="text-align:right"><b class="price" style="font-size:20px">${fmt(j.points)} pts</b><br><small class="mut">${j.rank ? `Rank #${j.rank} of ${fmt(k.players)}` : "No points yet"}</small></div></div>
      <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn ghost sm" onclick="openC('${id}','leaderboard')">Leaderboard</button>${k.quiz.enabled && k.status === "live" && (j.openQuiz || (!closing(k) && j.plays < k.quiz.maxPlays)) ? `<button class="btn acc sm" onclick="startQuiz('${id}')">${j.openQuiz ? "Resume quiz" : "Play quiz"}</button>` : ""}</div></div>`;
   }).join("") : `<div class="card mut">You haven't joined any contests yet. <button class="btn sm" onclick="go('contests')">Browse contests</button></div>`;
