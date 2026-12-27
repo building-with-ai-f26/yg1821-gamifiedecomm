@@ -93,15 +93,12 @@ try {
     act.push(c.ms);
   }
   await stop();
-  // What the server wrote on its last save: the same JSON a save sends to Postgres.
-  const json = fs.readFileSync(DB_FILE, "utf8");
-  const state = JSON.parse(json);
-  const t0 = performance.now(); JSON.stringify(state); const stringifyMs = performance.now() - t0;
-  const keys = ["users", "events", "aiUsage", "pools", "sessions", "contests"];
-  const parts = keys.filter((k) => state[k]).map((k) => `${k} ${(JSON.stringify(state[k]).length / 1024).toFixed(0)} KB`).join(", ");
+  // What is stored, by kind of row. A save writes only the rows that changed (lib/store.js).
+  const size = {};
+  for (const line of fs.readFileSync(DB_FILE, "utf8").split("\n")) if (line) { const { k } = JSON.parse(line); size[k] = (size[k] || 0) + line.length; }
+  const kb = (n) => `${(n / 1024).toFixed(0)} KB`;
   console.log(`\nSpeed test: ${PLAYERS} players, ${ROUNDS} rounds (this laptop, local file storage)\n`);
-  console.log(`Stored record (sent to the database on every save): ${(json.length / 1024).toFixed(0)} KB, JSON in ${stringifyMs.toFixed(1)} ms`);
-  console.log(`  biggest parts: ${parts}`);
+  console.log(`Stored rows: ${kb(Object.values(size).reduce((a, b) => a + b, 0))} (${Object.entries(size).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ${kb(n)}`).join(", ")})`);
   console.log(`GET /api/state signed out: ${fmt(out)} · ${(outBytes / 1024).toFixed(0)} KB download`);
   console.log(`GET /api/state signed in:  ${fmt(inn)} · ${(inBytes / 1024).toFixed(0)} KB download`);
   console.log(`POST /api/action (Earn):   ${fmt(act)}`);

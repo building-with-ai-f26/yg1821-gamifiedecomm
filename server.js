@@ -2063,7 +2063,8 @@ const routes = {
   },
 
   // My Profile → game history: the player's own recent activity (points, joins, quiz, ads, coins), newest first.
-  // Read from the whole stored log, this brand's lines only. Lines from before brands existed name none and are left out.
+  // The newest lines are still in memory (what the player did a moment ago is not in the database yet); older ones come
+  // from the stored log. This brand's lines only: lines from before brands existed name none and are left out.
   "GET /api/me/history": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
     if (!playerHere(u, B)) return { items: [] }; // nothing before the age and place check: it would show an older account
@@ -2079,8 +2080,8 @@ const routes = {
       ad_completed: () => ({ icon: "📺", text: "Watched an ad to the end" }),
       wallet_opened: (e) => ({ icon: "👋", text: `Welcome to ${B.name} League: +${e.coins} welcome coins`, coins: e.coins }),
     };
-    await store.written().catch(() => {}); // what the player did a moment ago is in the log too
-    const lines = await store.linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id) }, 60);
+    const lines = brandEvents(B).filter((e) => e.user === u.key && text[e.type]).slice(-60).reverse();
+    if (lines.length < 60) lines.push(...await store.linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id), before: db.events[0]?.t ?? Date.now() }, 60 - lines.length));
     return { items: lines.map((e) => ({ t: e.t, type: e.type, ...text[e.type](e) })) };
   },
 
@@ -2157,7 +2158,7 @@ function generalLeaderboard(me = null, B) {
 
 // ---------- Super admin API (Credexon's view of all client brands; SUPER_ADMIN_EMAILS, enforced in the HTTP handler) ----------
 const DAY = 86_400_000;
-// One brand's lines among the newest 5,000 of all brands, for the activity list only. Numbers come from rows or `totals`.
+// One brand's lines among the newest 5,000 of all brands, for lists of recent activity. Numbers come from rows or `totals`.
 function brandEvents(B) {
   const ids = new Set(brandContests(B).map((c) => c.id));
   return db.events.filter((e) => (e.contestId ? ids.has(e.contestId) : e.brandId === B.id));

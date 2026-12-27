@@ -60,9 +60,10 @@ for (const [name, databaseUrl] of [["file", ""], ["Postgres", PG]]) test(`totals
   for (const l of [{ type: "redeemed", brandId: "busy" }, { type: "redeemed" }, { type: "checkin", day: 3 }, { type: "registered" }, { type: "joined", contestId: "gone", brandId: "quiet" }]) log({ t, user: "u1", ...l });
   log({ t: t + 1, type: "checkin", user: "u1", brandId: "quiet", day: 1 });
   await s.written();
-  const mine = await s.linesOf("u1", ["quiz_started", "redeemed", "checkin", "registered", "joined"], { brandId: "quiet", contestIds: ["quietquiz"] }, 60);
+  const mine = await s.linesOf("u1", ["quiz_started", "redeemed", "checkin", "registered", "joined"], { brandId: "quiet", contestIds: ["quietquiz"], before: t + 2 }, 60);
   assert.deepEqual(mine.map((l) => [l.type, l.t]), [["checkin", t + 1], ["quiz_started", t]], "this brand's lines only, newest first");
-  assert.equal((await s.linesOf("b1", ["quiz_started"], { brandId: "busy", contestIds: ["busyquiz"] }, 60)).length, 60);
+  assert.equal((await s.linesOf("b1", ["quiz_started"], { brandId: "busy", contestIds: ["busyquiz"], before: t + 2 }, 60)).length, 60);
+  assert.deepEqual((await s.linesOf("u1", ["quiz_started", "checkin"], { brandId: "quiet", contestIds: ["quietquiz"], before: t + 1 }, 60)).map((l) => l.type), ["quiz_started"], "only lines before the time asked for");
   assert.deepEqual(await s.answersIn("quietquiz"), [{ q: "Q1?", answered: 2, right: 1 }]);
   assert.equal((await s.loadLog("events", 5000)).filter((l) => l.contestId === "quietquiz" && l.type !== "joined").length, 0, "the newest 5,000 lines hold nothing of the quiet brand");
   await close(s); s = await open();
