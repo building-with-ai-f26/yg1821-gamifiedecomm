@@ -202,7 +202,12 @@ async function openBrand(id, tapped) {
       <label for="ext-id" class="mut">Client's vendor id (externalId)</label>
       <input id="ext-id" value="${esc(d.externalId || "")}" maxlength="80" placeholder="none" style="min-width:180px">
       <button class="btn ghost" type="submit">Save</button>
-      <span class="mut" style="font-size:12px">Their own id for this brand; their API and webhooks get it back. Unique; empty clears it.</span></form></div>
+      <span class="mut" style="font-size:12px">Their own id for this brand; their API and webhooks get it back. Unique; empty clears it.</span></form>
+    ${d.welcomeCoins == null ? "" : `<form class="noprint" onsubmit="saveWelcome(event,'${esc(d.id)}')" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
+      <label for="wel" class="mut">Welcome coins for each new player</label>
+      <input id="wel" type="number" min="0" step="1" required value="${d.welcomeCoins}" style="width:110px">
+      <button class="btn ghost" type="submit">Save</button>
+      <span class="mut" style="font-size:12px">Only players who join after you save. 0 = none. A shop item that costs this much or less can be taken without playing.</span></form>`}</div>
   ${d.lockFacts ? controlCard(d) : ""}
   <div class="card noprint"><h2>Launch checklist ${d.onboarding.every((x) => x.done) ? '<span class="tag live">ready</span>' : `<span class="tag">${d.onboarding.filter((x) => x.done).length} of ${d.onboarding.length}</span>`}</h2>
     <table><tbody>${d.onboarding.map((x) => `<tr><td style="width:28px">${x.done ? "✅" : x.warn ? "🔴" : "⬜"}</td><td>${esc(x.label)}${!x.done && x.warn ? `<div class="mut" style="font-size:12px">${esc(x.warn)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
@@ -357,6 +362,10 @@ async function saveExternalId(e, brandId) {
   e.preventDefault();
   const externalId = $("ext-id").value.trim();
   try { await api("/api/super/brand/external", { brandId, externalId }); await load(); } catch (err) { alert(err.message); }
+}
+async function saveWelcome(e, id) {
+  e.preventDefault();
+  try { await api("/api/super/brand/welcome-coins", { id, coins: Number($("wel").value) }); await load(); } catch (err) { alert(err.message); }
 }
 // A new brand starts with a placeholder product and no contests; its admin fills in the rest.
 async function newBrand() {

@@ -55,3 +55,22 @@ test("a save survives a lost connection, also one lost while the save is confirm
   await until("the silent save is noticed", () => s.stats.failingSince !== null);
   assert.ok(s.stats.failingSince >= from - 1000); assert.equal(s.stats.failed, 2, "it hasn't failed yet: it is waiting");
 });
+
+// Neon's free plan closes idle connections, also the one a copy listens on. It isn't kept open by a timer (that would use up
+// the plan's hours); it is opened again just before that copy changes something.
+test("a copy whose listening connection was closed takes in what another copy saved before it changes anything", { skip: !PG && "needs TEST_DATABASE_URL" }, async (t) => {
+  const { default: pg } = await import("pg"), db = new pg.Client({ connectionString: PG }); await db.connect(); await db.query("drop table if exists app_row, app_log, app_state");
+  const fresh = () => ({ users: { u1: { key: "u1", coins: 1 } }, sessions: {}, reviews: {}, brands: { b: { id: "b", given: 0 } }, contests: [], pools: {}, version: 1 });
+  const copy = async () => { const s = await createStore({ databaseUrl: PG }), state = (await s.load()) || fresh(); s.attach(state); return { s, state }; };
+  const old = await copy(); let neu; t.after(async () => { await old.s.close(); await neu?.s.close(); await db.end(); });
+  old.s.mark("user", "u1"); old.s.save(old.state); await old.s.sync();
+  const heard = [];
+  await old.s.listen((rows) => { for (const [k, id, d] of rows) { heard.push(`${k}:${id}`); if (k === "user") old.state.users[id] = d; if (k === "brand") Object.assign(old.state.brands[id], d); } });
+  const listeners = async () => (await db.query("select pid from pg_stat_activity where datname = current_database() and query = 'listen crx_rows'")).rows;
+  const [{ pid }] = await listeners(); await db.query("select pg_terminate_backend($1)", [pid]); await until("its connection closed", async () => !(await listeners()).length);
+  neu = await copy(); neu.state.brands.b.given = 1; neu.s.save(neu.state); await neu.s.sync();
+  await sleep(300); assert.deepEqual([old.state.brands.b.given, heard, (await listeners()).length], [0, [], 1], "quiet: only the other copy listens, nothing opens this one's again by itself");
+  await Promise.all([old.s.hear(), old.s.hear()]); // two requests at once open one connection
+  assert.deepEqual([old.state.brands.b.given, heard, (await listeners()).length], [1, ["brand:b"], 2], "only what differs is taken in");
+  neu.state.users.u1.coins = 7; neu.s.mark("user", "u1"); neu.s.save(neu.state); await until("it hears the other copy again", () => old.state.users.u1.coins === 7);
+});

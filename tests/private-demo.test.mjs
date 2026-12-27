@@ -90,7 +90,7 @@ test("private demo: made in /super with its own products; hidden address, note, 
   assert.deepEqual(s.products.map((p) => [p.name, p.price, p.category]).slice(0, 3), [["Trail Runner 2", 120, "Shoes"], ["Summit Jacket", 1249.5, "Jackets"], ["Camp Mug", 18, "Kitchen"]]);
   assert.equal(s.products[0].details, "Light trail shoe, recycled mesh");
   assert.equal(s.products.length, 8);
-  assert.deepEqual(s.brand.facts, FORM.facts.split("\n"));
+  assert.equal(s.brand.facts, undefined, "visitors never get the facts"); assert.deepEqual(ok(await call("/api/admin/overview", null, admin, d.id)).brand.facts, FORM.facts.split("\n"));
   assert.ok(!JSON.stringify(s).includes("is a brand running"));
   assert.deepEqual(s.contests.map((c) => c.status), ["live", "live"]);
   for (const c of s.contests) { assert.ok(!/zephyr/i.test(c.id), "contest ids stay in the logs, so they don't name the brand"); assert.equal(c.endsAt, d.expiresAt); }

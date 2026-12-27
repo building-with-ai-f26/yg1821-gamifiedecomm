@@ -41,6 +41,7 @@ function home() {
   try { const h = localStorage.getItem("crx_home") || ""; if (/^\/(?![\/\\])/.test(h)) return h; } catch (e) {}
   return "/play";
 }
+const backLabel = next === "/admin" ? "Go to admin sign-in" : "Back to the League";
 const back = () => (next === "/admin" ? "/admin" : home()); // "Back" after a failed or broken link
 const msg = document.getElementById("msg"), btn = document.getElementById("go");
 // Sends the token. auto: asked before the button shows; the server uses the link only when this browser is already
@@ -51,7 +52,7 @@ const post = (auto) => fetch("/api/auth/verify", { method: "POST", headers: { "C
 const done = (data) => (location.href = data.next && data.next !== "/" ? data.next : home()); // back to the brand page the player came from
 function failed(e) {
   msg.innerHTML = ""; const p = document.createElement("span"); p.className = "err"; p.textContent = e.message; msg.appendChild(p);
-  btn.disabled = false; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back());
+  btn.disabled = false; btn.textContent = backLabel; btn.onclick = () => (location.href = back());
 }
 async function tap() {
   btn.disabled = true; msg.textContent = "Signing you in…";
@@ -73,7 +74,7 @@ async function auto() {
   } catch (e) {} // network trouble: the button still works
   msg.textContent = text; btn.disabled = false; // needsTap (or anything else): the usual button
 }
-if (!token) { msg.textContent = "This link is missing its sign-in code. Request a new link."; btn.textContent = "Back to the League"; btn.onclick = () => (location.href = back()); }
+if (!token) { msg.textContent = "This link is missing its sign-in code. Request a new link."; btn.textContent = backLabel; btn.onclick = () => (location.href = back()); }
 else { btn.onclick = tap; if (next !== "/admin") auto(); }
 </script>
 </body></html>

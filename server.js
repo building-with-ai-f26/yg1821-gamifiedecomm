@@ -16,7 +16,7 @@ import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } fro
 import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, privateDemoContests, privateDemoShop, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import { COUNTED, NOT_COUNTED, newTotals, addLine, brandTotals, contestTotals, forgetBrand, activeOn, sumOf, lastDays, utcDay } from "./lib/totals.js";
-import { cleanText } from "./lib/text.js";
+import { cleanText, cleanName, nameKeys, APP_NAME } from "./lib/text.js";
 import { parseCsv as readCsv } from "./lib/csv.js";
 import * as auth from "./lib/auth.js";
 import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
@@ -68,7 +68,9 @@ const API_PER_IP_PER_MIN = 3000;
 // a class or office sharing one connection signs in many times a day, but nobody needs thousands.
 const EMAILS_PER_CONNECTION_DAY = 500, EMAILS_PER_ADDRESS_DAY = 10; // the address cap counts per address and connection
 const MAX_ACTIVE_CONTESTS = 5; // a player can be in at most 5 live contests at once
-const WELCOME_COINS = 500; // demo starting balance so the Rewards Shop and coin-entry contests are usable
+const WELCOME_COINS = 500; // what a new player gets, unless a super admin gave the brand its own number
+const WELCOME_MAX = 5000;
+const welcomeCoins = (B) => B.welcomeCoins ?? WELCOME_COINS; // read only when a wallet is opened; 0 = none
 
 // Point rules a contest can switch on. 0 = this contest doesn't score that action.
 const ACTIONS = {
@@ -559,7 +561,7 @@ function scoreQuiz(u, qz, how = "finished") {
   if (j) j.correct = (j.correct ?? j.bestQuiz ?? 0) + correct; // this contest's right answers (brand stats); before Dec 11 only the best play was kept
   if (j) j.bestQuiz = Math.max(j.bestQuiz ?? 0, correct);
   log("quiz_completed", { user: u.key, contestId: c.id, correct, total, points, ...(how !== "finished" ? { how } : {}) });
-  return { correct, total, perfect, points, playsLeft: c.quiz.maxPlays - (j?.plays || 0) };
+  return { correct, total, perfect, points, ended: !isLive(c), playsLeft: c.quiz.maxPlays - (j?.plays || 0) };
 }
 // Quizzes left open past QUIZ_TTL_MS are scored with the answers given (checked when the player next loads the app).
 function closeOldQuizzes(u) {
@@ -763,7 +765,8 @@ const playerHere = (u, B) => { const status = checkStatus(u, B); return !status 
 // A product's review, rating and purchase counts. Own entries only: a product id such as "constructor" must never read a
 // built-in JavaScript value (B2-10); a product without counts yet has none.
 const statsOf = (B, id) => (Object.hasOwn(B.productStats, id) ? B.productStats[id] : { reviews: 0, ratings: [], purchases: 0 });
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B), hasAds: B.ads.some((a) => a.status === "active" && adAllowed(B, a)), hasStreak: streakOn(B) });
+// What every visitor's page gets. Not the brand's facts: the quiz answers are in them, and maybe the brand's own notes.
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B), hasAds: B.ads.some((a) => a.status === "active" && adAllowed(B, a)), hasStreak: streakOn(B), welcomeCoins: welcomeCoins(B) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -786,8 +789,8 @@ function walletOf(u, B, ext) {
     if (!ext && u.heldExt?.[B.id]) { const held = u.heldExt[B.id]; delete u.heldExt[B.id]; return applyExt(u, B, held); }
     u.wallets[B.id] = { coins: 0, coupons: [], hasVipPass: false, streak: { day: 0, last: null, best: 0 }, ads: null, history: [], openedAt: Date.now(), ...(ext ? { ext } : {}) };
     indexUser(u);
-    moveCoins(u, B, WELCOME_COINS, "welcome", "Welcome bonus");
-    log("wallet_opened", { user: u.key, brandId: B.id, coins: WELCOME_COINS });
+    moveCoins(u, B, welcomeCoins(B), "welcome", "Welcome bonus");
+    log("wallet_opened", { user: u.key, brandId: B.id, coins: welcomeCoins(B) });
     save();
   }
   return u.wallets[B.id];
@@ -836,13 +839,14 @@ setInterval(() => { const r = checkLedger(); if (r.mismatches.length) { console.
 // Look-ups re-check the player itself, so an extra entry can never show the wrong player.
 let idx = null;
 function index() {
-  if (!idx) { idx = { email: new Map(), brand: new Map(), contest: new Map(), ext: new Map() }; for (const u of Object.values(db.users)) indexUser(u); }
+  if (!idx) { idx = { email: new Map(), brand: new Map(), contest: new Map(), ext: new Map(), name: new Map() }; for (const u of Object.values(db.users)) indexUser(u); }
   return idx;
 }
 function indexUser(u) {
   if (!idx) return;
   const add = (m, id) => { let s = m.get(id); if (!s) m.set(id, (s = new Set())); s.add(u.key); };
   if (u.email) idx.email.set(u.email, u.key);
+  if (!/^Player \d+$/.test(u.name)) for (const k of nameKeys(publicName(u))) add(idx.name, k); // the app's own names can't be picked
   for (const [b, W] of Object.entries(u.wallets || {})) {
     add(idx.brand, b);
     if (W.ext?.externalId) { let m = idx.ext.get(b); if (!m) idx.ext.set(b, (m = new Map())); m.set(W.ext.externalId, u.key); } // brandId -> externalId -> user key
@@ -862,6 +866,13 @@ function userByExternalId(B, id) { const u = db.users[index().ext.get(B.id)?.get
 const defaultName = (key) => "Player " + (parseInt(crypto.createHash("sha256").update(key).digest("hex").slice(0, 8), 16) % 90000 + 10000);
 const emailName = (email) => String(email).split("@")[0].replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 24) || "Player";
 const publicName = (u) => (u.email && !u.nameChosen && u.name === emailName(u.email) ? defaultName(u.key) : u.name);
+// Whether another player (real, or a sample one on a board) shows a name that looks the same (nameKeys in lib/text.js).
+// The index only says whom to look at; each one is compared again, so an old entry of a renamed player does no harm.
+function nameTaken(name, me) {
+  const keys = nameKeys(name), same = (n) => nameKeys(n).some((k) => keys.includes(k));
+  return keys.some((k) => [...(index().name.get(k) || [])].some((id) => id !== me.key && db.users[id] && same(publicName(db.users[id]))))
+    || db.contests.some((c) => c.seedPlayers.some((p) => same(p.name)));
+}
 // A saved winner's name, hidden the same way if it was the email-based one (and not a name the player picked).
 const winnerName = (w) => { const u = w.user && db.users[w.user]; return u?.email && w.name === emailName(u.email) && !(u.nameChosen && u.name === w.name) ? defaultName(u.key) : w.name; };
 function newUser(email) {
@@ -992,7 +1003,7 @@ function publicUser(u, B) {
   // The internal user key is never sent: the page uses the per-brand player id (pid), the same id the client API shows.
   const at = isClientBrand(B) ? u.checks?.[B.id] : null; // where they said they live, and when they can change it
   const choices = choicesOf(u, B);
-  return { pid: playerId(B, u.key), ...(at?.country ? placeView(at) : {}), ...(choices ? { choices } : {}), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
+  return { pid: playerId(B, u.key), ...(at?.country ? placeView(at) : {}), ...(choices ? { choices } : {}), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, doneBefore: Object.keys(u.unassignedActions || {}).filter((k) => u.unassignedActions[k].brands.includes(B.id)), history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -1036,12 +1047,14 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
   const record = { t: started, model: MODEL, prompt: PROMPT_VERSION, purpose, brandId: brand.id, contestId, topic, difficulty, count, ok: false };
   aiRunning++;
   try {
-    const response = await anthropic.messages.parse({
+    // create(), not parse(): parse() throws on a cut-off answer before its tokens and cost can be noted below.
+    const format = zodOutputFormat(QuizSchema);
+    const response = await anthropic.messages.create({
       model: MODEL,
       max_tokens: 16000, // the model's own reasoning counts too: at 8,000 some sets were cut off (live, Dec 27)
       system,
       messages: [{ role: "user", content: userMsg }],
-      output_config: { format: zodOutputFormat(QuizSchema) },
+      output_config: { format },
     });
     Object.assign(record, {
       ms: Date.now() - started,
@@ -1052,7 +1065,8 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
     });
     if (response.stop_reason === "refusal") fail(502, "The AI declined to write this quiz. Try a different topic.");
     if (response.stop_reason === "max_tokens") fail(502, "The AI response was cut off. Please try again.");
-    const parsed = response.parsed_output;
+    let parsed = null;
+    try { parsed = format.parse(response.content.find((x) => x.type === "text")?.text ?? ""); } catch { /* not the JSON we asked for */ }
     if (!parsed) fail(502, "The AI returned questions in an unexpected format. Please try again.");
     const questions = pickQuestions(parsed, { quota, count, avoid, version: PROMPT_VERSION, difficulty });
     if (questions.length < count) fail(502, "The AI returned too few valid questions. Please try again.");
@@ -1111,8 +1125,10 @@ function reshuffle(questions) {
 function takeFromPool(c, seenQuestions) {
   const seen = new Set(seenQuestions.map(norm));
   const pool = poolFor(c);
-  const set = pool.sets.find((s) => s.questions.every((q) => !seen.has(norm(q.question))));
-  if (!set) return null;
+  // Any unseen set, picked at random: handed out in order, a second account's next set was the one the first had just learned.
+  const unseen = pool.sets.filter((s) => s.questions.every((q) => !seen.has(norm(q.question))));
+  if (!unseen.length) return null;
+  const set = unseen[crypto.randomInt(unseen.length)];
   set.uses++;
   if (set.uses >= POOL_MAX_USES) pool.sets.splice(pool.sets.indexOf(set), 1);
   return reshuffle(set.questions);
@@ -1121,13 +1137,16 @@ function addToPool(c, questions) {
   const pool = poolFor(c);
   if (pool.sets.length < POOL_TARGET) pool.sets.push({ questions, uses: 1, t: Date.now() });
 }
-const refilling = new Map(); // contestId -> the refill in progress (one AI call per contest at a time)
+const refilling = new Map(); // contestId -> { pool, job }: the refill in progress (one AI call per pool at a time)
+// The set being written for the contest's pool as it is now. One for a pool that a facts, catalog or quiz setting change has
+// replaced doesn't count: it will be thrown away, so nobody should wait for it.
+const refillOf = (c) => { const r = refilling.get(c.id); return r && r.pool === db.pools[c.id] && r.pool.key === poolKey(c) ? r.job : null; };
 const writing = new Map(); // contestId -> the set being written for a player who found the pool empty (startQuiz)
 // Adds sets in the background until the pool is full (never makes a player wait unless the pool is empty).
 // Counts toward AI_DAILY_LIMIT and is logged in db.aiUsage. Returns the refill in progress, so callers can wait for it.
 function refillPool(c, misses = 0) {
-  if (refilling.has(c.id)) return refilling.get(c.id);
   if (c.status !== "live" || !c.quiz.enabled || brandOf(c).locked || !process.env.ANTHROPIC_API_KEY) return Promise.resolve();
+  if (refillOf(c)) return refillOf(c);
   const pool = poolFor(c);
   if (pool.sets.length >= POOL_TARGET) return Promise.resolve();
   const job = (async () => {
@@ -1140,7 +1159,7 @@ function refillPool(c, misses = 0) {
       again = err.badReply && misses < POOL_RETRIES;
       console.error(`[pool] refill for ${c.id} failed${again ? ", trying again" : ""}:`, err.message);
     } finally {
-      refilling.delete(c.id);
+      if (refilling.get(c.id)?.pool === pool) refilling.delete(c.id); // not the newer pool's
     }
     // Keep going until full. One unusable answer is tried again (at most POOL_RETRIES in a row), so it can't leave a pool
     // half full; anything else stops the filling (a failing AI service must not loop).
@@ -1149,7 +1168,7 @@ function refillPool(c, misses = 0) {
     if (ok) refillPool(c);
     else if (again) await refillPool(c, misses + 1);
   })();
-  refilling.set(c.id, job);
+  refilling.set(c.id, { pool, job });
   return job;
 }
 // A brand's facts or catalog changed: its old questions may be wrong now, so start that brand's pools again.
@@ -1231,9 +1250,11 @@ function endContest(c, how = "manual") {
   return paid;
 }
 // Contests whose end date has passed end themselves and pay out (checked at start-up and every minute).
-function autoEndContests() {
+async function autoEndContests() {
   expirePrivateDemos(); // first, so an expired demo's contests go with it instead of paying prizes
-  for (const c of db.contests) if (c.status === "live" && c.endsAt && c.endsAt <= Date.now()) endContest(c, "auto");
+  const due = () => db.contests.filter((c) => c.status === "live" && c.endsAt && c.endsAt <= Date.now());
+  if (due().length) await store.hear(); // another copy (a deploy) may have paid it already
+  for (const c of due()) endContest(c, "auto");
 }
 // The start-up check runs just before listening (see server.listen below): ending a contest logs events through
 // track(), whose TRACKED table is defined further down, so calling it here crashed start-up whenever a live contest
@@ -1541,7 +1562,7 @@ function brandShopper(B, b, order = ["playerId", "externalId", "email"]) {
 const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: prizesOf(c), scoring: scoringOf(c), winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note, kind: prizeKind(w) })) : undefined });
 const v1Routes = {
   // externalId: the client's own id for this brand (vendor id), set by Credexon staff in /super; null when not set.
-  "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
+  "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), facts: ctx.brand.facts, externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
 
   // Replaces the whole catalog (up to 100 products). Keeps stats for ids that stay; the quiz pools start again.
   "PUT /api/v1/brand/catalog": async (q, b, ctx) => {
@@ -1774,7 +1795,9 @@ const routes = {
     const code = auth.newCode(); // a new request replaces the email's old code (and its wrong-try count)
     db.loginCodes[email] = { hash: auth.hashCode(email, code), exp: Date.now() + auth.LOGIN_CODE_TTL_MS, tries: 0 };
     save();
-    const link = `${APP_URL}/auth/verify?token=${token}`;
+    // A client brand's shopper may open the link in another browser (a mail app): it must lead back to that brand's League,
+    // never to our default demo. verify.html reads brand.
+    const link = `${APP_URL}/auth/verify?token=${token}${isClientBrand(ctx.brand) ? `&brand=${ctx.brand.id}` : ""}`;
     let sent;
     // Always "Credexon League" in the email: a real company's name (e.g. Apple) from our sending address looks like
     // impersonation to spam filters, and the code might never arrive.
@@ -1976,16 +1999,16 @@ const routes = {
   "POST /api/profile": (_, b, ctx) => {
     const u = requireUser(ctx);
     refuseUnchecked(u, ctx.brand, { walletOk: true });
-    const name = cleanText(String(b.name || "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim(), 24); // whole letters only (B3-1)
-    if (name.length < 2) fail(400, "Pick a name of 2–24 letters or numbers");
-    if (/^player\s*\d+$/i.test(name)) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
+    limit(`profile:${u.key}`, 20, 10 * 60_000); // each new name makes every board be worked out again
+    const name = cleanName(b.name, 24), keys = nameKeys(name);
+    if ([...name].length < 2 || !keys[0]) fail(400, "Pick a name of 2–24 letters or numbers");
+    if (keys.some((k) => APP_NAME.test(k))) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
     // No impersonation on leaderboards: a name already shown for another player (real or demo) is taken. Compared with
     // the names others see (publicName), never the stored ones: an older player's hidden email-based name must not
     // answer "taken", or anyone could test which email first parts play here (B1-8).
-    const taken = (n) => n.toLowerCase() === name.toLowerCase();
-    if (Object.values(db.users).some((x) => x.key !== u.key && taken(publicName(x))) || db.contests.some((c) => c.seedPlayers.some((p) => taken(p.name))))
-      fail(409, "That name is taken. Pick another one.");
+    if (name !== publicName(u) && nameTaken(name, u)) fail(409, "That name is taken. Pick another one.");
     u.name = name; u.nameChosen = true;
+    indexUser(u);
     boardEpoch++; // the name shows on every board this player is on
     save();
     return publicUser(u, ctx.brand);
@@ -2038,6 +2061,9 @@ const routes = {
     // Every Earn action counts once per product per player (purchases and referrals too: repeating them used to farm
     // contest points). Real store purchases come in through POST /api/v1/brand/purchases, de-duplicated by order id.
     if (u.wallets?.[B.id]?.done?.[doneKey] || u.unassignedActions?.[doneKey]?.brands.includes(B.id)) fail(400, "Already done for this product");
+    // The page showed points for this (expects), but the contest has closed since, maybe while a review was being written.
+    // Refused before anything is saved, so the once-per-product action isn't used up for 0 points.
+    if (b.expects === true && !activeJoins(u, B).some((id) => scoringOf(contestById(id))[type] > 0)) fail(400, "This would earn 0 points now: the contest has ended or changed. Nothing was sent, so you can still do it in another contest.");
     let reviewText;
     if (type === "review") {
       // Match the browser's maxlength, including whitespace before trimming.
@@ -2092,7 +2118,8 @@ const routes = {
     closeOldQuizzes(u);
     // Already started (refresh, second tap, closed and opened again): the same quiz comes back, no play used.
     const key = `${u.key}:${c.id}`;
-    if (quizStarting.has(key)) await quizStarting.get(key).catch(() => {});
+    // while, not if: when that start fails, one of the waiting tabs starts the quiz and the others wait for it in turn.
+    while (quizStarting.has(key)) await quizStarting.get(key).catch(() => {});
     const open = u.quizzes?.[c.id];
     if (open) { if (showNextQuestion(open)) save(); return { ...quizView(u, c, open), resumed: true }; } // the page shows the next question now
     // A paused brand starts no new quiz (the contest's brand, whatever brand the page named). Resuming one above still
@@ -2262,7 +2289,7 @@ const routes = {
       prize_paid: (e) => ({ icon: "🏆", text: `Prize: #${e.rank} in ${cn(e.contestId)}`, coins: e.coins }),
       checkin: (e) => ({ icon: "🔥", text: `Day ${e.day} login streak` }),
       ad_completed: () => ({ icon: "📺", text: "Watched an ad to the end" }),
-      wallet_opened: (e) => ({ icon: "👋", text: `Welcome to ${B.name} League: +${e.coins} welcome coins`, coins: e.coins }),
+      wallet_opened: (e) => ({ icon: "👋", text: `Welcome to ${B.name} League${e.coins ? `: +${e.coins} welcome coins` : ""}`, coins: e.coins }),
     };
     const lines = brandEvents(B).filter((e) => e.user === u.key && text[e.type]).slice(-60).reverse();
     const before = db.events[0]?.t ?? Date.now(); // memory has every line since then
@@ -2699,7 +2726,7 @@ const superRoutes = {
   "GET /api/super/admins": () => ({
     staff: [...ADMIN_EMAILS].length, // Credexon staff (ADMIN_EMAILS) manage every brand; counted, not listed
     admins: Object.entries(db.brandAdmins).map(([email, a]) => ({ email, brands: a.brands, externalRef: a.externalRef || null, invitedAt: a.invitedAt, hasPassword: Boolean(a.passwordHash),
-      signedIn: Object.values(db.users).some((u) => u.email === email) })).sort((a, x) => x.invitedAt - a.invitedAt),
+      signedIn: Boolean(userByEmail(email)) })).sort((a, x) => x.invitedAt - a.invitedAt),
   }),
   "POST /api/super/admins/invite": async (_, b, ctx) => {
     const email = auth.normalizeEmail(b.email) || fail(400, "Enter a valid email address");
@@ -2719,10 +2746,8 @@ const superRoutes = {
       limit(`invite:${ctx.user.key}`, 30, 60 * 60_000);
       const token = auth.newToken();
       db.loginTokens[auth.hashToken(token)] = { email, exp: Date.now() + auth.LOGIN_TOKEN_TTL_MS };
-      const code = auth.newCode();
-      db.loginCodes[email] = { hash: auth.hashCode(email, code), exp: Date.now() + auth.LOGIN_CODE_TTL_MS, tries: 0 };
       save();
-      try { ({ sent } = await auth.sendMagicLink({ to: email, link: `${APP_URL}/auth/verify?token=${token}&next=/admin`, code, brand: "Credexon" })); }
+      try { ({ sent } = await auth.sendMagicLink({ to: email, link: `${APP_URL}/auth/verify?token=${token}&next=/admin`, invite: { brand: db.brands[b.brandId].name, page: `${APP_URL}/admin` } })); }
       catch { fail(502, "Saved, but the invite email couldn't be sent. They can sign in at /admin with their email."); }
     }
     return { ok: true, sent, brands: a.brands, externalRef: a.externalRef || null };
@@ -2789,6 +2814,15 @@ const superRoutes = {
     if (text) B.notice = { text, at: Date.now(), by: ctx.user.key }; else delete B.notice;
     save();
     return { ok: true, notice: B.notice || null };
+  },
+  // Coins a new player of this brand starts with. Wallets already open don't change. Demo brands keep 500.
+  "POST /api/super/brand/welcome-coins": (_, b) => {
+    const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    if (!asksAge(B)) fail(400, `Demo Leagues always give ${WELCOME_COINS}`);
+    if (!Number.isInteger(b.coins) || b.coins < 0 || b.coins > WELCOME_MAX) fail(400, `Welcome coins must be a whole number from 0 to ${WELCOME_MAX}`);
+    B.welcomeCoins = b.coins;
+    save();
+    return { ok: true, welcomeCoins: b.coins };
   },
   // Who changed what at a brand, newest first. For Credexon only: it holds private reasons and brand admins' emails.
   "GET /api/super/steps": (q) => {
@@ -2871,6 +2905,7 @@ const superRoutes = {
       ai: { calls30d: sumOf(T, days30, "aiCalls"), failed30d: sumOf(T, days30, "aiFailed") },
       games: { on: Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id]) => id), added: Object.keys(B.games || {}), stats: B.gameStats || {} },
       onboarding: onboardingChecklist(B),
+      welcomeCoins: asksAge(B) ? welcomeCoins(B) : null, // null: a demo, always the same
       under18: asksAge(B) ? under18Counts(B) : null, // counts only, never who
       lockFacts: lockFacts(B),
       pilotSafeInfo: B.pilotSafe ? { on: B.pilotSafe.on, at: B.pilotSafe.at, reason: B.pilotSafe.reason } : null,
@@ -3065,7 +3100,16 @@ const failedCost = (rows) => rows.reduce((s, r) => s + r.ai.costUSD - r.ai.okCos
 const aiPanel = ({ calls, ok, costUSD, failedCostUSD, okMs }, recent, staff) => ({ calls, ok, failed: calls - ok, totalCostUSD: costUSD + failedCostUSD,
   avgCostUSD: ok ? costUSD / ok : null, avgMs: ok ? Math.round(okMs / ok) : null,
   recent: recent.slice(-10).reverse().map(({ refused, ...a }) => (a.error && !staff ? { ...a, error: "No usable questions this time" } : a)) });
+// A name over `most` characters is refused, not cut: "over $100" cut short could read "over $10". A longer one saved before stays.
+function nameUpTo(most, raw, what, was) {
+  const name = cleanText(String(raw || "").trim()) || fail(400, `${what} needs a name`), n = [...name].length;
+  if (n > most && name !== was) fail(400, `${what} name can have at most ${most} characters (this has ${n})`);
+  return name;
+}
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
+// Points, coins, ranks and stock: at most a million, so a slip of the keyboard can't pay a billion coins or break the sums.
+const MOST = 1_000_000;
+const amount = (v, d, what) => { const n = num(v, d); return n > MOST ? fail(400, `${what} can be at most ${MOST.toLocaleString("en-US")}`) : n; };
 
 // The Reviews screen loads Overview too. Keep account keys in the server's standings,
 // payout records and audit log, and return only the display fields to brand admins.
@@ -3126,7 +3170,7 @@ Object.assign(routes, {
       adDailyCap: AD_DAILY_CAP,
       ai: aiPanel(ctx.staff ? { ...db.aiTotals, failedCostUSD: failedCost([...totals.brands.values()]) } : { ...T.ai, costUSD: T.ai.okCostUSD, failedCostUSD: failedCost([T]) }, ai, ctx.staff),
       recentEvents: (ev.length < T.recent.length ? T.recent : ev).slice(-25).reverse().map(adminEvent), // T.recent: busier brands pushed this one's lines out of memory
-      topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
+      topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: { ...brandView(B), facts: B.facts },
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name + (isPrivateDemo(db.brands[id]) ? " (private demo)" : "") })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
       canSetPassword: !ctx.staff,
@@ -3139,13 +3183,14 @@ Object.assign(routes, {
   "POST /api/admin/contest": (_, b, ctx) => {
     const isNew = !b.id;
     const c = isNew ? null : brandContest(b.id, ctx.brand);
-    const name = cleanText(String(b.name || "").trim()) || fail(400, "Contest needs a name");
+    if (c && c.status !== "live") fail(400, "This contest has ended and its prizes are paid, so it can't be changed"); // a form left open while it ended
+    const name = nameUpTo(60, b.name, "Contest", c?.name);
     for (const text of [name, b.desc]) refuseMoney(ctx.brand, text, { bareNumbers: false });
     const topic = Object.hasOwn(TOPICS, String(b.quiz?.topic)) ? b.quiz.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.quiz?.difficulty) ? b.quiz.difficulty : "mixed";
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
     if (isPilotSafe(ctx.brand) && entryType !== "free") fail(400, "Contests for this brand are free to enter (pilot-safe mode)");
-    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: cleanText(prizeNote(p.note), 60),
+    const prizes = (Array.isArray(b.prizes) ? b.prizes : []).filter((p) => p && typeof p === "object").map((p) => ({ upTo: amount(p.upTo, 1, "A prize's last rank") || 1, coins: amount(p.coins, 0, "A coin prize"), note: cleanText(prizeNote(p.note), 60),
       ...(p.note && Object.hasOwn(PRIZE_KINDS, String(p.kind)) ? { kind: p.kind } : {}), ...(p.pool ? { pool: String(p.pool) } : {}), sent: p.pool !== undefined }))
       // A page opened before a deploy doesn't know code lists and sends none: the prize keeps the one it has.
       .map(({ sent, ...p }) => { const was = !sent && c?.prizes.find((x) => x.pool && x.upTo === p.upTo && x.note === p.note); return was ? { ...p, pool: was.pool } : p; })
@@ -3167,7 +3212,7 @@ Object.assign(routes, {
       refuseMoney(ctx.brand, p.note);
       if (!p.kind) fail(400, `Say whether "${p.note}" is a coupon or a goodie`);
     }
-    const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])])));
+    const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, amount(b.scoring?.[k], 0, "Points for an action")])));
     const days = contestDays(b.days);
     // No contest may end after the contract's last day. Checked only when an end date is being set, so a contest that already
     // runs longer can still be corrected.
@@ -3178,12 +3223,14 @@ Object.assign(routes, {
     }
     const fields = {
       name, desc: cleanText(b.desc || "", 200),
-      entry: { type: entryType, fee: entryType === "coins" ? num(b.entry?.fee, 50) : 0 },
+      entry: { type: entryType, fee: entryType === "coins" ? amount(b.entry?.fee, 50, "An entry fee") : 0 },
       prizes: prizes.length ? prizes : [{ upTo: 1, coins: 500 }],
       scoring,
       quiz: { enabled: Boolean(b.quiz?.enabled), topic, difficulty, questions: Math.min(10, Math.max(3, num(b.quiz?.questions, 5))), maxPlays: Math.min(20, Math.max(1, num(b.quiz?.maxPlays, 5))) },
     };
-    fields.tag = `${entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS"} · ${days} day${days === 1 ? "" : "s"}`;
+    // Edited with the duration left blank: the end date stays, so the rest of the label ("30 days") stays too.
+    fields.tag = [entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS",
+      ...(isNew || b.days ? [`${days} day${days === 1 ? "" : "s"}`] : String(c.tag || "").split(" · ").slice(1))].join(" · ");
     if (isNew) {
       const id = newContestId(name, ctx.brand);
       db.contests.push({ id, brandId: ctx.brand.id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
@@ -3242,7 +3289,7 @@ Object.assign(routes, {
     if (c.status !== "live" || !c.quiz.enabled) fail(400, "Only live contests with a quiz have a question pool");
     if (ctx.brand.locked) fail(423, "This League is locked. Unlock it in /super before writing questions.");
     await refillPool(c);
-    return { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0 }; // not poolFor(): the contest may be gone by now
+    return { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, more: Boolean(refillOf(c)) }; // not poolFor(): the contest may be gone by now
   },
 
   // Brand profile editor: the only brand facts the AI quiz may use.
@@ -3357,10 +3404,10 @@ Object.assign(routes, {
 
   "POST /api/admin/shop": (_, b, ctx) => {
     const B = ctx.brand;
-    const name = cleanText(String(b.name || "").trim()) || fail(400, "Item needs a name");
-    const fields = { name, category: cleanText(b.category || "Products", 20), emoji: cleanText(b.emoji || "🎁", 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
-    if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
     const was = b.id ? B.shop.find((x) => x.id === b.id) || fail(404, "Item not found") : null;
+    const name = nameUpTo(60, b.name, "Item", was?.name);
+    const fields = { name, category: cleanText(b.category || "Products", 20), emoji: cleanText(b.emoji || "🎁", 4), cost: amount(b.cost, 100, "The cost") || 1, stock: amount(b.stock, 10, "Stock"), grantsPass: Boolean(b.grantsPass) };
+    if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
     fields.pool = (b.pool === undefined ? was?.pool : String(b.pool || "")) || undefined; // (not sent: a page opened before a deploy, which doesn't know code lists) gives the brand's own codes: its stock is then the free codes (stockOf)
     if (fields.pool) fields.stock = 0; // so an older release would say "Sold out", never hand out a CRX- code instead
     if (fields.pool && !poolOf(B, fields.pool)) fail(400, "That code list isn't there. Add its codes first.");
@@ -3402,7 +3449,7 @@ Object.assign(routes, {
   // or video at an https link). Links must be https.
   "POST /api/admin/ad": (_, b, ctx) => {
     const B = ctx.brand;
-    const https = (v, what) => { const x = String(v || "").trim(); if (!x) return ""; try { const u = new URL(x); if (u.protocol !== "https:") throw 0; return u.href; } catch { fail(400, `${what} must be an https:// link`); } };
+    const https = (v, what) => { const x = String(v || "").trim(); if (!x) return ""; if (x.length > 2000) fail(400, `${what} can have at most 2,000 characters`); try { const u = new URL(x); if (u.protocol !== "https:") throw 0; return u.href; } catch { fail(400, `${what} must be an https:// link`); } };
     const name = cleanText(String(b.name || "").trim(), 60) || fail(400, "Campaign needs a name");
     const source = b.source === "network" ? "network" : "own";
     if (!adAllowed(B, { source })) fail(400, "Ad network campaigns are off for this brand (pilot-safe mode). Run your own ad instead.");
@@ -3566,15 +3613,17 @@ Object.assign(routes, {
   },
 });
 
+const seenMax = (c) => Math.max(60, c.quiz.questions * c.quiz.maxPlays); // all of them, up to 10 x 20 (never the same question twice in a contest)
 // Starts a new quiz (uses a play). Called by POST /api/quiz/start when the player has no open quiz in the contest.
-async function startQuiz(u, c, ctx) {
-  limit(`quiz:user:${u.key}`, 10, 10 * 60_000);
-  limit(`quiz:ip:${ctx.ip}`, 400, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
+// again: its first set was written from facts or settings that changed meanwhile, so it starts over, once.
+async function startQuiz(u, c, ctx, again = false) {
+  if (!again) limit(`quiz:user:${u.key}`, 10, 10 * 60_000);
+  if (!again) limit(`quiz:ip:${ctx.ip}`, 400, 10 * 60_000); // shared Wi-Fi: per-player limit above + daily AI cap protect cost
   const j = u.joined[c.id] || fail(400, "Join this contest first");
   if (!isLive(c)) fail(400, "This contest has ended");
   if (!c.quiz.enabled) fail(400, "This contest has no quiz");
   if (j.plays >= c.quiz.maxPlays) fail(400, `No quiz plays left (max ${c.quiz.maxPlays})`);
-  const avoid = (u.seen[c.id] || []).slice(-60); // every question this player saw in this contest (5 plays x 5 = 25)
+  const avoid = (u.seen[c.id] || []).slice(-seenMax(c)); // every question this player saw in this contest
   // Fast path: a ready-made set this player hasn't seen. Otherwise write one now (and keep it for other players).
   let questions = takeFromPool(c, avoid);
   // Pool empty but a set is being written right now, for the pool or for another player: wait for it instead of starting
@@ -3584,7 +3633,7 @@ async function startQuiz(u, c, ctx) {
   const stillOpen = () => { if (!isLive(c) || !db.contests.includes(c)) fail(400, "This contest has ended"); refusePaused(brandOf(c)); };
   // Looked at again every few seconds, so one hanging call holds nobody up once the pool has a set. If the pool then has sets
   // but none new for this player (they have played before), one is written for them, below.
-  for (let wait, waited = false; !questions && !(waited && poolFor(c).sets.length) && (wait = refilling.get(c.id) || writing.get(c.id)); waited = true) {
+  for (let wait, waited = false; !questions && !(waited && poolFor(c).sets.length) && (wait = refillOf(c) || writing.get(c.id)); waited = true) {
     await Promise.race([wait, sleep(POOL_LOOK_MS)]);
     stillOpen();
     questions = takeFromPool(c, avoid);
@@ -3598,13 +3647,15 @@ async function startQuiz(u, c, ctx) {
     const job = generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
     writing.set(c.id, job);
     try { questions = await job; } finally { if (writing.get(c.id) === job) writing.delete(c.id); }
-    if (isLive(c) && db.pools[c.id] === pool && pool.key === poolKey(c)) { addToPool(c, questions); save(); }
+    const current = db.pools[c.id] === pool && pool.key === poolKey(c);
+    if (isLive(c) && current) { addToPool(c, questions); save(); }
     stillOpen();
+    if (!current) return again ? fail(503, "The brand's facts or the quiz settings changed twice while this quiz was being written") : startQuiz(u, c, ctx, true);
   }
   refillPool(c); // background top-up, not awaited
   // A play is used only once questions were generated successfully.
   j.plays++; u.stats.quizPlays++; touchBoard(c);
-  u.seen[c.id] = [...(u.seen[c.id] || []), ...questions.map((q) => q.question)].slice(-60);
+  u.seen[c.id] = [...(u.seen[c.id] || []), ...questions.map((q) => q.question)].slice(-seenMax(c));
   const qz = { id: crypto.randomUUID(), contestId: c.id, play: j.plays, questions, answers: [], startedAt: Date.now(), askedAt: Date.now() };
   (u.quizzes ??= {})[c.id] = qz;
   markUser(u);
@@ -3696,8 +3747,13 @@ const server = http.createServer((req, res) => handle(req, res).catch((err) => {
   if (!res.headersSent) res.writeHead(bad ? 400 : 500, { "Content-Type": "text/plain" });
   res.end(bad ? "Bad request" : "Server error");
 }));
+let leaving = false; // Render is stopping this copy: from now on nothing may be confirmed that wouldn't be saved
 async function handle(req, res) {
   securityHeaders(res);
+  if (leaving && req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": "2", Connection: "close" });
+    return res.end(JSON.stringify({ error: "The League is restarting. Please try again in a few seconds." }));
+  }
   const url = new URL(req.url, `http://${req.headers.host}`);
   // A private demo stays out of search engines, whichever address shows it (/b/, /embed/, ?brand=, API answers).
   const named = /^\/(?:b|embed)\/([a-z0-9-]+)/.exec(url.pathname)?.[1] || req.headers["x-brand"] || url.searchParams.get("brand");
@@ -3712,6 +3768,7 @@ async function handle(req, res) {
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "no-store");
     if (!handler) { res.writeHead(404); return res.end(JSON.stringify({ error: "Not found" })); }
+    if (req.method !== "GET" && req.method !== "HEAD") await store.hear(); // what another copy saved, before this request changes anything
     const cookies = [];
     const ctx = { ip: clientIp(req), ...sessionUser(req), admin: sessionUser(req, auth.ADMIN_COOKIE), setCookie: (c) => cookies.push(c),
       brand: brandById(String(req.headers["x-brand"] || url.searchParams.get("brand") || "")) }; // which brand's League this page is
@@ -3867,7 +3924,7 @@ setTimeout(async () => {
   });
   for (const kind of more) { db[kind].sort((a, b) => a.t - b.t); db[kind].splice(0, db[kind].length - keepFor(kind)); }
 }, OTHER_COPY_MS).unref();
-autoEndContests();
+await autoEndContests();
 server.listen(PORT, HOST, () => {
   console.log(`Credexon League running (${IS_PROD ? "production" : "development"}, storage: ${store.kind}):\n  Player app:  ${APP_URL}\n  Brand admin: ${APP_URL}/admin`);
   console.log(`  Super admins: ${SUPER_ADMIN_EMAILS.size ? [...SUPER_ADMIN_EMAILS].filter((e) => ADMIN_EMAILS.has(e)).join(", ") || "none (each must also be in ADMIN_EMAILS)" : "none set (SUPER_ADMIN_EMAILS)"}`);
@@ -3876,4 +3933,9 @@ server.listen(PORT, HOST, () => {
 });
 
 // Save pending changes before Render stops or restarts the app.
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await store.close(); process.exit(0); });
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => {
+  if (leaving) return;
+  leaving = true;
+  await sleep(250); // requests already being answered finish first
+  await store.close(); process.exit(0);
+});

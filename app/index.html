@@ -214,7 +214,7 @@ function startPosthog(allowed) {
 <section class="screen" id="s-wallet">
  <h1>👛 My Wallet</h1>
  <div class="stats"><div class="card" style="margin:0"><small class="mut">Balance</small><b class="price" id="wbal">0</b></div><div class="card" style="margin:0"><small class="mut">Coins earned</small><b class="up" id="wearn">0</b></div><div class="card" style="margin:0"><small class="mut">Coins spent</small><b class="down" id="wspent">0</b></div></div>
- <p class="note">Coins come from your welcome bonus, contest prizes and, where a brand has them, Games. Points you earn in contests stay in those contests.</p>
+ <p class="note">Coins come from <span id="welcomeword">your welcome bonus, </span>contest prizes and, where a brand has them, Games. Points you earn in contests stay in those contests.</p>
  <h2>🪙 Coin history</h2><div class="card" id="hist"></div>
 </section>
 
@@ -411,6 +411,14 @@ function countdownText(endsAt) {
   const p = (n) => String(n).padStart(2, "0");
   return d ? `${d}d ${p(h)}h ${p(m)}m` : `${p(h)}:${p(m)}:${p(sec)}`;
 }
+// Past its end time, not ended and paid yet (up to a minute): nothing counts any more, so it isn't shown as live.
+const closing = (c) => c.status === "live" && Boolean(c.endsAt) && c.endsAt <= Date.now();
+let closingShown = 0;
+function showClosing() {
+  const n = D ? D.contests.filter(closing).length : 0;
+  if (n === closingShown || busy()) return;
+  closingShown = n; render();
+}
 function timeLeft(c) { return c.status !== "live" ? "Ended" : `<span class="cd" data-ends="${Number(c.endsAt)}">${countdownText(c.endsAt)}</span>`; }
 // Every second: countdowns, and a Join button switches off once its contest's end time passes (the server refuses
 // joins from then on, though the contest ends and pays up to a minute later; B1-2).
@@ -418,7 +426,7 @@ function tick() {
   document.querySelectorAll(".cd").forEach((e) => { e.textContent = countdownText(Number(e.dataset.ends)); });
   document.querySelectorAll("button[data-until]").forEach((b) => { if (!b.disabled && Number(b.dataset.until) <= Date.now()) { b.disabled = true; b.textContent = "Entry closed"; } });
 }
-setInterval(tick, 1000);
+setInterval(() => { tick(); showClosing(); }, 1000);
 function joinLabel(c) { return c.entry.type === "free" ? "Join free" : c.entry.type === "coins" ? `Enter for ${c.entry.fee} coins` : (D.me && D.me.hasVipPass ? "Enter with VIP pass" : "🔒 Needs VIP pass"); }
 // The Join button of a live contest: closed once the end time has passed (tick() closes one already on screen).
 const closedNote = () => `📍 <b>This League isn't open for ${esc(D.check.place)} right now.</b> You keep your coins, coupons and the contests you've joined, but you can't join or earn more. <button class="btn ghost sm" onclick="checkForm()">I've moved</button>`;
@@ -544,7 +552,7 @@ async function sendCheck(ev) {
     const had = Boolean(D.me); D.check = r.check; if (r.me) D.me = r.me;
     if (r.check) return checkForm(`${D.brand.name} League isn't open for ${where} right now.`); // too young, or not open there
     closeQuiz(); await refresh();
-    toast(had ? "Saved" : `You're in${D.me ? `: ${fmt(D.me.coins)} coins in your wallet` : ""}`);
+    toast(had ? "Saved" : `You're in${D.me?.coins ? `: ${fmt(D.me.coins)} coins in your wallet` : ""}`);
     askChoice() || joinPending();
   } catch (e) { checkAgain(false); $("ck-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; $("ck-btn").disabled = false; }
 }
@@ -642,18 +650,20 @@ function openC(id, tab) { activeId = id; detailTab = tab || "prizes"; go("detail
 
 async function earnAction(pid, type) {
   if (!ME) return signIn();
-  const body = { type, productId: pid };
+  const body = { type, productId: pid, expects: D.contests.some((c) => c.status === "live" && J(c.id) && c.scoring[type] > 0) };
   if (type === "review") body.text = ($("t-" + pid) || {}).value || "";
   if (type === "rating") body.stars = PS[pid] && PS[pid].stars;
-  if (type === "referral") { try { navigator.clipboard.writeText(`https://glowcart.example/p/${pid}?ref=${encodeURIComponent(ME)}`); } catch (e) {} }
-  await act(async () => {
+  if (type === "referral") { try { navigator.clipboard.writeText(D.brand.demo ? `https://glowcart.example/p/${pid}?ref=${encodeURIComponent(ME)}` : `${location.origin}/b/${D.brand.id}`); } catch (e) {} }
+  const sent = await act(async () => {
     const r = await api("/api/action", body);
     if (type === "review" && PS[pid]) delete PS[pid].draft;
     const total = r.credited.reduce((s, x) => s + x.points, 0);
     track("earn_action", { action: type, product_id: pid, contests_credited: r.credited.length, points: total });
     toast(r.credited.length ? `+${total} points across ${r.credited.length} contest${r.credited.length > 1 ? "s" : ""}` : "Saved · 0 points. No joined contest awarded points for this action.");
     await refresh();
+    return true;
   });
+  if (!sent) refresh().catch(() => {}); // refused, maybe because a contest ended: show what it earns now (a draft is kept)
 }
 let redeeming = false; // a Redeem on its way: another tap meanwhile does nothing (B1-5: a double tap bought twice)
 async function redeem(itemId) {
@@ -674,8 +684,13 @@ async function redeem(itemId) {
 let QZ = null, quizLoading = null; // quizLoading: the start in progress (✕ while loading cancels showing it)
 function quizModal(html) { asking = null; $("quizcard").innerHTML = html; $("quizmodal").style.display = "flex"; }
 function closeQuiz() { quizLoading = null; checkOpen = ""; if (QZ) { clearInterval(QZ.tick); clearTimeout(QZ.timer); } $("quizmodal").style.display = "none"; QZ = null; liveWaiting = false; refresh(); }
-async function startQuiz(id) {
-  const c = C(id);
+async function startQuiz(id, sure = false) {
+  const c = C(id), left = (c.endsAt ?? Infinity) - Date.now();
+  // A quiz finished after the contest's end adds no points (scoreQuiz on the server): say so before a play is used. A
+  // question takes at most 30 s (20 to answer, 10 to read its result).
+  if (!sure && left < c.quiz.questions * 30_000 && (left > 0 || J(id)?.openQuiz)) return quizModal(`<h2 style="margin-top:0">${left > 0 ? `This contest ends in ${timeLeft(c)}` : "This contest has ended"}</h2>
+   <p>${left > 0 ? "If you finish the quiz after that, it adds 0 points, even for right answers." : "You can still finish your quiz and see the answers, but it adds 0 points."}${J(id)?.openQuiz ? "" : " Starting it uses one of your plays."}</p>
+   <button class="btn" onclick="startQuiz('${id}',true)">${J(id)?.openQuiz ? "Carry on" : "Start anyway"}</button> <button class="btn ghost" onclick="closeQuiz()">Not now</button>`);
   quizModal(`<div class="row"><h2 style="margin:0">🧠 ${esc(c.name)} quiz</h2><button class="qx" onclick="closeQuiz()" title="Close: your quiz stays ready, Play again to carry on" aria-label="Close">✕</button></div><div class="spinner"></div><p class="mut" style="text-align:center">Getting your questions ready…<br><small>Topic: ${esc(D.topics[c.quiz.topic])} · ${esc(c.quiz.difficulty)}</small></p>`);
   const t0 = performance.now();
   track("quiz_requested", { contest_id: id, topic: c.quiz.topic, difficulty: c.quiz.difficulty });
@@ -764,7 +779,7 @@ async function finishQuiz() {
     const c = C(QZ.contestId);
     quizModal(`<h2 style="margin-top:0">${r.perfect ? "🏆 Perfect score!" : "Quiz complete"}</h2>
      <div class="stats"><div><b>${r.correct}/${r.total}</b>correct</div><div><b class="price">+${r.points}</b>points</div><div><b>${r.playsLeft}</b>plays left</div></div>
-     <p class="mut">Points were added to <b>${esc(c.name)}</b> only.</p>
+     <p class="mut">${r.ended ? `<b>${esc(c.name)}</b> ended before you finished, so this quiz added 0 points.` : `Points were added to <b>${esc(c.name)}</b> only.`}</p>
      ${QZ.log.length ? `<details style="margin:0 0 12px"><summary class="mut">Review your answers</summary>${QZ.log.map((x, i) => `<p style="margin:8px 0"><b>${x.correct ? "✓" : "✗"} ${i + 1}. ${esc(x.question)}</b><br><span class="mut">${esc(x.answer)}: ${esc(x.explanation)}</span></p>`).join("")}</details>` : ""}
      <div class="row" style="justify-content:flex-start;gap:8px">${r.playsLeft > 0 ? `<button class="btn" onclick="startQuiz('${c.id}')">Play again</button>` : ""}<button class="btn ghost" onclick="closeQuiz();openC('${c.id}','leaderboard')">See leaderboard</button></div>`);
   } catch (e) {
@@ -834,9 +849,11 @@ function render() {
   $("namebtn").style.display = me ? "inline-block" : "none";
   $("namebtn").textContent = me && /^Player \d+$/.test(me.name) ? "Pick a name" : "Edit name"; // the app's own "Player 12345" name
   $("adminlink").style.display = me && me.isAdmin ? "block" : "none";
+  const welcome = D.brand.welcomeCoins ?? 500; // what a new player starts with here (?? 500: an older server)
+  $("welcomeword").hidden = !welcome;
   $("needreg").style.display = me ? "none" : "block";
-  $("needreg").innerHTML = !D.check ? `<div class="row"><span>${D.brand.paused ? "Already playing? Sign in to see your coins and coupons." : `Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.`}</span><button class="btn" onclick="signIn()">Sign in</button></div>`
-    : D.check.status === "needed" ? `<div class="row"><span>Two quick questions, then you can play. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="checkForm()">Continue</button></div>`
+  $("needreg").innerHTML = !D.check ? `<div class="row"><span>${D.brand.paused ? "Already playing? Sign in to see your coins and coupons." : `Sign in with your email to join contests.${welcome ? ` New players get <b class="price">${fmt(welcome)} welcome coins</b>.` : ""}`}</span><button class="btn" onclick="signIn()">Sign in</button></div>`
+    : D.check.status === "needed" ? `<div class="row"><span>Two quick questions, then you can play.${welcome ? ` New players get <b class="price">${fmt(welcome)} welcome coins</b>.` : ""}</span><button class="btn" onclick="checkForm()">Continue</button></div>`
     : `<div class="row"><span>${esc(D.check.message)}</span>${D.check.status === "closed" ? '<button class="btn ghost" onclick="checkForm()">Details</button>' : ""}</div>`;
   renderNewHere(); renderHelp();
   $("gamesnav").style.display = D.games?.length ? "" : "none";
@@ -847,9 +864,9 @@ function render() {
   const firstEnded = D.contests.findIndex((c) => c.status !== "live");
   $("contestlist").innerHTML = D.contests.map((c, i) => {
     const j = J(c.id);
-    const quizBtn = j && c.quiz.enabled && c.status === "live" && (j.openQuiz || j.plays < c.quiz.maxPlays)
+    const quizBtn = j && c.quiz.enabled && c.status === "live" && (j.openQuiz || (!closing(c) && j.plays < c.quiz.maxPlays))
       ? `<button class="btn acc" onclick="startQuiz('${c.id}')">${j.openQuiz ? "Resume quiz" : "Play quiz"}</button>` : "";
-    return `${i === firstEnded ? `<h3 class="mut" style="grid-column:1/-1;margin:14px 0 0">Ended contests</h3>` : ""}<div class="card"><div class="row"><span class="pill ${c.status}">${c.status === "live" ? "● Live" : "Ended"}</span><span class="mut" style="font-size:12px">${timeLeft(c)}</span></div>
+    return `${i === firstEnded ? `<h3 class="mut" style="grid-column:1/-1;margin:14px 0 0">Ended contests</h3>` : ""}<div class="card"><div class="row"><span class="pill ${closing(c) ? "ended" : c.status}">${closing(c) ? "Ended · results in a minute" : c.status === "live" ? "● Live" : "Ended"}</span><span class="mut" style="font-size:12px">${timeLeft(c)}</span></div>
      <h2 style="margin:10px 0 4px">${esc(c.name)}</h2><span class="pill">${esc(c.tag)}</span>
      <p class="mut">${esc(c.desc)}</p>
      <p style="margin:6px 0">${c.quiz.enabled ? `🧠 AI quiz · ${esc(D.topics[c.quiz.topic])}` : "No quiz"} · ${c.players ? `${fmt(c.players)} player${c.players > 1 ? "s" : ""}` : "be the first player"}</p>
@@ -869,12 +886,12 @@ function render() {
      <div style="margin-top:14px">${j ? `<button class="btn" onclick="go('shop')">Earn points in the Rewards Shop →</button>` : c.status === "live" ? joinButton(c) : '<span class="pill ended">This contest has ended</span>'}</div>`;
     const left = j ? c.quiz.maxPlays - j.plays : c.quiz.maxPlays;
     $("d-quiz").innerHTML = c.quiz.enabled ? `<div class="card" style="margin-top:12px"><div class="row"><div><b>🧠 Contest quiz</b><br><small class="mut">${esc(D.topics[c.quiz.topic])} · ${esc(c.quiz.difficulty)} · ${c.quiz.questions} questions per play · questions written by AI</small></div>
-      ${j && c.status === "live" ? (j.openQuiz ? `<button class="btn acc" onclick="startQuiz('${c.id}')">Resume quiz · play ${j.plays} of ${c.quiz.maxPlays}</button>` : `<button class="btn acc" ${left <= 0 ? "disabled" : ""} onclick="startQuiz('${c.id}')">${left > 0 ? `Play quiz · ${left} of ${c.quiz.maxPlays} left` : "No plays left"}</button>`) : `<span class="mut">Join to play</span>`}</div></div>` : "";
+      ${closing(c) && !j?.openQuiz ? '<span class="mut">This contest has ended</span>' : j && c.status === "live" ? (j.openQuiz ? `<button class="btn acc" onclick="startQuiz('${c.id}')">Resume quiz · play ${j.plays} of ${c.quiz.maxPlays}</button>` : `<button class="btn acc" ${left <= 0 ? "disabled" : ""} onclick="startQuiz('${c.id}')">${left > 0 ? `Play quiz · ${left} of ${c.quiz.maxPlays} left` : "No plays left"}</button>`) : `<span class="mut">Join to play</span>`}</div></div>` : "";
     const tabs = [["prizes", "🎁 Prizes"], ["leaderboard", "📊 Leaderboard"], ["scoring", "⭐ Scoring"], ["howto", "❓ How to Play"]];
     $("d-tabs").innerHTML = tabs.map(([k, l]) => `<button class="${detailTab === k ? "on" : ""}" onclick="detailTab='${k}';render()">${l}</button>`).join("");
     let body = "";
     if (detailTab === "prizes") body = `<div class="card">${c.prizes.map((p, i) => { const from = i ? c.prizes[i - 1].upTo + 1 : 1; return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${from === p.upTo ? ["🥇 1st", "🥈 2nd", "🥉 3rd"][p.upTo - 1] || `#${p.upTo}` : `#${from}–${p.upTo}`}</span><span class="price">${prizeText(p)}</span></div>`; }).join("")}<p class="note">Prizes are paid when the contest ends: coins go to your wallet, rewards (coupons, products) appear in My Coupons with a code.${c.prizes.some((p) => p.kind === "goodie") ? ` ${esc(D.brand.name)} sends goodies itself and contacts winners by email.` : ""}</p></div>`;
-    if (detailTab === "leaderboard") body = `<div class="card">${c.status === "live"
+    if (detailTab === "leaderboard") body = `<div class="card">${closing(c) ? '<p class="mut" style="margin-top:0">🏁 <b>This contest has ended.</b> Prizes are being paid; the final results show here in about a minute.</p>' : c.status === "live"
       ? `<p class="mut" style="margin-top:0">📊 <b>Current standings</b>: ranks change until the contest ends in ${timeLeft(c)}. Prizes are paid only then, to the final top ranks.</p>`
       : `<p style="margin-top:0">🏁 <b>Final results</b>: this contest ended ${new Date(c.endedAt || c.endsAt).toLocaleDateString()} and prizes were paid.</p>`}${boardTable(c.leaderboard, c.status === "live")}</div>`;
     if (detailTab === "scoring") body = `<div class="card">${scoringRows(c)}</div>`;
@@ -892,7 +909,7 @@ function render() {
     const k = C(id); if (!k) return "";
     return `<div class="card"><div class="row"><div><span class="pill ${k.status}">${k.status}</span> <b style="font-size:16px">${esc(k.name)}</b><br><small class="mut">${timeLeft(k)} left · ${k.quiz.enabled ? `quiz plays ${j.plays}/${k.quiz.maxPlays}` : "no quiz"}</small></div>
      <div style="text-align:right"><b class="price" style="font-size:20px">${fmt(j.points)} pts</b><br><small class="mut">${j.rank ? `Rank #${j.rank} of ${fmt(k.players)}` : "No points yet"}</small></div></div>
-     <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn ghost sm" onclick="openC('${id}','leaderboard')">Leaderboard</button>${k.quiz.enabled && k.status === "live" && (j.openQuiz || j.plays < k.quiz.maxPlays) ? `<button class="btn acc sm" onclick="startQuiz('${id}')">${j.openQuiz ? "Resume quiz" : "Play quiz"}</button>` : ""}</div></div>`;
+     <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn ghost sm" onclick="openC('${id}','leaderboard')">Leaderboard</button>${k.quiz.enabled && k.status === "live" && (j.openQuiz || (!closing(k) && j.plays < k.quiz.maxPlays)) ? `<button class="btn acc sm" onclick="startQuiz('${id}')">${j.openQuiz ? "Resume quiz" : "Play quiz"}</button>` : ""}</div></div>`;
   }).join("") : `<div class="card mut">You haven't joined any contests yet. <button class="btn sm" onclick="go('contests')">Browse contests</button></div>`;
 
   // General leaderboards
@@ -916,10 +933,10 @@ function render() {
   // Rewards shop
   $("shoptabs").innerHTML = [["earn", "⭐ Earn points"], ["redeem", "🪙 Redeem coins"]].map(([k, l]) => `<button class="${shopTab === k ? "on" : ""}" onclick="shopTab='${k}';render()">${l}</button>`).join("");
   if (shopTab === "earn") {
-    const live = D.contests.filter((c) => c.status === "live");
+    const live = D.contests.filter((c) => c.status === "live" && !closing(c));
     const joinedLive = live.filter((c) => me?.joined[c.id]);
     const ptsFor = (type) => { const hits = joinedLive.map((c) => c.scoring[type] || 0).filter((x) => x > 0); return hits.length ? `+${hits.reduce((s, x) => s + x, 0)} pts · ${hits.length} contest${hits.length > 1 ? "s" : ""}` : "no joined contest scores this"; };
-    const done = (t, pid) => me && me.done[`${t}:${pid}`];
+    const done = (t, pid) => me && (me.done[`${t}:${pid}`] || me.doneBefore?.includes(`${t}:${pid}`)); // doneBefore: an old action we can't place at one brand
     const offer = (type) => reviewOffer(type, live, me, me ? earnOff() : D.brand.paused, joinedLive.length >= D.maxActiveContests);
     const signInButton = `<button class="btn sm" onclick="signIn()">${D.check ? "Continue" : "Sign in"}</button>`;
     let prompt = "";
@@ -944,11 +961,11 @@ function render() {
           ${D.brand.pilotSafe ? "" : `<div class="act"><b>📸 Photo review</b>${done("photo", p.id) ? '<div class="done">✓ Photo added</div>' : `${offer("photo")}<button class="btn ghost sm" onclick="earnAction('${p.id}','photo')">Upload photo (demo)</button>`}</div>`}
           <div class="act"><b>⭐ Star rating</b>${done("rating", p.id) ? '<div class="done">✓ Rated</div>' : `${offer("rating")}<div class="stars">${[1, 2, 3, 4, 5].map((n) => `<span class="${n <= s.stars ? "on" : ""}" onclick="PS['${p.id}'].stars=${n};render()">★</span>`).join("")}</div><button class="btn ghost sm" onclick="earnAction('${p.id}','rating')" ${me && earnOff() ? "disabled" : ""}>Submit rating</button>`}</div>
           ${D.brand.pilotSafe ? "" : D.brand.storeConnected ? `<div class="act"><b>🛒 Shop at ${esc(D.brand.name)}</b><div class="note">${ptsFor("purchase")} · counted automatically when you check out signed in with this email</div></div>` : `<div class="act"><b>👥 Refer a friend</b><div class="note">${ptsFor("referral")} · demo simulates the friend signing up</div>${done("referral", p.id) ? '<div class="done">✓ Friend referred</div>' : `<button class="btn ghost sm" onclick="earnAction('${p.id}','referral')">Copy referral link</button>`}</div>
-          <div class="act"><b>🛒 Buy with coupon GLOWLEAGUE</b><div class="note">${ptsFor("purchase")} · demo purchase, no payment</div>${done("purchase", p.id) ? '<div class="done">✓ Bought</div>' : `<button class="btn sm" onclick="earnAction('${p.id}','purchase')">Buy now (demo)</button>`}</div>`}
+          <div class="act"><b>🛒 Buy with ${D.brand.demo ? "coupon GLOWLEAGUE" : "a coupon"}</b><div class="note">${ptsFor("purchase")} · demo purchase, no payment</div>${done("purchase", p.id) ? '<div class="done">✓ Bought</div>' : `<button class="btn sm" onclick="earnAction('${p.id}','purchase')">Buy now (demo)</button>`}</div>`}
          </div>` : ""}</div>`; }).join("")}</div>`;
   } else {
     const cats = ["All", ...new Set(D.shop.map((i) => i.category))];
-    $("shopbody").innerHTML = `<div class="tabs">${cats.map((k) => `<button class="${shopCat === k ? "on" : ""}" data-cat="${esc(k)}" onclick="shopCat=this.dataset.cat;render()">${esc(k)}</button>`).join("")}</div>
+    $("shopbody").innerHTML = !D.shop.length ? '<div class="card"><p class="mut" style="margin:0">Nothing in the Rewards Shop yet. The coins you win stay in your wallet.</p></div>' : `<div class="tabs">${cats.map((k) => `<button class="${shopCat === k ? "on" : ""}" data-cat="${esc(k)}" onclick="shopCat=this.dataset.cat;render()">${esc(k)}</button>`).join("")}</div>
      <div class="grid">${D.shop.filter((i) => shopCat === "All" || i.category === shopCat).map((i) => { const bal = me ? me.coins : 0;
       const have = i.grantsPass && me && me.hasVipPass; // one VIP pass is enough: joining doesn't use it up (B1-5)
       return `<div class="card item"><div class="img">${esc(i.emoji)}</div><b>${esc(i.name)}</b><p class="mut" style="margin:4px 0 10px">${esc(i.category)} · ${i.stock} left</p>
@@ -976,7 +993,8 @@ function renderProfile() {
   const st = me.stats, live = Object.keys(me.joined).filter((id) => C(id) && C(id).status === "live");
   const ended = Object.keys(me.joined).filter((id) => C(id) && C(id).status !== "live");
   const photos = Object.keys(me.done || {}).filter((k) => k.startsWith("photo:")).length;
-  const acc = st.quizPlays ? Math.round((st.quizCorrect / Math.max(1, st.quizPlays * 5)) * 100) : null;
+  const asked = Object.entries(D.me.joined).reduce((n, [id, j]) => n + (j.plays || 0) * (C(id)?.quiz.questions || 5), 0); // contests have 3 to 10 questions
+  const acc = asked ? Math.min(100, Math.round((st.quizCorrect / asked) * 100)) : null;
   const activeCoupons = me.coupons.filter((c) => c.status !== "used" && !c.waiting).length;
   const k = (l, v, sub) => `<div class="pkpi"><small>${l}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
   const row = (id) => { const c = C(id), j = me.joined[id]; return `<tr><td><b>${esc(c.name)}</b><br><small class="mut">${c.status === "live" ? `${timeLeft(c)} left` : "Ended"}</small></td><td>${fmt(j.points)}</td><td>${j.rank ? "#" + j.rank : "—"}</td><td><button class="btn ghost sm" onclick="openC('${id}','leaderboard')">Leaderboard</button></td></tr>`; };
@@ -1155,7 +1173,7 @@ function closeAd() { if (AD?.timer) clearInterval(AD.timer); AD = null; $("admod
 // Numbers come from the live contests, so the pages always match what the brand admin set.
 const MODES = {
   league: { icon: "🏆", name: "Season League", short: "The main event. Earn points with product actions, and with the quiz where a contest has one.", how: (streak) => `Free to join. Reviews, ratings, referrals, purchases${streak ? ", the AI quiz and your daily streak" : " and the AI quiz"} all score.`,
-    safeHow: (streak) => `Free to join. Each contest says which of these score: reviews, ratings, the AI quiz${streak ? ", ads and your daily streak" : " and ads"}.` },
+    safeHow: (streak, ads) => { const list = ["reviews", "ratings", "the AI quiz", ads && "ads", streak && "your daily streak"].filter(Boolean); return `Free to join. Each contest says which of these score: ${list.slice(0, -1).join(", ")} and ${list.at(-1)}.`; } },
   trivia: { icon: "🧠", name: "Trivia Cup", short: "Quiz only. Your quiz answers are the only thing that scores.", how: "Free to join. Play the AI quiz up to the contest's play limit; shop actions don't count here." },
   sprint: { paid: true, icon: "⚡", name: "Sprint", short: "Short and competitive, with a coin entry fee and bigger prizes.", how: "Pay the entry fee in coins. A few days long; usually shop actions only, no quiz." },
   vip: { paid: true, icon: "💎", name: "VIP Cup", short: "Invite only: needs a VIP pass from the Rewards Shop.", how: "Buy a VIP Contest Entry Pass with coins, then enter. Harder quiz, bigger prizes." },
@@ -1175,26 +1193,27 @@ function renderHelp() {
   const safe = D.brand.pilotSafe, pd = D.brand.privateDemo, ads = D.brand.hasAds !== false;
   const asks = !D.brand.demo && !pd; // client brands ask for age and place once
   const streak = D.brand.hasStreak !== false; // a client brand whose live contests give no points for it: nothing here mentions it
+  const welcome = D.brand.welcomeCoins ?? 500, coins = (n) => n.toLocaleString();
   const where = { review: "Rewards Shop → Earn", photo: "Rewards Shop → Earn", rating: "Rewards Shop → Earn", referral: "Rewards Shop → Earn", purchase: "Rewards Shop → Earn", ad: "Rewards Shop → Earn → Watch an ad", quiz_correct: "Contest → Play quiz", quiz_perfect: "Contest → Play quiz", streak: "Just open the app each day" };
   const scoreTable = `<div class="tw"><table><tr><th>Action</th><th>Where</th>${live.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr>
-    ${Object.entries(D.actions).filter(([k]) => k !== "streak" || streak).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
+    ${Object.entries(D.actions).filter(([k]) => (k !== "streak" || streak) && (k !== "ad" || ads || !safe)).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
   const quizC = live.filter((c) => c.quiz.enabled);
   // Real names and numbers for the wireframes, so the drawings match what the player will see.
-  const c0 = live[0], c1 = live[1], q0 = quizC[0], p0 = D.products[0];
+  const c0 = live[0], prize1 = D.brand.demo || !c0 ? { coins: 1000 } : c0.prizes[0] || {}, c1 = live[1], q0 = quizC[0], p0 = D.products[0];
   const s0 = [...D.shop].sort((a, b) => a.cost - b.cost)[0];
   // What each quiz topic asks about, in the player's words.
-  const industry = `the ${esc((D.brand.industry || "retail").replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase()))} industry`;
+  const industry = `the ${esc((D.brand.industry || "retail").replace(/\s+industry\s*$/i, "").replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase()))} industry`;
   const asksAbout = (topic = "mix") => topic === "industry" ? industry : topic === "general" ? "general knowledge" : topic === "brand_industry" ? `${brand} and ${industry}`
     : topic.startsWith("brand_") ? brand : `${brand}, ${industry} and general knowledge`;
   const revC = live.filter((c) => (c.scoring.review || 0) > 0), revPts = revC[0]?.scoring.review, revN = revC.length;
 
   $("howtobody").innerHTML = `
-  <div class="card"><h2 style="margin-top:0">See it in 6 screens</h2><p class="mut" style="margin-top:0">Simple drawings of the real screens. The purple outline is what you tap.</p><div class="wfs">
+  <div class="card"><h2 style="margin-top:0">See it in 6 screens</h2><p class="mut" style="margin-top:0">Simple drawings of the real screens. The ${D.brand.demo ? "purple outline" : "outlined part"} is what you tap.</p><div class="wfs">
     <figure><div class="phone"><div class="bar"><b>${brand} League</b><span>Sign in</span></div>
       <div class="wb">Your email<br><b>you@example.com</b></div><span class="wbtn">Email me a code</span>
       <div class="wb hi">Code from the email<br><b style="letter-spacing:6px">4 8 2 1</b></div><div class="wb">No password, no switching tabs.</div>
-      <div class="wtoast">🪙 +500 welcome coins</div></div>
-      <figcaption><span class="n">1</span><b>Sign in with your email</b>${asks ? "Give your date of birth and where you live, once. " : ""}New players start with 500 coins.</figcaption></figure>
+      ${welcome ? `<div class="wtoast">🪙 +${coins(welcome)} welcome coins</div>` : ""}</div>
+      <figcaption><span class="n">1</span><b>Sign in with your email</b>${asks ? "Give your date of birth and where you live, once. " : ""}${welcome ? `New players start with ${coins(welcome)} coins.` : ""}</figcaption></figure>
 
     <figure><div class="phone"><div class="bar"><b>🏅 Contests</b><span>● Live</span></div>
       <div class="wb hi"><span class="wtag">${c0 ? esc(c0.tag || "") : "FREE ENTRY"}</span><br><b>${c0 ? esc(c0.name) : "Season League"}</b><br>⏳ ${c0 ? timeLeft(c0) : "7d 00h"} left<br>🏆 1st: ${c0 ? prizeText(c0.prizes[0]) : "1,000 coins"}<br><span class="wbtn hi" style="margin-top:5px">Join free</span></div>
@@ -1222,8 +1241,8 @@ function renderHelp() {
       <div class="wb" style="font-size:10px">Current standings. Prizes are paid when the contest ends.</div></div>
       <figcaption><span class="n">5</span><b>Climb the leaderboard, live</b>Your row moves up as you score; ties go to whoever got there first.</figcaption></figure>
 
-    <figure><div class="phone"><div class="bar"><b>👛 Wallet</b><span>🪙 1,500</span></div>
-      <div class="wb">🏆 Prize: #1 in ${c0 ? esc(c0.name) : "Season League"} <b style="color:var(--ok)">+1,000</b></div>
+    <figure><div class="phone"><div class="bar"><b>👛 Wallet</b><span>🪙 ${coins(welcome + (prize1.coins || 0))}</span></div>
+      <div class="wb">🏆 Prize: #1 in ${c0 ? esc(c0.name) : "Season League"} <b style="color:var(--ok)">${prize1.coins ? "+" + coins(prize1.coins) : prizeText(prize1)}</b></div>
       <div class="wb hi">🎁 ${s0 ? esc(s0.emoji + " " + s0.name) : "Reward"} · ${s0 ? fmt(s0.cost) : 300} coins<br><span class="wbtn hi" style="margin-top:4px">Redeem</span></div>
       <div class="wb">🎟️ Coupon <b>CRX-7F3A2B</b><br>${pd ? "An example code" : "Kept in My Coupons"}</div></div>
       <figcaption><span class="n">6</span><b>Win coins, spend them</b>Top players win the contest's prizes when it ends; redeem coins for rewards.</figcaption></figure>
@@ -1231,7 +1250,7 @@ function renderHelp() {
 
   <div class="two">
     <div class="card"><div class="big">⭐</div><h2 style="margin:6px 0">Points</h2><p class="mut" style="margin:0">Belong to <b>one contest</b>. They decide your rank on that contest's leaderboard. One action can add points to several contests, if you've joined them and they score that action.</p></div>
-    <div class="card"><div class="big">🪙</div><h2 style="margin:6px 0">Coins</h2><p class="mut" style="margin:0">Your <b>wallet</b>. You get 500 to start and win more as contest prizes. Spend them on rewards and coupons${safe ? "" : ", a VIP pass, or Sprint entry fees"}.</p></div>
+    <div class="card"><div class="big">🪙</div><h2 style="margin:6px 0">Coins</h2><p class="mut" style="margin:0">Your <b>wallet</b>. ${welcome ? `You get ${coins(welcome)} to start and win more as contest prizes.` : "You win them as contest prizes."} Spend them on rewards and coupons${safe ? "" : ", a VIP pass, or Sprint entry fees"}.</p></div>
   </div>
 
   <div class="card"><h2 style="margin-top:0">How you score</h2><p class="mut">Each contest sets its own points. "—" means that contest doesn't score the action.</p>${live.length ? scoreTable : '<p class="mut">No live contests right now.</p>'}
@@ -1243,7 +1262,7 @@ function renderHelp() {
     <li><b>What it asks about:</b> ${asksAbout(q0?.quiz.topic)}. The label on each question tells you which.</li>
     <li><b>You have 20 seconds per question.</b> When time runs out, the answer counts as incorrect. Read the short explanation before moving to the next question.</li>
     <li><b>Score:</b> points for every correct answer, plus a bonus for a perfect score. ${quizC.map((c) => `${esc(c.name)}: +${c.scoring.quiz_correct || 0} each, +${c.scoring.quiz_perfect || 0} perfect bonus, ${c.quiz.maxPlays} plays`).join("; ")}.</li>
-    <li><b>Fair play:</b> you won't see the same question twice in a contest, the answers are checked on the server, and quiz points count only in the contest you played in.</li>
+    <li><b>Fair play:</b> you won't see the same question twice in a contest, the answers are checked on the server, and quiz points count only in the contest you played in. A quiz finished after the contest has ended adds no points.</li>
   </ol><p class="note">Questions are written by AI (Claude) using ${pd ? `facts Credexon collected about ${brand} from public pages` : `only the facts ${brand} provides about itself and its products`}, plus well-known industry and general facts.</p></div>
 
   ${!streak ? "" : `<div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. A new day starts at midnight in the brand's time zone (${esc(D.brand.timeZone)}). Joined a contest later in the day? It still gets today's bonus.</p></div>`}
@@ -1259,9 +1278,9 @@ function renderHelp() {
   </ol></div>
 
   <div class="card"><h2 style="margin-top:0">🎁 Rewards Shop and coupons</h2><ol class="howto">
-    <li><b>Earn tab:</b> product actions that score points (reviews, ratings${safe ? "" : ", referrals, purchases with coupon GLOWLEAGUE"}).</li>
+    <li><b>Earn tab:</b> product actions that score points (reviews, ratings${safe ? "" : D.brand.demo ? ", referrals, purchases with coupon GLOWLEAGUE" : D.brand.storeConnected ? `, purchases at ${brand}'s store` : ", referrals, purchases"}).</li>
     <li><b>Redeem tab:</b> spend coins on the rewards ${brand} has put there, such as coupons or products${safe ? "" : ", or a VIP pass"}.</li>
-    <li><b>Coupons:</b> every redemption gives you a code (CRX-…) in <b>My Coupons</b>${pd ? ". Here they are examples: no store accepts them" : ` to use at ${brand}'s store`}.</li>
+    <li><b>Coupons:</b> every redemption gives you a code in <b>My Coupons</b>${pd ? ". Here they are examples: no store accepts them" : `. One marked “Use at checkout” works at ${brand}'s checkout; for a CRX- code, ${brand} tells you how to use it`}.</li>
     ${safe ? "" : "<li><b>VIP pass:</b> unlocks VIP contests.</li>"}
   </ol></div>
 
@@ -1284,7 +1303,7 @@ function renderHelp() {
     const mini = ex ? `<div class="mini"><div class="row"><span class="wtag">${esc(entryText(ex))}</span><span>⏳ ${timeLeft(ex)} left</span></div>
       <div style="margin-top:6px">Scores: <span class="icons">${scores.map((k) => `<span title="${esc(D.actions[k] || k)}">${ICON[k]}</span>`).join("") || "—"}</span></div>
       <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${prizeText(p)}`; }).join(" · ")}</div></div>` : "";
-    return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${[safe && m.safeHow || m.how].map((x) => (typeof x === "function" ? x(streak) : x))}</p>${mini}
+    return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${[safe && m.safeHow || m.how].map((x) => (typeof x === "function" ? x(streak, ads) : x))}</p>${mini}
       ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${prizeText(c.prizes[0])}${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
    <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"}${ads ? " · 📺 sponsored ad" : ""}${streak ? " · 🔥 daily streak" : ""}</p><div class="steps">
     <div class="step"><b>🧠 AI trivia quiz</b><p>AI-written questions, never the same one twice in a contest: the brand, its industry and, in some contests, general knowledge.</p></div>
