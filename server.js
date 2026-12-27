@@ -2149,8 +2149,25 @@ function brandEvents(B) {
   const ids = new Set(brandContests(B).map((c) => c.id));
   return db.events.filter((e) => (e.contestId ? ids.has(e.contestId) : e.brandId === B.id));
 }
+// One contest's and one brand's all-time numbers, from the rows of its players and contests (as in Reports). Never from
+// db.events: it holds only the newest 5,000 lines of all brands, so a quiet brand's numbers shrank while others were busy.
+function contestSums(c) {
+  const js = contestPlayers(c).map((u) => u.joined[c.id]);
+  return { joins: js.length, quizPlays: js.reduce((s, j) => s + (j.plays || 0), 0),
+    points: Object.values(c.tally || {}).reduce((s, t) => s + t.points, 0), coinsPaid: (c.winners || []).reduce((s, w) => s + (w.coins || 0), 0) };
+}
+function brandSums(B) {
+  const out = { joins: 0, quizPlays: 0, points: 0, coinsPaid: 0, coinsRedeemed: 0, reviews: 0 };
+  for (const c of brandContests(B)) for (const [k, n] of Object.entries(contestSums(c))) out[k] += n;
+  for (const u of brandPlayers(B)) {
+    const W = u.wallets[B.id];
+    for (const h of W.history || []) if (h.what.startsWith("Redeemed")) out.coinsRedeemed += Math.abs(h.coins);
+    for (const [key, n] of Object.entries(W.done || {})) if (key.startsWith("review:")) out.reviews += n;
+  }
+  return out;
+}
 function brandSummary(B, now = Date.now()) {
-  const contests = brandContests(B), ev = brandEvents(B);
+  const contests = brandContests(B), ev = brandEvents(B), sums = brandSums(B);
   const players = brandPlayers(B).filter((u) => u.email);
   const coupons = players.flatMap((u) => u.wallets[B.id].coupons || []).filter(isCoupon);
   const quizDone = ev.filter((e) => e.type === "quiz_completed");
@@ -2170,10 +2187,9 @@ function brandSummary(B, now = Date.now()) {
     id: B.id, name: B.name, externalId: B.externalId || null, currency: B.currency || "USD",
     contests: contests.length, liveContests: contests.filter((c) => c.status === "live").length,
     players: players.length,
-    newPlayers7d: ev.filter((e) => e.type === "wallet_opened" && e.t >= now - 7 * DAY).length,
+    newPlayers7d: players.filter((u) => u.wallets[B.id].openedAt >= now - 7 * DAY).length,
     active7d: activeIn(now - 7 * DAY, now + 1), activePrev7d: activeIn(now - 14 * DAY, now - 7 * DAY),
-    joins: ev.filter((e) => e.type === "joined").length,
-    quizPlays: ev.filter((e) => e.type === "quiz_started").length,
+    joins: sums.joins, quizPlays: sums.quizPlays,
     avgQuizScore: quizDone.length ? Math.round((quizDone.reduce((n, e) => n + e.correct / e.total, 0) / quizDone.length) * 100) : null,
     earnActions: ev.filter((e) => e.type === "action" || e.type === "ad_completed").length,
     couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length,
@@ -2580,7 +2596,7 @@ const superRoutes = {
         const real = standings(c).filter((p) => p.user);
         return {
           id: c.id, name: c.name, status: c.status, endsAt: c.endsAt, players: real.length, quizEnabled: Boolean(c.quiz?.enabled),
-          quizPlays: ce.filter((e) => e.type === "quiz_started").length,
+          quizPlays: contestSums(c).quizPlays,
           pctRight: done.length ? Math.round((done.reduce((n, e) => n + e.correct, 0) / done.reduce((n, e) => n + e.total, 0)) * 100) : null,
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET },
           top: real.slice(0, 5).map((p) => ({ rank: p.rank, name: p.name, points: p.points })), // names only, never emails
@@ -2794,7 +2810,7 @@ Object.assign(routes, {
     // This brand's activity only: its contests and events naming it (B2-15). Events with no brand (sign-ins, sign-ups)
     // say what a shared player did elsewhere, or that they are an admin of another brand, so they are left out.
     const ev = brandEvents(B);
-    const count = (t) => ev.filter((e) => e.type === t).length;
+    const sums = brandSums(B);
     const ai = db.aiUsage.filter((a) => a.brandId === B.id || (!a.brandId && ctx.staff)); // old unbranded calls: staff only
     const quizDone = ev.filter((e) => e.type === "quiz_completed");
     const lastSeen = {};
@@ -2805,25 +2821,18 @@ Object.assign(routes, {
       totals: {
         users: users.length,
         liveContests: contests.filter((c) => c.status === "live").length,
-        joins: count("joined"),
-        quizPlays: count("quiz_started"),
+        joins: sums.joins, quizPlays: sums.quizPlays,
         avgQuizScore: quizDone.length ? Math.round((quizDone.reduce((s, e) => s + e.correct / e.total, 0) / quizDone.length) * 100) : null,
-        pointsAwarded: ev.filter((e) => e.type === "points").reduce((s, e) => s + e.points, 0),
-        coinsPaidOut: ev.filter((e) => e.type === "prize_paid").reduce((s, e) => s + e.coins, 0),
-        coinsRedeemed: ev.filter((e) => e.type === "redeemed").reduce((s, e) => s + e.coins, 0),
-        redemptions: count("redeemed"),
-        reviews: ev.filter((e) => e.type === "action" && e.action === "review").length,
+        pointsAwarded: sums.points, coinsPaidOut: sums.coinsPaid, coinsRedeemed: sums.coinsRedeemed, reviews: sums.reviews,
       },
       contests: contests.map((c) => {
-        const ce = ev.filter((e) => e.contestId === c.id);
+        const ce = ev.filter((e) => e.contestId === c.id), sum = contestSums(c);
         const lb = standings(c);
         const firstReal = lb.find((p) => p.user);
         return {
           ...c, scoring: scoringOf(c), seedPlayers: undefined, winners: c.winners?.map(adminWinner),
           realPlayers: users.filter((u) => u.joined[c.id]).length,
-          quizPlays: ce.filter((e) => e.type === "quiz_started").length,
-          pointsAwarded: ce.filter((e) => e.type === "points").reduce((s, e) => s + e.points, 0),
-          coinsPaid: ce.filter((e) => e.type === "prize_paid").reduce((s, e) => s + e.coins, 0),
+          quizPlays: sum.quizPlays, pointsAwarded: sum.points, coinsPaid: sum.coinsPaid,
           leader: adminStanding(lb[0]), bestRealPlayer: adminStanding(firstReal) || null,
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: ce.filter((e) => e.type === "quiz_started" && e.source === "pool").length },
         };
@@ -3081,7 +3090,7 @@ Object.assign(routes, {
     refuseMoney(B, name);
     if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
     else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
-    log(b.id ? "shop_item_updated" : "shop_item_added", { item: name });
+    log(b.id ? "shop_item_updated" : "shop_item_added", { brandId: B.id, item: name });
     save();
     return { ok: true };
   },

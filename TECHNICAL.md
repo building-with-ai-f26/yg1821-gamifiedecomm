@@ -196,7 +196,7 @@ Rewards Shop previews points from joined live contests before each action. A zer
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 226 tests (176 app, 17 client brand, 11 private demo, 7 discount codes, 6 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
+npm test                    # 227 tests (177 app, 17 client brand, 11 private demo, 7 discount codes, 6 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

@@ -4524,6 +4524,37 @@ globalThis.fetch = async (input, init = {}) => {
   } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("admin totals: a quiet brand's numbers stay the same, and equal Reports, when other brands fill the activity log (Dec 27)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  let side = await sideServer(dir);
+  try {
+    let sb = side.base, sadmin = await side.admin();
+    const p = await player("quiet@test.local", sb), glow = (url, body) => call(url, body, p, "glowcart", sb);
+    assert.equal((await glow("/api/join", { contestId: "winter" })).status, 200);
+    const S = (await glow("/api/state")).data, item = S.shop.filter((x) => x.cost <= S.me.coins && x.stock > 0).sort((a, b) => a.cost - b.cost)[0];
+    assert.equal((await glow("/api/action", { type: "review", productId: S.products[0].id, text: Array(35).fill("lovely").join(" ") })).status, 200);
+    assert.equal((await glow("/api/redeem", { itemId: item.id, requestId: "quiet-1" })).status, 200);
+    const admin = async (route) => (await call(route, null, sadmin, "glowcart", sb)).data;
+    const seen = async () => { const o = await admin("/api/admin/overview"), c = o.contests.find((x) => x.id === "winter"), b = (await admin("/api/super/overview")).brands.find((x) => x.id === "glowcart");
+      return { ...o.totals, avgQuizScore: 0, winter: [c.quizPlays, c.pointsAwarded, c.coinsPaid], super: [b.joins, b.quizPlays, b.newPlayers7d] }; };
+    const before = await seen();
+    assert.equal(before.joins, 1); assert.equal(before.reviews, 1); assert.equal(before.coinsRedeemed, item.cost); assert.ok(before.pointsAwarded > 0 && before.winter[1] === before.pointsAwarded);
+    assert.equal((await call("/api/admin/contest/end", { id: "winter" }, sadmin, "glowcart", sb)).status, 200);
+    await side.stop();
+    // Another brand writes more lines than the server keeps in memory, and this player has played two quizzes.
+    fs.appendFileSync(path.join(dir, "db.json.log.jsonl"), Array.from({ length: 6000 }, (_, i) => JSON.stringify({ kind: "events", data: { t: Date.now(), type: "action", user: "u_busy" + (i % 50), brandId: "apple" } }) + "\n").join(""));
+    const rows = fs.readFileSync(path.join(dir, "db.json"), "utf8").trim().split("\n").map((l) => JSON.parse(l)), me = rows.filter((r) => r.k === "user" && r.d?.email === "quiet@test.local").at(-1);
+    me.d.joined.winter.plays = 2; me.d.stats.quizPlays = 2;
+    fs.appendFileSync(path.join(dir, "db.json"), JSON.stringify(me) + "\n");
+    side = await sideServer(dir); sb = side.base; sadmin = await side.admin();
+    const after = await seen(), rep = await admin("/api/admin/reports"), paid = rep.winners.flatMap((w) => w.winners).reduce((n, w) => n + w.coins, 0);
+    assert.ok(paid > 0);
+    assert.deepEqual(after, { ...before, liveContests: before.liveContests - 1, quizPlays: 2, coinsPaidOut: paid, winter: [2, before.winter[1], paid], super: [1, 2, before.super[2]] });
+    const points = rep.earn.flatMap((e) => Object.values(e.tally)).reduce((n, t) => n + t.points, 0);
+    assert.deepEqual([after.quizPlays, after.reviews, after.coinsRedeemed, after.pointsAwarded, after.coinsPaidOut], [rep.actions.quizPlays, rep.actions.reviews, rep.coins.shop, points, rep.coins.prizes], "Overview and Reports say the same");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("quiz: a crowd on an empty pool costs one AI call, not one each, and never goes past the daily AI limit (Dec 27)", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
   const fakeAi = `let n = 0;
