@@ -26,6 +26,8 @@ tbody tr.row{cursor:pointer}tbody tr.row:hover,tbody tr.row.on{background:#23275
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
 .msg{max-width:520px;margin:80px auto;text-align:center}
 .tag.paused{background:#3a2e10;color:var(--gold)}.field{background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;max-width:100%}.ask{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center}.btn.warn{background:#3a1616;color:var(--red)}.printonly{display:none}
+/* On a phone each line of "Who did what" starts with what was done; when, which side and who come under it. */
+@media (max-width:640px){.steps thead{display:none}.steps tr{display:flex;flex-wrap:wrap;gap:2px 10px;padding:8px 0;border-bottom:1px solid var(--line)}.steps td{border:0;padding:0;color:var(--mut);font-size:12px;overflow-wrap:anywhere;white-space:normal}.steps td:last-child{order:-1;flex:1 0 100%;color:var(--txt);font-size:14px}}
 /* Client report: Print → Save as PDF prints only the open brand, on white. */
 @media print{
   :root{--bg:#fff;--card:#fff;--line:#d9dbe8;--txt:#14162b;--mut:#555a7a;--grid:#e3e5f0;--series:#1f6fd1}
@@ -210,7 +212,7 @@ async function openBrand(id, tapped) {
       <span class="mut" style="font-size:12px">Only players who join after you save. 0 = none. A shop item that costs this much or less can be taken without playing.</span></form>`}</div>
   ${d.lockFacts ? controlCard(d) : ""}
   <div class="card noprint"><h2>Launch checklist ${d.onboarding.every((x) => x.done) ? '<span class="tag live">ready</span>' : `<span class="tag">${d.onboarding.filter((x) => x.done).length} of ${d.onboarding.length}</span>`}</h2>
-    <table><tbody>${d.onboarding.map((x) => `<tr><td style="width:28px">${x.done ? "✅" : x.warn ? "🔴" : "⬜"}</td><td>${esc(x.label)}${!x.done && x.warn ? `<div class="mut" style="font-size:12px">${esc(x.warn)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+    <table><tbody>${d.onboarding.map((x) => `<tr><td style="width:28px">${x.done ? "✅" : x.warn ? "🔴" : "⬜"}</td><td style="white-space:normal">${esc(x.label)}${!x.done && x.warn ? `<div class="mut" style="font-size:12px">${esc(x.warn)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
   <div class="card"><h2>Activity</h2>
     <div class="trends">${lineChart("c-active", "Active players", d.trend, "active")}${lineChart("c-quiz", "Quiz plays", d.trend, "quizPlays")}${lineChart("c-joins", "Contest joins", d.trend, "joins")}</div></div>
   <div class="card"><h2>Contests and question pools</h2><table><thead><tr><th>Contest</th><th>Status</th><th class="n">Players</th><th class="n">Quiz plays</th><th class="n">% right</th><th class="n">Ready question sets</th><th>Top players (names only)</th></tr></thead><tbody>
@@ -280,7 +282,7 @@ function controlCard(d) {
 function stepsCard(S) {
   if (!S) return "";
   return `<div class="card noprint" id="steps"><h2>Who did what</h2><p class="mut" style="margin-top:-4px">Every change made in this brand's admin panel, here, or to its catalog through its API. Only Credexon sees this. A contest that ends by itself on its date isn't a step.</p>
-    ${S.steps.length ? `<table><thead><tr><th>When</th><th>Side</th><th>Who</th><th>What</th></tr></thead><tbody>${S.steps.slice(0, 30).map((s) => `<tr><td>${new Date(s.t).toLocaleString()}</td><td>${esc(s.side)}</td><td>${esc(s.who)}</td><td style="white-space:normal">${esc(s.what)}</td></tr>`).join("")}</tbody></table>
+    ${S.steps.length ? `<table class="steps"><thead><tr><th>When</th><th>Side</th><th>Who</th><th>What</th></tr></thead><tbody>${S.steps.slice(0, 30).map((s) => `<tr><td>${new Date(s.t).toLocaleString()}</td><td>${esc(s.side)}</td><td>${esc(s.who)}</td><td style="white-space:normal">${esc(s.what)}</td></tr>`).join("")}</tbody></table>
     <p style="margin:10px 0 0"><button class="btn ghost" onclick="exportSteps()">Download all ${num(S.steps.length)} (CSV)</button></p>` : '<p class="mut">Nothing yet. The record starts with the version of 27 December 2026.</p>'}</div>`;
 }
 async function toggleLock() {
