@@ -222,7 +222,7 @@ async function load() {
     : '<p class="mut">No live contests right now. Check back soon.</p>';
   $("list").innerHTML = live.length ? live.map((c) => `<div class="card"><span class="tag">${esc(c.tag || "Live")}</span><h3>${esc(c.name)}</h3>
     <span class="mut desc">${esc(c.desc || "")}</span><span class="mut">${left(c.endsAt - Date.now())} · ${c.players} playing${c.prizes?.[0]?.note ? ` · 🏆 ${esc(c.prizes[0].note)}` : ""}</span>
-    <table>${c.leaderboard.slice(0, opt.rows).map((p) => `<tr><td>${p.rank ? "#" + p.rank : "·"} ${esc(p.name)}</td><td>${p.points} pts</td></tr>`).join("")}</table>
+    <table>${c.leaderboard.slice(0, opt.rows).map((p) => `<tr><td>${p.rank ? "#" + p.rank : "·"} ${esc(p.name)}${p.demo ? ' <span class="mut">Demo</span>' : ""}</td><td>${p.points} pts</td></tr>`).join("")}</table>
     <a class="btn" href="${esc(playUrl(c))}" target="_blank" rel="noopener" data-c="${esc(c.id)}">Play now</a></div>`).join("") : none;
   // Instant games (Dec 10): one "Spin to win" card that opens the League's Games screen (full layout, all contests only).
   const games = opt.layout === "full" && !opt.contest ? D.games || [] : [];

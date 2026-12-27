@@ -94,6 +94,7 @@ test("private demo: made in /super with its own products; hidden address, note, 
   for (const c of s.contests) { assert.ok(!/zephyr/i.test(c.id), "contest ids stay in the logs, so they don't name the brand"); assert.equal(c.endsAt, d.expiresAt); }
   // Every address that can show it asks search engines to stay away; other brands' pages don't.
   for (const p of [`/b/${d.id}`, `/embed/${d.id}`, `/play?brand=${d.id}`, `/api/state?brand=${d.id}`]) { const r = await call(p); assert.equal(r.status, 200, p); assert.match(r.robots || "", /noindex/, p); }
+  assert.match((await call(`/play?brand=${d.id}%20`)).robots || "", /noindex/, "a padded address shows it too");
   for (const p of ["/b/apple", "/embed/apple", "/", "/play"]) assert.equal((await call(p)).robots, null, p);
   // Not named on any page or answer a visitor can open without the address.
   for (const p of ["/", "/play", "/b/apple", "/developers", "/api/state", "/api/state?brand=apple", "/api/places", "/api/health"]) assert.ok(!/zephyr/i.test((await call(p)).text), p);
@@ -113,17 +114,32 @@ test("private demo: only super admins, and unclear input is refused with a reaso
   await bad({ facts: "One.\nTwo.\nTwo." }, /at least 3 facts.*has 2/);
   await bad({ products: lines.slice(0, 7).join("\n") }, /8 to 10 products.*has 7/);
   await bad({ products: [...lines, ...lines].join("\n") }, /8 to 10 products/);
-  const swap = (l) => ({ products: [l, ...lines.slice(1)].join("\n") });
-  await bad(swap("Tent, $1,299.00, Tents, Big"), /comma out of the price/);
-  await bad(swap("Tent, free, Tents"), /Product 1 \(Tent\): the price comes second/); await bad(swap("Tent, 0, Tents"), /more than 0/);
+  const swap = (l, currency = "USD") => ({ currency, products: [l, ...lines.slice(1)].map((x) => currency === "USD" ? x : x.replaceAll("$", "")).join("\n") });
+  // A price split by its own comma is never read as a small price with the rest as the category.
+  for (const l of ["Tent, $1,299.00, Tents, Big", "Tent, 1,299 USD, Tents", "Tent, $1,299 each, Tents", "Tent, $1,299 (was $1,499), Tents", "Tent, 1,49,900, Tents", "Tent, $99, $129, Tents"]) await bad(swap(l), /comma out|can't be the category/);
+  await bad(swap("Tent, ₹1,299/-, Tents", "INR"), /comma out/);
+  for (const l of ["Tent, free, Tents", "Tent, $1.5k, Tents", "Tent, 20%, Tents", "Tent, 3 pack, Tents", "Tent, from 49, Tents", 'Tent, "49,99", Tents', "Tent, €49, Tents", "Tent, C$49, Tents"]) await bad(swap(l), /Product 1 \(Tent\): ".*" isn't a price I can read/);
+  await bad(swap("Tent, 0, Tents"), /more than 0/);
+  await bad(swap("Tent, £49, Tents"), /in GBP, but the currency chosen above is USD/); await bad(swap("Tent, 49 USD, Tents", "INR"), /in USD/);
+  await bad({ products: ["Name, Price, Details, Category", ...lines].join("\n") }, /columns in this order/);
+  await bad(swap(`${"Long ".repeat(13)}Tent, 20, Tents`), /name is over 60/); await bad(swap("Tent, 20, Sleeps four people in two separate rooms"), /category is over 30/);
+  await bad(swap(`Tent, 20, Tents, ${"x".repeat(401)}`), /details text is over 400/);
+  await bad({ facts: `One a.\nTwo b.\n${"This is long. ".repeat(18)}It gave $1,250,000.` }, /Fact 3 is over 240/);
+  await bad({ facts: "Founded in 1994.\nfounded in 1994\n• Founded in 1994.\n---" }, /at least 3 facts.*has 1/);
   await bad(swap("Tent, 20"), /category comes third/); await bad(swap("camp mug, 20, Mugs"), /twice/); await bad(swap(", 20, Mugs"), /needs a name/);
   await bad({ currency: "EUR" }, /currency/);
   assert.equal((await overview()).privateDemos.length, 0, "nothing was made");
-  // Pasted from a spreadsheet: tabs between the columns, so a comma in the price is fine.
-  const d = await make({ products: ["Name\tPrice\tCategory\tDetails", "Tent\t$1,299.00\tTents\tSleeps 4, two doors", ...lines.slice(1).map((l, i) => `Item ${i}\t${i + 5}\tGear\t`)].join("\n") });
+  // Pasted from a spreadsheet: tabs between the columns, so a comma in the price is fine, and so is a line break in a quoted cell.
+  const d = await make({ products: ["Product\tPrice (USD)\tCategory\tDetails", '1. Tent\t$1,299.00\tTents\t"Sleeps 4,\ntwo doors"', ...lines.slice(1).map((l, i) => `Item ${i}\t${i + 5}\tGear\t`)].join("\n") });
   const t = (await state(null, d.id)).products[0];
   assert.deepEqual([t.name, t.price, t.category, t.details], ["Tent", 1299, "Tents", "Sleeps 4, two doors"]);
   ok(await remove(d.id));
+  // Indian prices as they are written there; market and time zone follow the currency when left empty.
+  const inr = await make({ currency: "INR", market: "", products: ["Ring\t₹1,49,900\tRings", "Chain\tRs. 1,299/-\tChains", "• **Stud**\t₹ 499\tEarrings", ...lines.slice(3).map((l, i) => `Item ${i}\t${i + 5}\tGear`)].join("\n") });
+  const s = await state(null, inr.id);
+  assert.deepEqual(s.products.slice(0, 3).map((p) => [p.name, p.price]), [["Ring", 149900], ["Chain", 1299], ["Stud", 499]]);
+  assert.deepEqual([s.brand.market, s.brand.timeZone, s.brand.symbol, s.brand.hasAds], ["India", "Asia/Kolkata", "₹", false]);
+  ok(await remove(inr.id));
 });
 
 test("private demo: no games, API keys, webhooks, brand admins or vendor id, pilot-safe stays on, and no age question", async () => {
@@ -218,19 +234,77 @@ test("private demo: deleting it takes everything of it, and a player keeps every
   await health();
 });
 
-test("private demo: deleted while a quiz and a question set are being written, nothing of it comes back", async () => {
-  const d = await make(), p = await player("midway@test.local"), cid = (await state(null, d.id)).contests.find((c) => c.quiz.enabled).id;
-  ok(await call("/api/join", { contestId: cid }, p, d.id));
-  const fill = call("/api/admin/pool/refill", { id: cid }, admin, d.id); // the AI takes 0.4 s
-  await new Promise((r) => setTimeout(r, 100));
-  const quiz = call("/api/quiz/start", { contestId: cid }, p, d.id);
+test("private demo: its questions are written as soon as it is made; deleted meanwhile, nothing of it comes back", async () => {
+  const sets = async (x) => (await overview()).privateDemos.find((y) => y.id === x.id).quizSets, first = await make();
+  for (let i = 0; i < 40 && !(await sets(first)).ready; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok((await sets(first)).ready >= 1, "without anyone asking"); assert.equal((await sets(first)).target, 12);
+  ok(await remove(first.id));
+  const d = await make(), p = await player("midway@test.local"), cid = (await state(null, d.id)).contests.find((c) => c.quiz.enabled).id; // the AI takes 0.4 s
+  // A second quiz contest has no set being written: its player's own AI call is the one in progress.
+  ok(await call("/api/admin/contest", { name: "Second quiz", days: 3, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 50 }], scoring: { quiz_correct: 5 }, quiz: { enabled: true, topic: "brand_industry", difficulty: "balanced", questions: 5, maxPlays: 2 } }, admin, d.id));
+  const own = (await state(null, d.id)).contests.find((c) => c.name === "Second quiz").id;
+  for (const c of [cid, own]) ok(await call("/api/join", { contestId: c }, p, d.id));
+  const fill = call("/api/admin/pool/refill", { id: cid }, admin, d.id), quizzes = [cid, own].map((c) => call("/api/quiz/start", { contestId: c }, p, d.id));
   await new Promise((r) => setTimeout(r, 100));
   ok(await remove(d.id));
-  assert.deepEqual([(await quiz).status, (await quiz).data.error], [400, "This contest has ended"]);
+  for (const q of quizzes) assert.deepEqual([(await q).status, (await q).data.error], [400, "This contest has ended"]);
   assert.equal((await fill).data.sets, 0);
   await new Promise((r) => setTimeout(r, 900));
   const db = await saved(), u = Object.values(db.users).find((x) => x.email === "midway@test.local");
-  assert.ok(!db.pools[cid]); assert.ok(!db.contests.some((c) => c.id === cid)); assert.deepEqual([u.wallets[d.id], u.quizzes?.[cid], u.joined[cid]], [undefined, undefined, undefined]);
+  for (const c of [cid, own]) { assert.ok(!db.pools[c]); assert.ok(!db.contests.some((x) => x.id === c)); assert.deepEqual([u.wallets[d.id], u.quizzes?.[c], u.joined[c]], [undefined, undefined, undefined]); }
+  await health();
+});
+
+test("quiz: a question set written while the brand is paused is kept, and no play is used", async () => {
+  const p = await player("paused@test.local"), id = ok(await call("/api/super/brand/new", { name: "Pause Co" }, admin)).id;
+  ok(await call("/api/me/eligibility", { birthDate: "1990-01-01", country: "US", region: "US-PA" }, p, id));
+  ok(await call("/api/admin/contest", { name: "Pause quiz", days: 3, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 50 }], scoring: { quiz_correct: 5 }, quiz: { enabled: true, topic: "brand_industry", difficulty: "balanced", questions: 5, maxPlays: 2 } }, admin, id));
+  const cid = (await state(p, id)).contests[0].id;
+  ok(await call("/api/join", { contestId: cid }, p, id));
+  const start = call("/api/quiz/start", { contestId: cid }, p, id); // its own AI call, 0.4 s
+  await new Promise((r) => setTimeout(r, 100));
+  ok(await call("/api/super/brand/pause", { id, paused: true, reason: "test" }, admin));
+  assert.equal((await start).status, 423);
+  assert.equal((await state(p, id)).me.joined[cid].plays, 0);
+  assert.equal((await saved()).pools[cid].sets.length, 1, "it was paid for");
+});
+
+test("reports: actions on a product since removed from the catalog still count", async () => {
+  const p = await player("reports@test.local"), B = "apple";
+  ok(await call("/api/admin/contest", { name: "Reports cup", days: 3, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 50 }], scoring: { rating: 5, referral: 5, purchase: 5 }, quiz: { enabled: false } }, admin, B));
+  const s = await state(p, B), c = s.contests.find((x) => x.name === "Reports cup").id, [a, b] = s.products.map((x) => x.id);
+  ok(await call("/api/join", { contestId: c }, p, B));
+  for (const productId of [a, b]) for (const type of ["rating", "referral", "purchase"]) ok(await call("/api/action", { type, productId, stars: 5 }, p, B));
+  const report = async () => { const { ratings, referrals, purchases } = ok(await call("/api/admin/reports", null, admin, B)).actions; return [ratings, referrals, purchases]; };
+  const before = await report(); assert.ok(before.every((n) => n >= 2), String(before));
+  ok(await call("/api/admin/product/delete", { id: a }, admin, B));
+  assert.deepEqual(await report(), before);
+});
+
+test("private demo: rows another copy of the app saves back after a deletion are removed again, and lock nobody out", async () => {
+  const d = await make(), p = await player("overlap@test.local"), cid = (await state(null, d.id)).contests.find((c) => c.quiz.enabled).id;
+  ok(await call("/api/join", { contestId: cid }, p, d.id)); ok(await call("/api/quiz/start", { contestId: cid }, p, d.id));
+  const before = await saved(), key = Object.keys(before.users).find((k) => before.users[k].email === "overlap@test.local");
+  ok(await remove(d.id));
+  assert.ok((await saved()).goneDemos[d.id]);
+  await stop();
+  await editDb((db) => { // everything of it is back, and its quiz is long over
+    db.brands[d.id] = before.brands[d.id]; db.contests.push(before.contests.find((c) => c.id === cid)); if (before.pools[cid]) db.pools[cid] = before.pools[cid];
+    db.users[key] = before.users[key]; db.users[key].quizzes[cid].startedAt = Date.now() - 31 * 60_000;
+  });
+  await start();
+  let db = await saved();
+  assert.ok(!db.brands[d.id] && !db.pools[cid] && !db.contests.some((c) => c.id === cid));
+  assert.deepEqual([db.users[key].wallets[d.id], db.users[key].joined[cid], db.users[key].quizzes[cid]], [undefined, undefined, undefined]);
+  // Only an open quiz left over (the hour is up): the player can still open every brand.
+  await stop();
+  await editDb((x) => { delete x.goneDemos; x.users[key].quizzes[cid] = { ...before.users[key].quizzes[cid], startedAt: Date.now() - 31 * 60_000 }; });
+  await start();
+  for (const b of ["bonobos", "apple"]) await state(p, b);
+  assert.equal((await saved()).users[key].quizzes[cid], undefined);
+  // And the note of what was deleted is dropped after an hour.
+  await stop(); await editDb((x) => { x.goneDemos = { [d.id]: { at: Date.now() - 61 * 60_000, contests: [cid] } }; }); await start();
+  assert.deepEqual((await saved()).goneDemos, {});
   await health();
 });
 

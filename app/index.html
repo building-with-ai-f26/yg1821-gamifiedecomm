@@ -119,7 +119,7 @@ tr.demo td{opacity:.6}
 <script>
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog && window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}p||((p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",p.onerror=function(){p=null},(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r));var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="Eh Rh Ph Oh Lh qh init yd bd dd fd Sd wc md xd ad Ed Ad Rd Pd Od Fd capture getExtension gr pd gd calculateEventProperties Ld register register_once register_for_session unregister unregister_for_session zd hd jd getFeatureFlag getFeatureFlagPayload getFeatureFlagResult getAllFeatureFlags isFeatureEnabled reloadFeatureFlags updateFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys onActiveMatchingSurveysChanged renderSurvey displaySurvey cancelPendingSurvey canRenderSurvey canRenderSurveyAsync Hd identify setPersonProperties unsetPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset Ud shutdown setIdentity clearIdentity get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException addExceptionStep captureLog startExceptionAutocapture stopExceptionAutocapture loadToolbar get_property getSessionProperty qd Td createPersonProfile setInternalOrTestUser Bd Uh zh opt_in_capturing opt_out_capturing Hh has_opted_in_capturing has_opted_out_capturing get_explicit_consent_status is_capturing clear_opt_in_out_capturing $d debug kc Ls getPageViewId captureTraceFeedback captureTraceMetric rd".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
     // Not on a private demo (/b/pd-…): the page title would leave the prospect's name in PostHog after the demo is deleted.
-    if (!/\bpd-[0-9a-f]{32}\b/.test(location.pathname + location.search))
+    if (!/\bpd-[0-9a-f]{32}\b/.test(location.pathname + " " + new URLSearchParams(location.search).get("brand")))
     posthog.init('phc_vKDL4PoNgj9FzDe9bBEiaUeBFnPtgeJvpPrHBBcvzRqf', {
         api_host: 'https://us.i.posthog.com',
         defaults: '2026-05-30',
@@ -248,6 +248,7 @@ let PS = {};                  // per-product UI state for this tab (open panel, 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString();
+const price = (n) => Number(n || 0).toLocaleString(undefined, Number.isInteger(Number(n)) ? {} : { minimumFractionDigits: 2 }); // 249.5 reads 249.50
 const track = (event, props) => { try { window.posthog && posthog.capture(event, props); } catch (e) {} };
 
 function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), 2600); }
@@ -817,9 +818,9 @@ function render() {
       else if (!joinedLive.length) prompt = `Join a contest before you submit. Earlier submissions won't earn points. <button class="btn sm" onclick="go('contests')">Browse contests</button>`;
     }
     $("shopbody").innerHTML = (prompt ? `<div class="card">${prompt}</div>` : "")
-      + (me ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 || earnOff() ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
+      + (me && D.brand.hasAds !== false ? `<div class="card" style="display:flex;gap:12px;align-items:center;border-color:var(--acc)"><div class="big">📺</div><div style="flex:1"><b>Watch an ad</b><div class="note" style="margin:2px 0 0">${ptsFor("ad")} · ${me.adsLeftToday} of 5 left today · watch to the end to earn</div></div><button class="btn" ${me.adsLeftToday <= 0 || earnOff() ? "disabled" : ""} onclick="watchAd()">${me.adsLeftToday <= 0 ? "Come back tomorrow" : "▶ Watch"}</button></div>` : "")
       + `<div class="grid">${D.products.map((p) => { PS[p.id] ??= { open: false, stars: 0 }; const s = PS[p.id];
-        return `<div class="card prod"><div class="img">${esc(p.emoji)}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${fmt(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
+        return `<div class="card prod"><div class="img">${esc(p.emoji)}</div><b>${esc(p.name)}</b><p class="mut" style="margin:4px 0">${D.brand.symbol || "₹"}${price(p.price)} · ${p.avgRating}★ (${p.ratingCount}) · ${p.reviews} reviews</p>
          ${p.url ? `<a class="mut" style="font-size:13px" href="${esc(shopLink(p))}" target="_blank" rel="noopener">Shop at ${esc(D.brand.name)} ↗</a>` : ""}
          <button class="btn acc" style="width:100%;margin-top:8px" onclick="PS['${p.id}'].open=!PS['${p.id}'].open;render()">${s.open ? "▲ Hide" : "▼ Earn points on this product"}</button>
          ${s.open ? `<div style="margin-top:10px">
@@ -878,7 +879,7 @@ function renderProfile() {
     ${k("🏅 Live contests", `${live.length}/${D.maxActiveContests}`, `${st.contestsJoined} joined in all`)}
     ${k("🔥 Login streak", `Day ${me.streak?.day || 0}`, `best ${me.streak?.best || 0}`)}
     ${k("🎟️ Coupons", activeCoupons, `<a href="#" onclick="go('coupons');return false">${me.coupons.length} in all →</a>`)}
-    ${k("📺 Ads today", `${me.adsLeftToday} left`, "of 5 a day")}
+    ${D.brand.hasAds === false ? "" : k("📺 Ads today", `${me.adsLeftToday} left`, "of 5 a day")}
   </div>
   <div class="two">
     <div class="card"><h2 style="margin-top:0">My contests</h2>${live.length + ended.length ? `<table><tr><th>Contest</th><th>Points</th><th>Rank</th><th></th></tr>${[...live, ...ended].map(row).join("")}</table>` : `<p class="mut">You haven't joined a contest yet. <a href="#" onclick="go('contests');return false">Browse contests →</a></p>`}</div>
@@ -1058,7 +1059,7 @@ function renderHelp() {
   const live = D.contests.filter((c) => c.status === "live");
   const brand = esc(D.brand.name);
   // Pilot-safe brands: no purchase, referral or photo points, no paid entry, no games, so none of this text names them.
-  const safe = D.brand.pilotSafe;
+  const safe = D.brand.pilotSafe, pd = D.brand.privateDemo, ads = D.brand.hasAds !== false;
   const where = { review: "Rewards Shop → Earn", photo: "Rewards Shop → Earn", rating: "Rewards Shop → Earn", referral: "Rewards Shop → Earn", purchase: "Rewards Shop → Earn", ad: "Rewards Shop → Earn → Watch an ad", quiz_correct: "Contest → Play quiz", quiz_perfect: "Contest → Play quiz", streak: "Just open the app each day" };
   const scoreTable = `<div class="tw"><table><tr><th>Action</th><th>Where</th>${live.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr>
     ${Object.entries(D.actions).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
@@ -1066,6 +1067,10 @@ function renderHelp() {
   // Real names and numbers for the wireframes, so the drawings match what the player will see.
   const c0 = live[0], c1 = live[1], q0 = quizC[0], p0 = D.products[0];
   const s0 = [...D.shop].sort((a, b) => a.cost - b.cost)[0];
+  // What each quiz topic asks about, in the player's words.
+  const industry = `the ${esc((D.brand.industry || "retail").replace(/^[A-Z](?=[a-z])/, (x) => x.toLowerCase()))} industry`;
+  const asksAbout = (topic = "mix") => topic === "industry" ? industry : topic === "general" ? "general knowledge" : topic === "brand_industry" ? `${brand} and ${industry}`
+    : topic.startsWith("brand_") ? brand : `${brand}, ${industry} and general knowledge`;
   const revC = live.filter((c) => (c.scoring.review || 0) > 0), revPts = revC[0]?.scoring.review, revN = revC.length;
 
   $("howtobody").innerHTML = `
@@ -1078,13 +1083,13 @@ function renderHelp() {
 
     <figure><div class="phone"><div class="bar"><b>🏅 Contests</b><span>● Live</span></div>
       <div class="wb hi"><span class="wtag">${c0 ? esc(c0.tag || "") : "FREE ENTRY"}</span><br><b>${c0 ? esc(c0.name) : "Season League"}</b><br>⏳ ${c0 ? timeLeft(c0) : "7d 00h"} left<br>🏆 1st: ${c0 ? prizeText(c0.prizes[0]) : "1,000 coins"}<br><span class="wbtn hi" style="margin-top:5px">Join free</span></div>
-      <div class="wb"><b>${c1 ? esc(c1.name) : "Trivia Cup"}</b><br>🧠 AI quiz · ${c1 ? timeLeft(c1) : "4d"} left</div></div>
+      <div class="wb"><b>${c1 ? esc(c1.name) : "Trivia Cup"}</b><br>${c1 && !c1.quiz.enabled ? "" : "🧠 AI quiz · "}${c1 ? timeLeft(c1) : "4d"} left</div></div>
       <figcaption><span class="n">2</span><b>Join up to ${D.maxActiveContests} contests</b>Each has its own leaderboard, end date and prizes.</figcaption></figure>
 
     <figure><div class="phone"><div class="bar"><b>🎁 Rewards Shop</b><span><u>Earn</u> · Redeem</span></div>
       <div class="wb"><b>${p0 ? esc(p0.emoji + " " + p0.name) : "Serum"}</b></div>
       <div class="wb hi">✍️ Write a review (30+ words)<br><span class="wbtn hi" style="margin-top:4px">Submit</span></div>
-      <div class="wb">⭐⭐⭐⭐⭐ Rate it${safe ? "" : " · 🛒 Buy · 👥 Refer"} · 📺 Watch an ad</div>
+      <div class="wb">⭐⭐⭐⭐⭐ Rate it${safe ? "" : " · 🛒 Buy · 👥 Refer"}${ads ? " · 📺 Watch an ad" : ""}</div>
       <div class="wtoast">+${revPts || 10} pts in ${revN || 2} contest${(revN || 2) > 1 ? "s" : ""}</div></div>
       <figcaption><span class="n">3</span><b>Earn points with products</b>One review scores in every joined contest that counts reviews.</figcaption></figure>
 
@@ -1093,7 +1098,7 @@ function renderHelp() {
       <div class="wopt">A. Option</div><div class="wopt ok">✓ B. Right answer</div><div class="wopt">C. Option</div><div class="wopt">D. Option</div>
       <div class="wb" style="font-size:10px">Why: a one-line explanation</div>
       <div class="wtoast">Correct! +${q0 ? q0.scoring.quiz_correct || 0 : 10} pts</div></div>
-      <figcaption><span class="n">4</span><b>Play the AI trivia quiz</b>5 questions on the brand, industry and general knowledge. You get 20 seconds per question.</figcaption></figure>
+      <figcaption><span class="n">4</span><b>Play the AI trivia quiz</b>${q0?.quiz.questions || 5} questions on ${asksAbout(q0?.quiz.topic)}. You get 20 seconds per question.</figcaption></figure>
 
     <figure><div class="phone"><div class="bar"><b>📊 Leaderboard</b><span style="color:var(--ok)">● Live</span></div>
       <div class="wrow"><span>🥇 Priya</span><span>140</span></div><div class="wrow"><span>🥈 Arjun</span><span>125</span></div>
@@ -1105,7 +1110,7 @@ function renderHelp() {
     <figure><div class="phone"><div class="bar"><b>👛 Wallet</b><span>🪙 1,500</span></div>
       <div class="wb">🏆 Prize: #1 in ${c0 ? esc(c0.name) : "Season League"} <b style="color:var(--ok)">+1,000</b></div>
       <div class="wb hi">🎁 ${s0 ? esc(s0.emoji + " " + s0.name) : "Reward"} · ${s0 ? fmt(s0.cost) : 300} coins<br><span class="wbtn hi" style="margin-top:4px">Redeem</span></div>
-      <div class="wb">🎟️ Coupon <b>CRX-7F3A2B</b><br>Use it at checkout</div></div>
+      <div class="wb">🎟️ Coupon <b>CRX-7F3A2B</b><br>${pd ? "An example code" : "Use it at checkout"}</div></div>
       <figcaption><span class="n">6</span><b>Win coins, spend them</b>Top players win coins when a contest ends; redeem them for rewards.</figcaption></figure>
   </div></div>
 
@@ -1120,15 +1125,15 @@ function renderHelp() {
   <div class="card"><h2 style="margin-top:0">🧠 The trivia quiz</h2><ol class="howto">
     <li><b>Open a contest with a quiz</b> and tap <b>Play quiz</b>${quizC.length ? ` (${quizC.map((c) => esc(c.name)).join(", ")})` : ""}.</li>
     <li><b>Answer ${quizC[0]?.quiz.questions || 5} multiple-choice questions</b>, one at a time. Each has 4 options and exactly one right answer.</li>
-    <li><b>A good mix:</b> in most contests 3 questions are about ${brand}, 1 about the beauty and e-commerce industry, and 1 is general knowledge. The label on each question tells you which.</li>
+    <li><b>What it asks about:</b> ${asksAbout(q0?.quiz.topic)}. The label on each question tells you which.</li>
     <li><b>You have 20 seconds per question.</b> When time runs out, the answer counts as incorrect. Read the short explanation before moving to the next question.</li>
     <li><b>Score:</b> points for every correct answer, plus a bonus for a perfect score. ${quizC.map((c) => `${esc(c.name)}: +${c.scoring.quiz_correct || 0} each, +${c.scoring.quiz_perfect || 0} perfect bonus, ${c.quiz.maxPlays} plays`).join("; ")}.</li>
     <li><b>Fair play:</b> you won't see the same question twice in a contest, the answers are checked on the server, and quiz points count only in the contest you played in.</li>
-  </ol><p class="note">Questions are written by AI (Claude) using only the facts ${brand} provides about itself and its products, plus well-known industry and general facts.</p></div>
+  </ol><p class="note">Questions are written by AI (Claude) using ${pd ? `facts Credexon collected about ${brand} from public pages` : `only the facts ${brand} provides about itself and its products`}, plus well-known industry and general facts.</p></div>
 
   <div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. A new day starts at midnight in the brand's time zone (${esc(D.brand.timeZone)}). Joined a contest later in the day? It still gets today's bonus.</p></div>
 
-  <div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand} or its ad partners; tapping the ad's link is optional.</p></div>
+  ${!ads ? "" : `<div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand} or its ad partners; tapping the ad's link is optional.</p></div>`}
 
   <div class="card"><h2 style="margin-top:0">🏅 Leaderboards and who wins</h2><ol class="howto">
     <li><b>Most points wins.</b> Each contest ranks its real players by points.</li>
@@ -1141,7 +1146,7 @@ function renderHelp() {
   <div class="card"><h2 style="margin-top:0">🎁 Rewards Shop and coupons</h2><ol class="howto">
     <li><b>Earn tab:</b> product actions that score points (reviews, ratings${safe ? "" : ", referrals, purchases with coupon GLOWLEAGUE"}).</li>
     <li><b>Redeem tab:</b> spend coins on coupons, products${safe ? " and experiences" : ", experiences and passes"}.</li>
-    <li><b>Coupons:</b> every redemption gives you a code (CRX-…) in <b>My Coupons</b> to use at ${brand}'s store.</li>
+    <li><b>Coupons:</b> every redemption gives you a code (CRX-…) in <b>My Coupons</b>${pd ? ". Here they are examples: no store accepts them" : ` to use at ${brand}'s store`}.</li>
     ${safe ? "" : "<li><b>VIP pass:</b> unlocks VIP contests.</li>"}
   </ol></div>
 
@@ -1166,11 +1171,11 @@ function renderHelp() {
       <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${prizeText(p)}`; }).join(" · ")}</div></div>` : "";
     return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${safe && m.safeHow || m.how}</p>${mini}
       ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${prizeText(c.prizes[0])}${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
-   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"} · 📺 sponsored ad · 🔥 daily streak</p><div class="steps">
+   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"}${ads ? " · 📺 sponsored ad" : ""} · 🔥 daily streak</p><div class="steps">
     <div class="step"><b>🧠 AI trivia quiz</b><p>5 fresh questions per play: brand, industry and general knowledge.</p></div>
     <div class="step"><b>⭐ Product actions</b><p>${safe ? "Reviews and ratings" : "Reviews, photos, ratings, referrals and purchases"} in the Rewards Shop.</p></div>
     <div class="step"><b>🔥 Daily streak</b><p>Bonus points on days 1, 3, 5 and 7 for showing up.</p></div>
-    <div class="step"><b>📺 Sponsored ads</b><p>Watch a short ad to the end for points in contests that score ads (up to 5 a day).</p></div>
+    ${ads ? '<div class="step"><b>📺 Sponsored ads</b><p>Watch a short ad to the end for points in contests that score ads (up to 5 a day).</p></div>' : ""}
     <div class="step"><b>🔜 Coming next</b><p>More game types are on the roadmap. Not live yet.</p></div>
    </div></div>`;
 

@@ -119,5 +119,12 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **Store sign-ins and the check:** ask for an emailed code before the check in a store session? It would stop a brand from answering for a shopper, at the cost of one more step for everyone coming from a store.
 - [ ] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it, and the pool has no error handler. Reconnect with a delay and log pool errors.
 
+## Quiz: found while testing the Dec 27 fix (all older than it)
+- [ ] **A crowd can go past the daily AI limit:** with an empty pool each waiting player can start an AI call of their own (31 calls with a limit of 5 in the test). Let one call run per contest and count calls when they start. Next up.
+- [ ] One player starting the same quiz from three tabs, when an answer fails, can use two plays.
+- [ ] A cut-off AI answer is logged without its tokens and cost.
+- [ ] Pressing the pool button right after a facts or catalog change does nothing while an older set is still being written; press it again a minute later.
+- [ ] An AI call that hangs keeps the pool from filling until it times out.
+
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.

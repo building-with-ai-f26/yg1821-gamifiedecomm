@@ -39,6 +39,7 @@ Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, fr
 | `evals/` | Quiz quality eval: rubric, 10 test inputs, results ([evals/README.md](evals/README.md)) |
 | `tests/app.test.mjs` | Automated game-rule tests (`npm test`) |
 | `tests/client-brand.test.mjs` | Tests for what only client brands do: age and place check, prize types, winner list (own throwaway server) |
+| `tests/private-demo.test.mjs` | Tests for private demos: made, shown, refused, deleted by hand and by expiry (own throwaway server; files or `TEST_DATABASE_URL`) |
 | `tests/games.test.mjs` | Unit tests for `lib/games.js` (`npm test` runs every test file) |
 | `tests/security-test.mjs` | Security test suite (local full, live safe-only) |
 | `scripts/hash-password.js` | Makes the admin password hash |
@@ -152,6 +153,8 @@ Version 18 restores the empty top-level `done` map on accounts created without i
 | `GET /api/places` | The countries and states the check offers (no sign-in) |
 | `POST /api/me/eligibility` | `{ birthDate, country, region }` answers the check; `{ country, region }` changes the place (once every 30 days). Returns `{ check, me }`. 400 for a date or place that isn't valid, or an age under 4 (a wrong year; costs nothing), 403 once refused, 400 at a demo brand; 20 a minute per player |
 | `GET /api/super/places`, `POST /api/super/places` | Super admin: countries and states with the minimum age, and which are closed for every client brand; `{ code: "US-NJ" or "IN", excluded, reason }` closes or opens one (a reason is required and logged) |
+| `POST /api/super/private-demo/new` | Super admin: make a private demo (Dec 27). `{ name, industry, market?, currency?, facts, products }`: facts one per line (at least 3); products 8 to 10 lines of name, price, category, details (commas or spreadsheet tabs; anything unclear is refused with its line number). Answers `{ id, name, url, createdAt, expiresAt, players, quizPlays, aiCalls, aiCostUSD, quizSets }`. Starts with a quiz and a review contest, and its question pool starts filling at once (12 AI calls, about $0.04, inside `AI_DAILY_LIMIT`) |
+| `POST /api/super/private-demo/delete` | Super admin: `{ id }` deletes a private demo now. 404 unknown, 400 for any other brand. Answers once the deletion is stored |
 | `POST /api/admin/contest` | Each prize takes `kind`: `coupon` or `goodie`. At a client brand a reward needs one, and money wording is refused (also in `POST /api/admin/shop` and game coupon prizes) |
 | `GET /api/admin/winners` | This brand's winners in ended contests: prize, name, email, place, code, status, date sent, staff note. The admin page exports them as CSV |
 | `POST /api/admin/winners/update` | `{ contestId, rank, status, sentAt, staffNote }` for goodies: `to_send`, `sent`, `delivered` or `problem`. The winner sees the status and date in My Coupons, never the note |
@@ -182,6 +185,7 @@ Rewards Shop previews points from joined live contests before each action. A zer
 - **Reports:** `credit()` counts points per contest by kind (`tally`: quiz, streak and each Earn action); coins and coupons are read from each player's wallet history and coupons, so Reports don't depend on the in-memory activity log.
 - **Ads (simulated):** campaigns live in `db.ads` with counters (impressions, plays, completions, clicks). A completed view credits every joined live contest with `scoring.ad > 0` (kind `ad`). Network campaigns show estimated revenue = completions × eCPM ÷ 1,000; no real ad network is connected. CSP allows https images (`img-src`) and videos (`media-src`) for brands' own ads.
 - **Pilot-safe mode (Dec 13):** `B.pilotSafe` = `{ on, at, by, reason }` on the brand row; missing = off (demo brands, and brands added before Dec 13 until a super admin switches it on). No migration. Purchase, referral and photo points are read as 0 (`scoringOf`), so a contest's saved settings stay as they were until it is edited. `pilotSafe: true/false` is in `GET /api/state` and `GET /api/v1/brand`.
+- **Private demos (Dec 27):** `B.privateDemo` = `{ at, by, expiresAt }` on the brand row and an id of `pd-` + 32 hex characters; `isPrivateDemo(B)` needs both. No migration. Deleting one (by hand, or by the once-a-minute check and at start-up after 7 days) removes the brand row, its contest, pool and review rows, and `wallets`, `checks`, `heldExt`, `joined`, `seen` and `quizzes` entries on players; players, log lines and AI cost lines stay (log lines can name its products, and quiz questions in them can name the brand). `db.goneDemos[id]` = `{ at, contests }` is kept for an hour, and the every-minute check removes what another copy of the app saved back during a deploy. A player who had it is marked `statsElsewhere`, so their other brands keep showing only their own numbers. `GET /api/super/overview` lists them in `privateDemos`, never in `brands`. Answers carry `X-Robots-Tag: noindex`. **Before going back to a version older than this one, delete the private demos in `/super`**: older code would show them as client brands, without the note, and never delete them.
 - **Instant games (Dec 10):** `B.games[id]` = `{ on, cost, daily, budget, generous, segments: [{ label, kind: coins|coupon|none, coins, coupon, pool, weight, stock }] }`; `B.gameStats[id]` = `{ plays, coinsIn, coinsOut, coupons }`; `B.gameDay` = coins paid per game today (brand time zone); `B.codePools[id]` = `{ name, codes, given }`; player plays today in the wallet's `games`. Coins and coupons only, never contest points. Migration v16 gives Apple both games, switched on; every other brand has none until added from the `/super` game library. Event `game.played` in the brand events feed and webhooks.
 - **AI cost:** every AI call is logged in `db.aiUsage` (tokens, cost, time, prompt version); `AI_DAILY_LIMIT` caps generations per day.
 
@@ -191,7 +195,7 @@ Rewards Shop previews points from joined live contests before each action. A zer
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 202 tests (173 app, 13 client brand, 7 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
+npm test                    # 218 tests (174 app, 17 client brand, 11 private demo, 7 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

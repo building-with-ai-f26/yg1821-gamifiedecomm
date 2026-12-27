@@ -76,7 +76,7 @@ async function runCase(c) {
   const t = Date.now();
   const out = { id: c.id, kind: c.kind, label: c.label, topic: c.topic, difficulty: c.difficulty, questions: [], cost: 0 };
   try {
-    const r = await anthropic.messages.parse({ model: MODEL, max_tokens: 8000, system, messages: [{ role: "user", content: user }], output_config: { format: zodOutputFormat(QuizSchema) } });
+    const r = await anthropic.messages.parse({ model: MODEL, max_tokens: 16000, system, messages: [{ role: "user", content: user }], output_config: { format: zodOutputFormat(QuizSchema) } });
     out.ms = Date.now() - t;
     out.cost += cost(MODEL, r.usage);
     if (!r.parsed_output) throw new Error(`no parsed output (stop: ${r.stop_reason})`);

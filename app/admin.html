@@ -47,6 +47,8 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 <!-- PostHog tracks page views and clicks with text masked. Admin session recording is disabled. -->
 <script>
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog && window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}p||((p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",p.onerror=function(){p=null},(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r));var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="Eh Rh Ph Oh Lh qh init yd bd dd fd Sd wc md xd ad Ed Ad Rd Pd Od Fd capture getExtension gr pd gd calculateEventProperties Ld register register_once register_for_session unregister unregister_for_session zd hd jd getFeatureFlag getFeatureFlagPayload getFeatureFlagResult getAllFeatureFlags isFeatureEnabled reloadFeatureFlags updateFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys onActiveMatchingSurveysChanged renderSurvey displaySurvey cancelPendingSurvey canRenderSurvey canRenderSurveyAsync Hd identify setPersonProperties unsetPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset Ud shutdown setIdentity clearIdentity get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException addExceptionStep captureLog startExceptionAutocapture stopExceptionAutocapture loadToolbar get_property getSessionProperty qd Td createPersonProfile setInternalOrTestUser Bd Uh zh opt_in_capturing opt_out_capturing Hh has_opted_in_capturing has_opted_out_capturing get_explicit_consent_status is_capturing clear_opt_in_out_capturing $d debug kc Ls getPageViewId captureTraceFeedback captureTraceMetric rd".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
+    // Not on a private demo's admin address: it would keep the hidden address in PostHog.
+    if (!/^\s*pd-[0-9a-f]{32}\s*$/.test(new URLSearchParams(location.search).get("brand") || ""))
     posthog.init('phc_vKDL4PoNgj9FzDe9bBEiaUeBFnPtgeJvpPrHBBcvzRqf', {
         api_host: 'https://us.i.posthog.com',
         defaults: '2026-05-30',
@@ -179,6 +181,7 @@ let O = null, editingContest = null, editingItem = null, editingBrand = false, e
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString();
+const price = (n) => Number(n || 0).toLocaleString(undefined, Number.isInteger(Number(n)) ? {} : { minimumFractionDigits: 2 }); // 249.5 reads 249.50
 const usd = (n) => n == null ? "—" : "$" + (n < 0.01 ? n.toFixed(5) : n.toFixed(3));
 const when = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
@@ -341,6 +344,8 @@ async function refresh() {
   }
   catch (e) {
     // A brand remembered in this browser that this admin doesn't manage: forget it and open their own brand.
+    // Or a private demo that has been deleted since: forget it too, also when the address names it.
+    if (e.message === "League not found" && BRAND) { try { localStorage.removeItem("crx_admin_brand"); } catch (x) {} history.replaceState(null, "", location.pathname); BRAND = ""; toast("That League no longer exists"); return refresh(); }
     if (/don't manage this brand/.test(e.message) && BRAND) { try { localStorage.removeItem("crx_admin_brand"); } catch (x) {} if (!new URLSearchParams(location.search).get("brand")) { BRAND = ""; return refresh(); } }
     showGate(e.message);
   }
@@ -628,7 +633,7 @@ function render() {
 
   // Brand profile + products
   $("brandfacts").innerHTML = `<b>${esc(O.brand.name)}</b> <span class="pill">${esc(O.brand.industry)}</span><ul>${O.brand.facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`;
-  $("producttable").innerHTML = `<table><tr><th>Product</th><th>Price</th><th>Reviews</th><th>Avg rating</th><th>Purchases</th><th>Details (used by brand quiz)</th><th></th></tr>${O.products.map((p) => `<tr><td>${esc(p.emoji)} <b>${esc(p.name)}</b><br><small class="mut">${esc(p.category)}</small></td><td>${O.brand.symbol}${fmt(p.price)}</td><td>${p.reviews}</td><td>${p.avgRating}★ (${p.ratingCount})</td><td>${p.purchases}</td><td><small class="mut">${esc(p.details)}</small></td><td style="white-space:nowrap"><button class="btn ghost" onclick="editProduct('${p.id}')">Edit</button> <button class="btn danger" onclick="deleteProduct('${p.id}')">Remove</button></td></tr>`).join("")}</table>`;
+  $("producttable").innerHTML = `<table><tr><th>Product</th><th>Price</th><th>Reviews</th><th>Avg rating</th><th>Purchases</th><th>Details (used by brand quiz)</th><th></th></tr>${O.products.map((p) => `<tr><td>${esc(p.emoji)} <b>${esc(p.name)}</b><br><small class="mut">${esc(p.category)}</small></td><td>${O.brand.symbol}${price(p.price)}</td><td>${p.reviews}</td><td>${p.avgRating}★ (${p.ratingCount})</td><td>${p.purchases}</td><td><small class="mut">${esc(p.details)}</small></td><td style="white-space:nowrap"><button class="btn ghost" onclick="editProduct('${p.id}')">Edit</button> <button class="btn danger" onclick="deleteProduct('${p.id}')">Remove</button></td></tr>`).join("")}</table>`;
   if (!editingBrand) $("brandform").innerHTML = "";
   if (!editingProduct) $("productform").innerHTML = "";
 

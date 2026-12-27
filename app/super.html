@@ -295,16 +295,16 @@ function privateDemos() {
   ${list.map((d) => `<tr${d.id === pdNew ? ' style="background:#232750"' : ""}><td><b>${esc(d.name)}</b>${d.paused ? ' <span class="tag paused">paused</span>' : ""}</td>
     <td><a href="${esc(d.url)}" target="_blank" rel="noopener" style="color:var(--gold)">Open</a> <button class="btn ghost" onclick="copyDemo('${esc(d.id)}',this)">Copy link</button></td>
     <td>${when(d.expiresAt)}</td><td class="n">${num(d.players)}</td><td class="n">${num(d.quizPlays)}</td>
-    <td class="n">${d.quizSets ? `${d.quizSets.ready} / ${d.quizSets.target}${d.quizSets.ready ? "" : ' <span class="tag bad">fill before the call</span>'}` : "–"}</td><td class="n">$${d.aiCostUSD.toFixed(3)}</td>
+    <td class="n">${d.quizSets ? `${d.quizSets.ready} / ${d.quizSets.target}${d.quizSets.ready ? "" : ' <span class="tag bad">none yet</span>'}` : "–"}</td><td class="n">$${d.aiCostUSD.toFixed(3)}</td>
     <td class="n"><a class="btn ghost" style="text-decoration:none" href="/admin?brand=${encodeURIComponent(d.id)}">Its admin</a> <button class="btn warn" onclick="deleteDemo('${esc(d.id)}')">Delete now</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">No private demo right now.</p>'}
   <details ${pdForm.open ? "open" : ""} ontoggle="pdForm.open=this.open" style="margin-top:12px"><summary style="cursor:pointer;font-weight:700">+ New private demo</summary>
   <form onsubmit="makeDemo(event)" oninput="const f=event.target.dataset.pd;if(f)pdForm[f]=event.target.value" style="margin-top:10px;display:grid;gap:10px;white-space:normal">
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
-      ${field("name", "Brand's name", 'required maxlength="40"')}${field("industry", "Industry", 'required maxlength="100" placeholder="Outdoor clothing"')}${field("market", "Market", 'maxlength="40" placeholder="the United States"')}
+      ${field("name", "Brand's name", 'required maxlength="40"')}${field("industry", "Industry", 'required maxlength="100" placeholder="Outdoor clothing"')}${field("market", "Market (empty: from the currency)", 'maxlength="40" placeholder="the United States"')}
       <label class="mut" style="display:block">Currency<select data-pd="currency" ${box}>${["USD", "GBP", "INR"].map((c) => `<option ${pdForm.currency === c ? "selected" : ""}>${c}</option>`).join("")}</select></label></div>
-    <label class="mut">Facts about the brand, one per line, at least 3. The quiz uses only these and the products, so check each one on the brand's own site.<textarea data-pd="facts" rows="5" required ${box} placeholder="Founded in 1994 in Portland, Oregon.">${v("facts")}</textarea></label>
-    <label class="mut">8 to 10 products, one per line: name, price, category, details. You can paste four columns from a spreadsheet.<textarea data-pd="products" rows="9" required ${box} placeholder="Trail Runner 2, 120, Shoes, Lightweight trail shoe with a recycled mesh upper">${v("products")}</textarea></label>
-    <div><button class="btn" type="submit" id="pd-make">Make the private demo</button> <span class="mut">It starts with a quiz and a review contest. No emails are sent.</span></div></form></details></div>`;
+    <label class="mut">Facts about the brand, one per line, at least 3. Questions about the brand use only these and the products, so check each one on the brand's own site.<textarea data-pd="facts" rows="5" required ${box} placeholder="Founded in 1994 in Portland, Oregon.">${v("facts")}</textarea></label>
+    <label class="mut">8 to 10 products, one per line: name, price, category, details. You can paste four columns from a spreadsheet, in that order.<textarea data-pd="products" rows="9" required ${box} placeholder="Trail Runner 2, 120, Shoes, Lightweight trail shoe with a recycled mesh upper">${v("products")}</textarea></label>
+    <div><button class="btn" type="submit" id="pd-make">Make the private demo</button> <span class="mut">It starts with a quiz and a review contest. Its questions are written right away: check "Ready question sets" about 5 minutes later. No emails are sent.</span></div></form></details></div>`;
 }
 async function makeDemo(e) {
   e.preventDefault();
@@ -318,8 +318,9 @@ async function copyDemo(id, btn) {
 }
 async function deleteDemo(id) {
   const d = O.privateDemos.find((x) => x.id === id);
-  if (!confirm(`Delete the private demo for ${d.name} now?\n\nIts page, contests, questions and reviews go, and its ${num(d.players)} player${d.players === 1 ? "" : "s"} lose their coins and coupons there. Their other brands aren't touched. This can't be undone.`)) return;
-  try { await api("/api/super/private-demo/delete", { id }); await load(); } catch (err) { alert(err.message); }
+  if (!confirm(`Delete the private demo for ${d.name} now?\n\nIts page, contests, questions and reviews go (activity log lines are kept, and can name its products), and its ${num(d.players)} player${d.players === 1 ? "" : "s"} will lose their coins and coupons there. Their other brands aren't touched. This can't be undone.`)) return;
+  try { await api("/api/super/private-demo/delete", { id }); } catch (err) { alert(err.message); }
+  await load(); // after an error too: it may be gone already
 }
 
 // Bulk vendor import: paste a CSV, check it (dry run, changes nothing), then import. Each row follows the same rules as

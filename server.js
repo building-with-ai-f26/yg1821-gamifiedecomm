@@ -453,7 +453,9 @@ function replaceInPlace(target, data) { for (const k of Object.keys(target)) del
 function takeInOtherCopy(rows) {
   for (const [kind, id, data] of rows) {
     if (kind === "meta") {
+      const gone = { ...db.goneDemos, ...data.state.goneDemos }; // both copies' deletions: neither may forget the other's (see deletePrivateDemo)
       Object.assign(db, data.state);
+      if (Object.keys(gone).length) db.goneDemos = gone;
       const at = new Map(data.contestOrder.map((x, i) => [x, i]));
       db.contests.sort((a, b) => (at.get(a.id) ?? 1e9) - (at.get(b.id) ?? 1e9));
     } else if (kind === "contest") {
@@ -527,7 +529,10 @@ function scoreQuiz(u, qz, how = "finished") {
 // Quizzes left open past QUIZ_TTL_MS are scored with the answers given (checked when the player next loads the app).
 function closeOldQuizzes(u) {
   let closed = false;
-  for (const qz of Object.values(u?.quizzes || {})) if (Date.now() - qz.startedAt > QUIZ_TTL_MS) { scoreQuiz(u, qz, "expired"); closed = true; }
+  for (const [id, qz] of Object.entries(u?.quizzes || {})) {
+    if (!db.contests.some((c) => c.id === id)) { delete u.quizzes[id]; markUser(u); closed = true; } // its private demo was deleted
+    else if (Date.now() - qz.startedAt > QUIZ_TTL_MS) { scoreQuiz(u, qz, "expired"); closed = true; }
+  }
   if (closed) save();
 }
 
@@ -651,7 +656,7 @@ const playerHere = (u, B) => { const status = checkStatus(u, B); return !status 
 // A product's review, rating and purchase counts. Own entries only: a product id such as "constructor" must never read a
 // built-in JavaScript value (B2-10); a product without counts yet has none.
 const statsOf = (B, id) => (Object.hasOwn(B.productStats, id) ? B.productStats[id] : { reviews: 0, ratings: [], purchases: 0 });
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B) });
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B), hasAds: B.ads.some((a) => a.status === "active" && adAllowed(B, a)) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -853,10 +858,10 @@ function playerAtBrand(u, B) {
   const done = Object.fromEntries(Object.entries(W.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
   const joined = Object.entries(u.joined).filter(([id]) => db.contests.find((c) => c.id === id)?.brandId === B.id).map(([, j]) => j);
   const onlyHere = Object.keys(u.wallets || {}).every((id) => id === B.id) && joined.length === Object.keys(u.joined).length
-    && !u.unassignedActions && !u.statsElsewhere && Object.keys(done).length === Object.keys(W.done || {}).length;
+    && !u.unassignedActions && !u.statsElsewhere;
   if (onlyHere) return { stats: u.stats, done, since: isClientBrand(B) ? W.openedAt ?? u.createdAt : u.createdAt };
   const sum = (f) => joined.reduce((s, j) => s + (f(j) || 0), 0);
-  const times = (type) => Object.entries(done).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
+  const times = (type) => Object.entries(W.done || {}).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
   const coins = W.history.map((h) => h.coins || 0);
   const stats = {
     quizPlays: sum((j) => j.plays), quizCorrect: sum((j) => j.correct ?? j.bestQuiz), // bestQuiz: plays from before j.correct was kept
@@ -1349,7 +1354,7 @@ const v1Routes = {
     const B = ctx.brand, players = brandPlayers(B);
     const coupons = players.flatMap((u) => u.wallets[B.id].coupons).filter(isCoupon);
     return { currency: B.currency, players: players.length, contests: brandContests(B).length, liveContests: brandContests(B).filter((c) => c.status === "live").length,
-      joins: players.reduce((n, u) => n + Object.keys(u.joined).filter((id) => contestById(id)?.brandId === B.id).length, 0),
+      joins: players.reduce((n, u) => n + Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id)?.brandId === B.id).length, 0),
       couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, ...B.api.totals };
   },
 
@@ -1907,7 +1912,7 @@ const routes = {
     if (v.user !== u.key) fail(403, "This isn't your ad view");
     checkScope(ctx, v.brandId);
     if (v.done) fail(400, "Points for this ad were already added");
-    const B = brandById(v.brandId);
+    const B = hasBrand(v.brandId) ? db.brands[v.brandId] : fail(404, "Ad expired. Start another one.");
     refuseUnchecked(u, B);
     const W = walletOf(u, B);
     refusePaused(B); // an ad started before the brand was paused earns nothing during the pause (B1-11)
@@ -2134,8 +2139,8 @@ const IMPORT_MAX = 200;
 const IMPORT_COLS = { name: "name", industry: "industry", market: "market", currency: "currency", timezone: "timeZone", externalid: "externalId", vendorid: "externalId" };
 const importCol = (h) => String(h).trim().toLowerCase().replace(/[\s_-]+/g, "");
 // CSV for the vendor import: commas, double quotes ("" inside quotes is one "), line breaks inside quotes, CRLF, a
-// leading BOM. Returns rows of cells (not trimmed). An unclosed quote is 400.
-function parseCsv(text) {
+// leading BOM. Returns rows of cells (not trimmed). An unclosed quote is 400. sep: "\t" for cells pasted from a spreadsheet.
+function parseCsv(text, sep = ",") {
   const src = String(text ?? "").replace(/^\uFEFF/, "");
   const rows = []; let row = [], cell = "", quoted = false;
   for (let i = 0; i < src.length; i++) {
@@ -2145,7 +2150,7 @@ function parseCsv(text) {
       else if (ch === '"') quoted = false;
       else cell += ch;
     } else if (ch === '"' && !cell.trim()) { quoted = true; cell = ""; }
-    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === sep) { row.push(cell); cell = ""; }
     else if (ch === "\n" || ch === "\r") { if (ch === "\r" && src[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
     else cell += ch;
   }
@@ -2163,35 +2168,55 @@ function addApiKey(B, { test = false, label = "" } = {}) {
 }
 // ---------- Private demos (Dec 27; see isPrivateDemo) ----------
 // Products pasted one per line: name, price, category, details (a header line is fine; tabs from a spreadsheet work too).
-// Anything unclear is refused with its line number, so a demo never shows a prospect a wrong price.
+// Anything unclear is refused with its line number, never guessed: a prospect must not see a wrong price on the call.
 const PRIVATE_DEMO_PRODUCTS = [8, 10];
-function pastedProducts(text) {
-  const src = String(text || "").trim(), tabs = src.includes("\t");
-  const rows = (tabs ? src.split(/\r?\n/).map((l) => l.split("\t")) : parseCsv(src)).map((r) => r.map((c) => c.trim())).filter((r) => r.some(Boolean));
-  if (/^(product )?name$/i.test(rows[0]?.[0] || "")) rows.shift();
+const PRICE_MARKS = { "US$": "USD", $: "USD", USD: "USD", "£": "GBP", GBP: "GBP", "₹": "INR", RS: "INR", "RS.": "INR", INR: "INR", "/-": "INR" };
+const PRICE = /^(US\$|[$£₹]|USD|GBP|INR|Rs\.?)?\s*(\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(\.\d{1,2})?\s*(USD|GBP|INR|\/-)?$/i; // 1,299.00 and 1,49,900 both read right
+const plainLine = (s) => String(s || "").replace(/\*\*/g, "").replace(/^\s*(?:\d{1,2}[.)]|[•·*–-])\s+/, "").trim(); // no list marks
+function pastedProducts(text, currency) {
+  const src = String(text || "").replace(/[“”]/g, '"').trim(), tabs = src.includes("\t");
+  const rows = parseCsv(src, tabs ? "\t" : ",").map((r) => r.map((c) => c.replace(/\s+/g, " ").trim())).filter((r) => r.some(Boolean));
+  const titles = (rows[0] || []).filter((c) => /^(product|item|name|title|price|mrp|category|type|details?|description)\b/i.test(c));
+  if (titles.length > 1 && !rows[0].some((c) => /\d/.test(c))) {
+    const [, price, category] = rows.shift();
+    if (!/price|mrp/i.test(price) || !/category|type/i.test(category || "")) fail(400, "Put the columns in this order: name, price, category, details");
+  }
   const [min, max] = PRIVATE_DEMO_PRODUCTS;
   if (rows.length < min || rows.length > max) fail(400, `Paste ${min} to ${max} products, one per line (this has ${rows.length})`);
   const seen = new Set();
-  return rows.map(([rawName, rawPrice, rawCategory, ...rest], i) => {
-    const no = (why) => fail(400, `Product ${i + 1}${rawName ? ` (${rawName.slice(0, 40)})` : ""}: ${why}`);
-    const name = cleanText(rawName, 60) || no("needs a name first");
-    const amount = /^[^\d.,-]{0,4}\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?\s*[^\d.,-]{0,4}$/.exec(rawPrice || "") || no("the price comes second, like 49.99");
-    const price = Number(amount[1].replace(/,/g, "") + (amount[2] || ""));
-    if (!(price > 0 && price < 1_000_000)) no("the price must be more than 0");
-    if (/^[\d.,]+$/.test(rawCategory || "")) no(`"${rawCategory}" can't be the category. Leave the comma out of the price, or put the price in double quotes`);
-    const category = cleanText(rawCategory, 30) || no("the category comes third, like Shoes");
+  return rows.map(([rawName, rawPrice = "", rawCategory = "", ...rest], i) => {
+    const name = plainLine(rawName), category = plainLine(rawCategory), details = rest.filter(Boolean).join(", ");
+    const no = (why) => fail(400, `Product ${i + 1}${name ? ` (${[...name].slice(0, 40).join("")})` : ""}: ${why}`);
+    const fits = (what, value, most) => { if ([...value].length > most) no(`the ${what} is over ${most} characters. Shorten it`); return cleanText(value, most); };
+    if (!name) no("needs a name first");
+    const m = PRICE.exec(rawPrice) || no(rawPrice ? `"${rawPrice.slice(0, 40)}" isn't a price I can read. Use one number, like 49.99` : "the price comes second, like 49.99");
+    for (const mark of [m[1], m[4]]) if (mark && PRICE_MARKS[mark.toUpperCase()] !== currency) no(`the price is in ${PRICE_MARKS[mark.toUpperCase()]}, but the currency chosen above is ${currency}`);
+    const price = Number(m[2].replace(/,/g, "") + (m[3] || ""));
+    if (!(price > 0)) no("the price must be more than 0");
+    if (price >= 100_000_000) no("the price is too high");
+    // "1,299 USD" without quotes splits at the comma: price 1, category "299 USD".
+    if (/^[\d.,]+$|[$£€₹]/.test(category) || (!tabs && /^\d{1,3}$/.test(rawPrice.replace(/^\D+/, "")) && /^\d{2,3}(?!\d)/.test(category))) no(`"${category.slice(0, 40)}" can't be the category. If it is part of the price, leave the comma out, like 1299`);
+    if (!category) no("the category comes third, like Shoes");
     if (seen.has(name.toLowerCase())) no("is there twice");
     seen.add(name.toLowerCase());
-    return { id: `p${i + 1}`, name, emoji: "🛍️", price, category, details: cleanText(rest.filter(Boolean).join(", "), 400) };
+    return { id: `p${i + 1}`, name: fits("name", name, 60), emoji: "🛍️", price, category: fits("category", category, 30), details: fits("details text", details, 400) };
   });
+}
+// Facts, one per line. The quiz may use only these, so a long one is refused, not cut: half a number is a wrong fact.
+function pastedFacts(text) {
+  const lines = String(text || "").split("\n").map(plainLine).filter((l) => /\p{L}/u.test(l));
+  lines.forEach((l, i) => { if ([...l].length > 240) fail(400, `Fact ${i + 1} is over 240 characters ("${[...l].slice(0, 40).join("")}…"). Split it in two`); });
+  const facts = [...new Map(lines.map((l) => [l.toLowerCase().replace(/[.\s]+$/, ""), cleanText(l, 240)])).values()];
+  if (facts.length < 3) fail(400, `Add at least 3 facts about the brand, one per line (this has ${facts.length})`);
+  if (facts.length > 40) fail(400, `At most 40 facts (this has ${facts.length})`);
+  return facts;
 }
 function newPrivateDemo(b, by) {
   const now = Date.now(), expiresAt = now + PRIVATE_DEMO_DAYS * DAY;
   if (!String(b.industry || "").trim()) fail(400, "Say what industry the brand is in: the quiz uses it");
-  const draft = newBrandDraft({ name: b.name, industry: b.industry, market: b.market, currency: b.currency, timeZone: b.timeZone }, "pd-" + crypto.randomBytes(16).toString("hex"));
-  const facts = [...new Set(String(b.facts || "").split("\n").map((f) => cleanText(f.trim(), 240)).filter(Boolean))].slice(0, 40);
-  if (facts.length < 3) fail(400, `Add at least 3 facts about the brand, one per line (this has ${facts.length})`);
-  const products = pastedProducts(b.products);
+  const [market, timeZone] = { INR: ["India", "Asia/Kolkata"], GBP: ["the United Kingdom", "Europe/London"] }[b.currency] || []; // else the United States
+  const draft = newBrandDraft({ name: b.name, industry: b.industry, market: String(b.market || "").trim() || market, currency: b.currency, timeZone }, "pd-" + crypto.randomBytes(16).toString("hex"));
+  const facts = pastedFacts(b.facts), products = pastedProducts(b.products, draft.currency);
   const B = { ...draft, facts, products, productStats: Object.fromEntries(products.map((p) => [p.id, { reviews: 0, ratings: [], purchases: 0 }])),
     shop: privateDemoShop(), pilotSafe: { on: true, at: now, by, reason: "Private demo" }, privateDemo: { at: now, by, expiresAt } };
   return { B, contests: privateDemoContests(B, expiresAt, PRIVATE_DEMO_DAYS).map((c) => ({ id: newContestId(c.name, B), ...c })) };
@@ -2206,33 +2231,48 @@ function privateDemoView(B, now = Date.now()) {
 // (wallet, contest entries, open quizzes). Nothing else can be deleted this way, whoever asks. Players, their other brands
 // and every log line stay: ledger lines of a wallet that is gone are never compared (checkLedger goes by wallet), and a
 // random id is never used twice.
+// During a deploy two copies of the app run, and the other one may save a row of the demo again just after it was deleted.
+// So db.goneDemos[id] = { at, contests } is kept for an hour, and the every-minute check removes what came back.
 function deletePrivateDemo(B, by) {
   if (!isPrivateDemo(B) || db.brands[B.id] !== B) fail(400, "Only a private demo can be deleted");
-  const contests = brandContests(B), cids = new Set(contests.map((c) => c.id));
-  for (const u of Object.values(db.users)) {
-    let had = false;
-    const drop = (map, id) => { if (map && Object.hasOwn(map, id)) { delete map[id]; had = true; } };
-    for (const map of [u.wallets, u.checks, u.heldExt]) drop(map, B.id);
-    for (const map of [u.joined, u.seen, u.quizzes]) for (const id of cids) drop(map, id);
-    if (had) { u.statsElsewhere = true; markUser(u); }
-  }
-  for (const r of Object.values(db.reviews)) if (r.brandId === B.id) dropReview(r.id);
-  for (const [id, v] of adViews) if (v.brandId === B.id) adViews.delete(id);
-  for (const c of contests) { c.status = "ended"; dropContest(c); } // "ended" stops a quiz or question set still being written for it
-  delete db.brands[B.id];
-  delete health[B.id]; generalCache.delete(B.id);
-  idx = null; // player indexes are worked out again without it
+  (db.goneDemos ??= {})[B.id] = { at: Date.now(), contests: brandContests(B).map((c) => c.id) };
+  forgetPrivateDemo(B.id);
   log("private_demo_deleted", { brandId: B.id, by });
 }
-function dropContest(c) { db.contests.splice(db.contests.indexOf(c), 1); delete db.pools[c.id]; boardCache.delete(c.id); }
-// Every minute and at start-up (autoEndContests): demos past their date, and contests whose private demo is gone (saved by
-// the other copy of the app during a deploy). Such a contest would otherwise count as the default brand's and pay there.
+// Removes everything saved under a deleted private demo's id. Returns whether there was anything.
+function forgetPrivateDemo(id) {
+  if (!PRIVATE_DEMO_ID.test(id)) return false;
+  const contests = db.contests.filter((c) => c.brandId === id), cids = new Set([...(db.goneDemos[id]?.contests || []), ...contests.map((c) => c.id)]);
+  let found = hasBrand(id) || contests.length > 0;
+  const drop = (map, key) => { if (!map || !Object.hasOwn(map, key)) return false; delete map[key]; return found = true; };
+  for (const u of Object.values(db.users)) {
+    let had = false;
+    for (const map of [u.wallets, u.checks, u.heldExt]) had = drop(map, id) || had;
+    for (const map of [u.joined, u.seen, u.quizzes]) for (const cid of cids) had = drop(map, cid) || had;
+    if (had) { u.statsElsewhere = true; markUser(u); }
+  }
+  for (const r of Object.values(db.reviews)) if (r.brandId === id) { dropReview(r.id); found = true; }
+  for (const [view, v] of adViews) if (v.brandId === id) adViews.delete(view);
+  for (const c of contests) { c.status = "ended"; db.contests.splice(db.contests.indexOf(c), 1); } // "ended" stops a quiz or question set still being written for it
+  for (const cid of cids) { drop(db.pools, cid); boardCache.delete(cid); }
+  delete db.brands[id];
+  delete health[id]; generalCache.delete(id);
+  if (found) idx = null; // player indexes are worked out again without it
+  return found;
+}
+// Every minute and at start-up (autoEndContests): demos past their date, and anything of a deleted one that came back.
 function expirePrivateDemos(now = Date.now()) {
   const due = Object.values(db.brands).filter((B) => isPrivateDemo(B) && !(B.privateDemo.expiresAt > now));
-  const lost = db.contests.filter((c) => PRIVATE_DEMO_ID.test(c.brandId) && !hasBrand(c.brandId));
   for (const B of due) deletePrivateDemo(B, "expired");
-  for (const c of lost) dropContest(c);
-  if (due.length || lost.length) save();
+  // A contest whose private demo is gone would count as the default brand's and pay there.
+  const lost = db.contests.filter((c) => PRIVATE_DEMO_ID.test(c.brandId) && !hasBrand(c.brandId)).map((c) => c.brandId);
+  let changed = due.length > 0;
+  for (const id of lost) (db.goneDemos ??= {})[id] ??= { at: now, contests: [] };
+  for (const [id, gone] of Object.entries(db.goneDemos || {})) {
+    if (forgetPrivateDemo(id)) changed = true;
+    if (now - gone.at > 60 * 60_000) { delete db.goneDemos[id]; changed = true; }
+  }
+  if (changed) save();
 }
 const superRoutes = {
   "POST /api/super/private-demo/new": (_, b, ctx) => {
@@ -2241,6 +2281,7 @@ const superRoutes = {
     db.contests.push(...contests);
     log("private_demo_added", { brandId: B.id, by: ctx.user.key });
     save();
+    for (const c of contests) refillPool(c); // its questions start being written now, so nobody waits for them on the call
     return privateDemoView(B);
   },
   "POST /api/super/private-demo/delete": async (_, b, ctx) => {
@@ -3066,7 +3107,8 @@ Object.assign(routes, {
         reviews: submissions.review,
         ratings: submissions.rating,
         photos: submissions.photo,
-        ...Object.fromEntries(["referrals", "purchases", "quizPlays", "adsWatched"].map((k) => [k, stats.reduce((s, x) => s + (x[k] || 0), 0)])),
+        ...Object.fromEntries(["referrals", "purchases", "quizPlays"].map((k) => [k, stats.reduce((s, x) => s + (x[k] || 0), 0)])),
+        adsWatched: B.ads.reduce((s, a) => s + (a.stats?.completions || 0), 0), // the wallets' own count began only on Dec 10
         playersWithStreak: users.filter((u) => W(u).streak?.last).length,
       },
       winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: (c.winners || []).map(adminWinner) })),
@@ -3115,7 +3157,7 @@ async function startQuiz(u, c, ctx) {
   let questions = takeFromPool(c, avoid);
   // Pool empty but a set is being written right now: wait for it instead of starting another AI call.
   // Waiting for questions can take a minute: meanwhile the contest may have ended, gone with its private demo, or its
-  // brand may have been paused. Checked after each wait, before anything is kept for it or a play is used.
+  // brand may have been paused. Checked after each wait, before a play is used.
   const stillOpen = () => { if (!isLive(c) || !db.contests.includes(c)) fail(400, "This contest has ended"); refusePaused(brandOf(c)); };
   if (!questions && refilling.has(c.id)) { await refilling.get(c.id); stillOpen(); questions = takeFromPool(c, avoid); }
   const source = questions ? "pool" : "live";
@@ -3125,8 +3167,8 @@ async function startQuiz(u, c, ctx) {
     // old facts or settings and stays out of the new pool, as in refillPool (B3-3). This player still gets it.
     const pool = poolFor(c);
     questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
+    if (isLive(c) && db.pools[c.id] === pool && pool.key === poolKey(c)) { addToPool(c, questions); save(); }
     stillOpen();
-    if (db.pools[c.id] === pool && pool.key === poolKey(c)) addToPool(c, questions);
   }
   refillPool(c); // background top-up, not awaited
   // A play is used only once questions were generated successfully.
@@ -3215,7 +3257,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   // A private demo stays out of search engines, whichever address shows it (/b/, /embed/, ?brand=, API answers).
   const named = /^\/(?:b|embed)\/([a-z0-9-]+)/.exec(url.pathname)?.[1] || req.headers["x-brand"] || url.searchParams.get("brand");
-  if (named && PRIVATE_DEMO_ID.test(named)) res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+  if (named && PRIVATE_DEMO_ID.test(String(named).trim())) res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
   if (req.method === "GET" && url.pathname === "/api/live") {
     const ip = clientIp(req);
     try { limit(`api:ip:${ip}`, API_PER_IP_PER_MIN, 60_000); } catch { res.writeHead(429); return res.end(); }
@@ -3286,6 +3328,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (PAUSED_BLOCKS.has(`${req.method} ${url.pathname}`)) refusePaused(ctx.brand);
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : {};
+      if (!hasBrand(ctx.brand.id)) fail(404, "League not found"); // a private demo deleted while the request was arriving
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
       send(req, res, 200, JSON.stringify(out));
