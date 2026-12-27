@@ -904,7 +904,7 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
   try {
     const response = await anthropic.messages.parse({
       model: MODEL,
-      max_tokens: 8000,
+      max_tokens: 16000, // the model's own reasoning counts too: at 8,000 some sets were cut off (live, Dec 27)
       system,
       messages: [{ role: "user", content: userMsg }],
       output_config: { format: zodOutputFormat(QuizSchema) },
@@ -926,7 +926,10 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
     return questions;
   } catch (err) {
     record.ms ??= Date.now() - started;
-    if (err instanceof HttpError) { record.error = err.message; throw err; }
+    // The AI answered, but with nothing usable (cut off, too few good questions): asking again usually works. A refused
+    // key, no credit or an AI service that is down stays that way, so those are not worth another try.
+    const badReply = !(err instanceof Anthropic.APIError);
+    if (err instanceof HttpError) { record.error = err.message; err.badReply = badReply; throw err; }
     let msg = "The AI service is unavailable right now. Please try again.";
     if (err instanceof Anthropic.AuthenticationError) msg = "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env.";
     else if (err instanceof Anthropic.PermissionDeniedError) msg = "This API key can't use the selected model. Check ANTHROPIC_MODEL in .env.";
@@ -936,7 +939,7 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
     else if (err instanceof Anthropic.APIConnectionError) msg = "Couldn't reach the AI service. Check your internet connection.";
     record.error = msg;
     console.error("[quiz] generation failed:", err?.status ?? "", err?.message ?? err);
-    throw new HttpError(502, msg);
+    throw Object.assign(new HttpError(502, msg), { badReply });
   } finally {
     keepLog("aiUsage", record);
     const t = db.aiTotals;
@@ -950,6 +953,7 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
 // A set can be served to many players (cheaper per play), but never to a player who has seen any of its questions.
 // Sets are written by the same generateQuiz() rules, kept server-side with their answer key, and refilled in the background.
 const POOL_TARGET = 12; // ready sets per contest (enough for a class of 50 to start every play instantly)
+const POOL_RETRIES = 2; // tries again after an unusable AI answer, in a row
 const POOL_MAX_USES = 60; // retire a set after this many plays so questions stay fresh
 const poolKey = (c) => `${c.quiz.topic}|${c.quiz.difficulty}|${c.quiz.questions}`;
 function poolFor(c) {
@@ -980,24 +984,29 @@ function addToPool(c, questions) {
 const refilling = new Map(); // contestId -> the refill in progress (one AI call per contest at a time)
 // Adds sets in the background until the pool is full (never makes a player wait unless the pool is empty).
 // Counts toward AI_DAILY_LIMIT and is logged in db.aiUsage. Returns the refill in progress, so callers can wait for it.
-function refillPool(c) {
+function refillPool(c, misses = 0) {
   if (refilling.has(c.id)) return refilling.get(c.id);
   if (c.status !== "live" || !c.quiz.enabled || !process.env.ANTHROPIC_API_KEY) return Promise.resolve();
   const pool = poolFor(c);
   if (pool.sets.length >= POOL_TARGET) return Promise.resolve();
   const job = (async () => {
-    let ok = false;
+    let ok = false, again = false;
     try {
       const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question)).slice(-60);
       const questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
       if (db.pools[c.id] === pool) { pool.sets.push({ questions, uses: 0, t: Date.now() }); save(); ok = true; }
     } catch (err) {
-      console.error(`[pool] refill for ${c.id} failed:`, err.message);
+      again = err.badReply && misses < POOL_RETRIES;
+      console.error(`[pool] refill for ${c.id} failed${again ? ", trying again" : ""}:`, err.message);
     } finally {
       refilling.delete(c.id);
     }
-    // Keep going until full, but only after a success (a failing AI service must not loop).
-    if (ok && pool.sets.length < POOL_TARGET) refillPool(c);
+    // Keep going until full. One unusable answer is tried again (at most POOL_RETRIES in a row), so it can't leave a pool
+    // half full; anything else stops the filling (a failing AI service must not loop).
+    // The first set ends the wait of whoever asked (a player, the admin's button); a retry keeps them waiting for it.
+    if (db.pools[c.id] !== pool || pool.sets.length >= POOL_TARGET) return;
+    if (ok) refillPool(c);
+    else if (again) await refillPool(c, misses + 1);
   })();
   refilling.set(c.id, job);
   return job;
@@ -1766,7 +1775,13 @@ const routes = {
     refusePaused(brandOf(c)); refuseUnchecked(u, brandOf(c));
     const job = startQuiz(u, c, ctx);
     quizStarting.set(key, job);
-    try { return await job; } finally { quizStarting.delete(key); }
+    try { return await job; }
+    catch (err) {
+      if (!(err.status >= 500)) throw err;
+      // Players never see the AI service's own message (keys, credit); the reason stays in the log.
+      console.error(`[quiz] ${c.id} couldn't start:`, err.message);
+      fail(err.status, "The quiz isn't ready right now. Please try again in a few minutes.");
+    } finally { quizStarting.delete(key); }
   },
 
   "POST /api/quiz/answer": (_, b, ctx) => {

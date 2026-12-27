@@ -4466,6 +4466,43 @@ globalThis.fetch = async (input, init = {}) => {
   } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("question pool: a cut-off AI answer is tried again, a refused key isn't, and players never see the AI's own error (Dec 27)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  // A stand-in for the AI service. Calls 2 and 3 answer with text cut off halfway; after the fact "KEY-REFUSED" is set,
+  // every call is refused the way an expired key is. "calls" in the question text shows how many were made.
+  const fakeAi = `let n = 0;
+globalThis.fetch = async (input, init = {}) => {
+  const url = String(input?.url ?? input);
+  if (!url.startsWith("http://ai.test.invalid/")) throw new Error("no network in tests: " + url);
+  const call = ++n, reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  if (JSON.parse(init.body).max_tokens < 16000) throw new Error("length limit too low");
+  if (String(init.body).includes("KEY-REFUSED")) { console.log("REFUSED CALL"); return reply({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, 401); }
+  const q = (cat, i) => ({ question: "call " + call + " " + cat + " question " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
+  const text = JSON.stringify({ questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("general", 1)] });
+  const cut = call === 2 || call === 3;
+  return reply({ id: "msg_" + call, type: "message", role: "assistant", model: "test", content: [{ type: "text", text: cut ? text.slice(0, 120) : text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
+};`;
+  const side = await sideServer(dir, { env: { ANTHROPIC_API_KEY: "test-not-a-real-key", ANTHROPIC_BASE_URL: "http://ai.test.invalid" }, preload: fakeAi });
+  try {
+    const sb = side.base, sadmin = await side.admin();
+    const sets = async () => (await call("/api/admin/questions?id=trivia", null, sadmin, "glowcart", sb)).data.sets.length;
+    assert.equal((await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb)).status, 200);
+    for (let i = 0; i < 100 && (await sets()) < 12; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(await sets(), 12, "two cut-off answers in a row don't leave the pool half full");
+    const B = (await call("/api/admin/overview", null, sadmin, "glowcart", sb)).data.brand;
+    await call("/api/admin/brand", { name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone,
+      facts: ["KEY-REFUSED: GlowCart was founded in 2019.", "GlowCart ships across India.", "GlowCart's best-seller is its serum."] }, sadmin, "glowcart", sb);
+    const r = await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb);
+    assert.deepEqual([r.status, r.data.sets], [200, 0], "a refused key ends the filling at once");
+    const p = await player("nokey@test.local", sb);
+    assert.equal((await call("/api/join", { contestId: "trivia" }, p, "glowcart", sb)).status, 200);
+    const s = await call("/api/quiz/start", { contestId: "trivia" }, p, "glowcart", sb);
+    assert.equal(s.status, 502);
+    assert.equal(s.data.error, "The quiz isn't ready right now. Please try again in a few minutes.");
+    assert.equal((await call("/api/state", null, p, "glowcart", sb)).data.me.joined.trivia.plays, 0, "no play used");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ----- After the Dec 24 fix review: quiz pages across a deploy (R1-2), codes after a stranger's wrong guesses (R1-3) -----
 // Runs a page's own Quiz section (app/index.html), with its screen stood in for; api(url, body) answers its server calls.
 function quizPage(html, api) {
