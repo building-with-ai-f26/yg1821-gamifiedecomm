@@ -25,7 +25,7 @@ Neon Postgres (state rows app_row + log table app_log)    PostHog (analytics, fr
 | --- | --- |
 | `server.js` | HTTP server, routes, game rules, admin API, quiz generation and pools |
 | `lib/brands.js` | Seed data for the demo brands (GlowCart, Apple) |
-| `lib/games.js` | Instant-game engine (Spin Wheel, Scratch Card): weighted pick, average payout, settings checks, defaults, code-pool cleaning |
+| `lib/games.js` | Instant-game engine (Spin Wheel, Scratch Card): weighted pick, average payout, settings checks, defaults, reading pasted discount codes |
 | `lib/places.js` | Where client brands' Leagues are open (US and India, every state), the minimum age per country, and the age sum |
 | `lib/prizes.js` | Prize types (coupon, goodie), a goodie's progress, and the check that a reward isn't money |
 | `lib/quiz.js` | Quiz prompt (versions v1 and v2), output schema, category mix, question checks |
@@ -167,9 +167,9 @@ Rewards Shop previews points from joined live contests before each action. A zer
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/admin/games` | This brand's games: settings, average payout, coupon chance, odds, coins paid today, stats; code pools as counts only (never the codes) |
+| `GET /api/admin/games` | This brand's games: settings, average payout, coupon chance, odds, coins paid today, stats; discount-code lists as counts only (never the codes) |
 | `POST /api/admin/games` | `{ game, config }`: save a game's settings (checked by `validateGameConfig`); only games in the brand's library (404 otherwise) |
-| `POST /api/admin/codes` | `{ name, poolId?, codes }`: add the brand's own coupon codes to a pool (one per line; deduplicated; 5,000 per pool, 20 pools) |
+| `POST /api/admin/codes` | `{ name, poolId?, codes, replace? }`: add the brand's own discount codes to a list, one per line (any other line is refused with its number; no repeats across lists; 5,000 a list, 20 lists, 20,000 in all). `replace` swaps the codes nobody has yet. Winners waiting for a code get theirs first. A shop item (`POST /api/admin/shop`) or a coupon prize (`POST /api/admin/contest`) names its list with `pool` |
 | `GET /api/super/games`, `POST /api/super/games` | Game library (super admin): which brand has which game; `{ brandId, game, add }` adds a game (default settings, switched off) or removes it (stats kept) |
 
 ## 4. Game rules in code
@@ -195,7 +195,7 @@ Rewards Shop previews points from joined live contests before each action. A zer
 npm install
 cp .env.example .env        # fill in; keep DATABASE_URL and BREVO_API_KEY empty locally
 npm start                   # http://localhost:3000 and /admin
-npm test                    # 218 tests (174 app, 17 client brand, 11 private demo, 7 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
+npm test                    # 224 tests (174 app, 17 client brand, 11 private demo, 7 discount codes, 6 games, 9 study) on a throwaway database (no AI, no email; 2 need TEST_DATABASE_URL)
 npm run eval -- --prompt v2 # quiz eval, about $0.13 a run
 curl localhost:3000/api/health   # must say "storage":"file" before any local testing
 ```

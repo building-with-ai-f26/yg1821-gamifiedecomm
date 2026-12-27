@@ -846,7 +846,7 @@ function render() {
   // Wallet & coupons
   $("wbal").textContent = fmt(me ? me.coins : 0); $("wearn").textContent = "+" + fmt(me ? me.stats.coinsEarned : 0); $("wspent").textContent = "−" + fmt(me ? me.stats.coinsSpent : 0);
   $("hist").innerHTML = me && me.history.length ? `<table><tr><th>Activity</th><th>Coins</th></tr>${me.history.map((h) => `<tr><td>${esc(h.what)}</td><td class="${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : ""}${fmt(h.coins)}</td></tr>`).join("")}</table>` : '<span class="mut">No activity yet</span>';
-  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td>${c.goodie ? `<td>${goodieText(c.goodie)}</td>` : c.status === "used" ? '<td class="mut">Used</td>' : '<td class="up">Active</td>'}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop' + (D.brand.pilotSafe ? " or win a contest prize" : ", win a contest prize or win one in Games") + ' to get a coupon.</span>';
+  $("coupons").innerHTML = me && me.coupons.length ? `<table><tr><th>Code</th><th>Reward</th><th>Status</th></tr>${me.coupons.map((c) => `<tr><td>${c.waiting ? '<span class="mut">Coming soon</span>' : `<b>${esc(c.code)}</b>`}</td><td>${esc(c.name)}</td>${c.waiting ? `<td>${esc(D.brand.name)} is adding your code. It will show here.</td>` : c.goodie ? `<td>${goodieText(c.goodie)}</td>` : c.status === "used" ? '<td class="mut">Used</td>' : `<td class="up">${/^(CRX|WIN)-[0-9A-F]{6}$/.test(c.code) ? "Active" : "Use at checkout"}</td>`}</tr>`).join("")}</table>` : '<span class="mut">Redeem something in the Rewards Shop' + (D.brand.pilotSafe ? " or win a contest prize" : ", win a contest prize or win one in Games") + ' to get a coupon.</span>';
 }
 
 // ---------- My Profile (Build 5) ----------
@@ -865,7 +865,7 @@ function renderProfile() {
   const ended = Object.keys(me.joined).filter((id) => C(id) && C(id).status !== "live");
   const photos = Object.keys(me.done || {}).filter((k) => k.startsWith("photo:")).length;
   const acc = st.quizPlays ? Math.round((st.quizCorrect / Math.max(1, st.quizPlays * 5)) * 100) : null;
-  const activeCoupons = me.coupons.filter((c) => c.status !== "used").length;
+  const activeCoupons = me.coupons.filter((c) => c.status !== "used" && !c.waiting).length;
   const k = (l, v, sub) => `<div class="pkpi"><small>${l}</small><b>${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
   const row = (id) => { const c = C(id), j = me.joined[id]; return `<tr><td><b>${esc(c.name)}</b><br><small class="mut">${c.status === "live" ? `${timeLeft(c)} left` : "Ended"}</small></td><td>${fmt(j.points)}</td><td>${j.rank ? "#" + j.rank : "—"}</td><td><button class="btn ghost sm" onclick="openC('${id}','leaderboard')">Leaderboard</button></td></tr>`; };
   $("profilebody").innerHTML = `

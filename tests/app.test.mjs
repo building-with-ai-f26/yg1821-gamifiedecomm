@@ -2529,11 +2529,11 @@ test("instant games: not enough coins, daily coin budget, and a brand's own code
     // Too generous without the tick is refused.
     assert.match((await save({ ...original, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Big", kind: "coins", coins: 100, weight: 10 }] })).data.error, /On average/);
     // The brand's own codes: deduplicated, never shown back, handed out once each, then "try again".
-    assert.equal((await call("/api/admin/codes", { name: "Test codes", codes: "aaa111\nBBB222\nAAA111" }, alice, "apple")).status, 403, "admins only");
-    const up = await call("/api/admin/codes", { name: "Test codes", codes: "aaa111\nBBB222\nAAA111" }, admin, "apple");
+    assert.equal((await call("/api/admin/codes", { name: "Test codes", codes: "AAA111\nBBB222\naaa111" }, alice, "apple")).status, 403, "admins only");
+    const up = await call("/api/admin/codes", { name: "Test codes", codes: "AAA111\nBBB222\naaa111" }, admin, "apple");
     assert.equal(up.status, 200, JSON.stringify(up.data));
     assert.equal(up.data.added, 2);
-    assert.deepEqual(up.data.pools.find((p) => p.id === "test-codes"), { id: "test-codes", name: "Test codes", total: 2, given: 0, left: 2 });
+    assert.deepEqual(up.data.pools.find((p) => p.id === "test-codes"), { id: "test-codes", name: "Test codes", total: 2, given: 0, left: 2, promised: 0, free: 2, inShop: false, waiting: 0 });
     assert.ok(!JSON.stringify(up.data).includes("AAA111"), "codes never leave the server");
     assert.equal((await save({ ...original, cost: 1, daily: 50, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Gift", kind: "coupon", coupon: "Store gift", pool: "nope", weight: 1000 }] })).status, 400, "unknown pool");
     assert.equal((await save({ ...original, cost: 1, daily: 50, segments: [{ label: "Try again", kind: "none", weight: 1 }, { label: "Gift", kind: "coupon", coupon: "Store gift", pool: "test-codes", weight: 1000 }] })).status, 200);
@@ -3954,7 +3954,7 @@ test("data safety: names and admin text keep whole characters, never a NUL or ha
   await ok("/api/admin/shop", { name: "Sticker\u0000", emoji: CODER, category: "x".repeat(19) + "😀", cost: 10, stock: 5 });
   await ok("/api/admin/ad", { name: "a".repeat(59) + "😀", creative: { type: "card", emoji: CODER, headline: "h".repeat(59) + "😀", body: "b".repeat(159) + "😀", cta: "c".repeat(23) + "😀", url: "https://example.com/" } });
   await ok("/api/admin/contest", { name: "Cup\u0000 Final", desc: "x".repeat(199) + "😀", days: 7, prizes: [{ upTo: 1, coins: 10, note: "a" + "🏆".repeat(40), kind: "goodie" }], scoring: { rating: 3 } });
-  await ok("/api/admin/codes", { name: "p".repeat(39) + "😀", codes: "CODE-1 CODE-2 CODE-3" });
+  await ok("/api/admin/codes", { name: "p".repeat(39) + "😀", codes: "CODE-1\nCODE-2\nCODE-3" });
   await pass(other, brand);
   const st = await state(other, brand), ov = (await call("/api/admin/overview", null, admin, brand)).data;
   assert.ok(!hasBadText(st) && !hasBadText(ov), "nothing the player page or admin panel gets has a NUL or half a character");

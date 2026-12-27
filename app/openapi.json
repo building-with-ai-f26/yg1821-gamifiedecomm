@@ -181,7 +181,7 @@
     "/brand/purchases": {
       "post": {
         "summary": "Report an order line (once per orderId + productId)",
-        "description": "Level 1, required for purchase points. One call per paid order line. In pilot-safe mode (pilotSafe in GET /brand) it is recorded but earns no points (credited is empty). The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context, so for anyone else send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, game code-pool codes) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
+        "description": "Level 1, required to report purchases. One call per paid order line. In pilot-safe mode (pilotSafe in GET /brand) it is recorded but earns no points (credited is empty). The shopper is found by the first identifier present, with no fallback: playerId, else externalId, else email, only among your brand's players. externalId matches only your players whose externalId you set, with a sign-in link or POST /brand/shoppers/context, so for anyone else send email. couponCode takes only League CRX-/WIN- codes of your brand: any other code (your own discount codes, also ones pasted into League) answers 404 and the order line isn't recorded. Check and redeem League coupons first: one already used elsewhere still answers 200 here, with coupon.error. Your first live key (even one used only for sign-in) switches off tap-to-claim purchases and referrals in the League app.",
         "requestBody": {
           "required": true,
           "content": {
@@ -215,7 +215,7 @@
                   },
                   "couponCode": {
                     "type": "string",
-                    "description": "A League coupon of your brand (CRX- or WIN- code) used on this order. Only League codes: any other code (your own discount codes, game code-pool codes) makes the whole call 404 and the order line isn't recorded, so leave couponCode out for those. A League coupon already used on another order still answers 200, with coupon.error: check and redeem it at checkout first"
+                    "description": "A League coupon of your brand (CRX- or WIN- code) used on this order. Only League codes: any other code (your own discount codes, also ones pasted into League) makes the whole call 404 and the order line isn't recorded, so leave couponCode out for those. A League coupon already used on another order still answers 200, with coupon.error: check and redeem it at checkout first"
                   }
                 },
                 "required": [

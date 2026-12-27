@@ -1,7 +1,7 @@
 // Unit tests for the instant-game engine (lib/games.js). No server, no database. Run with npm test.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "../lib/games.js";
+import { pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames } from "../lib/games.js";
 
 const segs = [{ weight: 1 }, { weight: 3 }, { weight: 6 }];
 
@@ -63,10 +63,6 @@ test("validateGameConfig cleans what it keeps", () => {
   assert.equal(config.segments[1].stock, null, "empty stock = unlimited");
   assert.deepEqual(config.segments.at(-1), { label: "Mug", kind: "coupon", weight: 1, stock: 5, coins: 0, coupon: "Free mug", pool: "mugs" });
   assert.equal(config.injected, undefined);
-});
-
-test("cleanCodes keeps valid codes once, upper-cased, and skips ones the pool already has", () => {
-  assert.deepEqual(cleanCodes("save10, save10\nSAVE20 x  bad code! ab GOOD_1;GOOD-2", ["SAVE20"]), ["SAVE10", "BAD", "GOOD_1", "GOOD-2"]); // "x", "ab" (too short) and "code!" are skipped
 });
 
 test("validateGameConfig never keeps a NUL or half a character in prize text (the database refuses them)", () => {

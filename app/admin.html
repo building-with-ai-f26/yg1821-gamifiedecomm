@@ -86,6 +86,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 
 <section class="screen on" id="s-overview">
  <h1>📊 Overview</h1><p class="mut">How shoppers are engaging with your contests and Rewards Shop.</p>
+ <div class="card" id="codenote" role="note" hidden></div>
  <div class="kpis" id="kpis"></div>
  <h2>Contests</h2><div class="card" id="ov-contests"></div>
  <h2>Recent activity</h2><div class="card" id="ov-events"></div>
@@ -101,6 +102,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div class="row"><div><h1>🎁 Rewards Shop</h1><p class="mut">Products and perks shoppers can redeem with coins.</p></div><button class="btn" onclick="editItem()">+ Add item</button></div>
  <div id="itemform"></div>
  <div class="card" id="shoptable"></div>
+ <div class="card" id="codesbox"></div>
 </section>
 
 <section class="screen" id="s-games">
@@ -236,7 +238,7 @@ function renderGamesAdmin() {
   if (O.brand.pilotSafe) { $("gamesadmin").innerHTML = `<div class="card"><b>Games are off for this brand.</b><p class="mut">${SAFE_NOTE}</p></div>`; return; }
   if (!ids.length) { $("gamesadmin").innerHTML = '<div class="card"><b>No games yet.</b><p class="mut">Credexon adds games to your brand from its game library. Ask your Credexon contact to add Spin Wheel or Scratch Card.</p></div>'; return; }
   const num = (id, k, v, w = 80) => `<input type="number" min="0" style="width:${w}px" value="${esc(v ?? "")}" oninput="setG('${id}','${k}',this.value===''?'':Number(this.value))">`;
-  const poolOpts = (sel) => `<option value="">Make a WIN- code</option>${GM.pools.map((p) => `<option value="${esc(p.id)}"${sel === p.id ? " selected" : ""}>${esc(p.name)} (${p.left} left)</option>`).join("")}`;
+  const poolOpts = (sel) => `<option value="">Make a WIN- code</option>${GM.pools.map((p) => `<option value="${esc(p.id)}"${sel === p.id ? " selected" : ""}>${esc(p.name)} (${Math.max(0, p.free)} free)</option>`).join("")}`;
   $("gamesadmin").innerHTML = ids.map((id) => {
     const g = GM.games[id], st = g.stats;
     return `<div class="card"><div class="row"><h2 style="margin:0">${gameName(id)}</h2><span class="pill ${g.on ? "live" : "ended"}">${g.on ? "On for players" : "Off"}</span></div>
@@ -258,25 +260,42 @@ function renderGamesAdmin() {
      <p id="gsum-${id}" style="margin:10px 0"></p>
      <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn ghost" onclick="addSeg('${id}')" ${g.segments.length >= 12 ? "disabled" : ""}>+ Add prize</button><button class="btn" onclick="saveGame('${id}')">Save ${gameName(id).slice(3)}</button></div>
      <p class="note">Players see each prize's chance (weight ÷ all weights). Every ${id === "spin" ? "wheel" : "card"} needs at least one "Try again". 2 to 12 prizes.</p></div>`;
-  }).join("") + `<div class="card"><h2 style="margin-top:0">🏷️ Your coupon codes</h2>
-    <p class="mut">Paste codes from your store (one per line) so game coupons work at your checkout. Each code is given out once. Without a pool, a game coupon gets a Credexon <b>WIN-</b> code you can check with the API.</p>
-    ${GM.pools.length ? `<table><tr><th>Pool</th><th>Codes</th><th>Given out</th><th>Left</th></tr>${GM.pools.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td>${fmt(p.total)}</td><td>${fmt(p.given)}</td><td class="${p.left ? "" : "down"}">${fmt(p.left)}</td></tr>`).join("")}</table>` : '<p class="mut">No code pools yet.</p>'}
-    <div class="row" style="justify-content:flex-start;gap:10px;align-items:flex-start;margin-top:10px;flex-wrap:wrap"><label>Pool name<br><input id="cp-name" maxlength="40" placeholder="e.g. Free shipping codes" list="cp-list"></label>
-     <datalist id="cp-list">${GM.pools.map((p) => `<option value="${esc(p.name)}">`).join("")}</datalist>
-     <label>Codes<br><textarea id="cp-codes" rows="4" style="width:260px" placeholder="SHIP-0001&#10;SHIP-0002"></textarea></label>
-     <button class="btn" style="margin-top:18px" onclick="addCodes()">Add codes</button></div>
-    <p class="note">Up to 5,000 codes per pool and 20 pools. Codes are never shown back here or to anyone but the player who wins one.</p></div>`;
+  }).join("") + `<p class="note">A coupon can give your own discount codes: add them under <a href="#" style="color:var(--gold)" onclick="go('shop');return false">Rewards Shop</a>. Without a list, it gets a Credexon <b>WIN-</b> code.</p>`;
   ids.forEach(gameSummary);
 }
 async function saveGame(id) {
   const { name, avgPayout, couponChance, odds, paidToday, stats, ...config } = GM.games[id];
   try { GM = await api("/api/admin/games", { game: id, config }); renderGamesAdmin(); toast("Saved"); } catch (e) { toast(e.message, true); }
 }
-async function addCodes() {
-  const name = $("cp-name").value.trim(), pool = GM.pools.find((p) => p.name === name);
-  try { const r = await api("/api/admin/codes", { name, poolId: pool?.id, codes: $("cp-codes").value }); const keep = GM.games; GM = { ...r, games: Object.fromEntries(Object.entries(r.games).map(([k, v]) => [k, keep[k] ? { ...keep[k], stats: v.stats, paidToday: v.paidToday } : v])) }; renderGamesAdmin(); toast(`${r.added} code${r.added === 1 ? "" : "s"} added`); }
-  catch (e) { toast(e.message, true); }
+
+// ---------- Your own discount codes (Rewards Shop): pasted in, given once each; never shown back ----------
+const LEAGUE_NOTE = () => O.brand.storeConnected ? "" : "A League code (CRX- or WIN-) works at your checkout only if your store checks it with our API, or your team accepts it by hand.";
+const codeOpts = (sel, first) => `<option value="">${first}</option>${O.codeLists.map((p) => `<option value="${esc(p.id)}"${sel === p.id ? " selected" : ""}>${esc(p.name)} (${fmt(Math.max(0, p.free))} free)</option>`).join("")}`;
+function codesBox() {
+  const L = O.codeLists;
+  return `<h2 style="margin-top:0">🏷️ Your own discount codes</h2>
+    <p class="mut">Make single-use codes in your store, paste them here, then pick the list on a shop item or on a contest's coupon prize. Each code goes to one player and works at your checkout like any other code of yours. Use codes that stay valid for some weeks after the contest ends. No prepaid or cash cards.</p>
+    ${L.length ? `<div style="overflow-x:auto"><table><tr><th>List</th><th>Added</th><th>Given out</th><th>Kept for contest prizes</th><th>Free</th></tr>${L.map((p) => `<tr><td><b>${esc(p.name)}</b>${p.waiting ? `<br><small class="down">${p.waiting} winner${p.waiting === 1 ? "" : "s"} waiting for a code</small>` : ""}</td><td>${fmt(p.total)}</td><td>${fmt(p.given)}</td><td>${fmt(p.promised)}</td><td class="${p.free > 0 ? "" : "down"}">${fmt(p.free)}</td></tr>`).join("")}</table></div>` : '<p class="mut">No codes yet.</p>'}
+    <div class="row" style="justify-content:flex-start;gap:10px;align-items:flex-start;margin-top:10px;flex-wrap:wrap"><label>List name<br><input id="cp-name" maxlength="40" placeholder="e.g. 20% off codes" list="cp-list"></label>
+     <datalist id="cp-list">${L.map((p) => `<option value="${esc(p.name)}">`).join("")}</datalist>
+     <label>Codes, one per line<br><textarea id="cp-codes" class="ph-no-capture" rows="4" style="width:260px" placeholder="SAVE20-7K2Q&#10;SAVE20-9XHB"></textarea></label>
+     <div style="margin-top:18px"><button class="btn" onclick="addCodes()">Add codes</button><br><label style="display:block;margin-top:8px"><input type="checkbox" id="cp-replace"> Replace this list's unused codes</label></div></div>
+    <p class="note">Up to 5,000 codes a list. To add more to a list, use its name again. Tick "Replace" when codes have expired or were pasted by mistake: codes players already have stay theirs. Codes are never shown back here; once a player has one, you see its first and last characters. We can't see when your own codes are used: your store shows that.</p>`;
 }
+async function addCodes() {
+  const name = $("cp-name").value.trim(), list = O.codeLists.find((p) => p.name === name), lines = $("cp-codes").value.split("\n").map((x) => x.trim()).filter((x, i) => x && !(i === 0 && /^"?(discount |coupon |promo )?codes?"?$/i.test(x))), replace = $("cp-replace").checked;
+  if (!name || !lines.length) return toast("Give the list a name and paste your codes", true);
+  if (!confirm(`${replace && list ? `Swap the ${fmt(list.left)} unused codes of` : "Add"} ${replace && list ? `"${name}" for these ${fmt(lines.length)}` : `${fmt(lines.length)} code${lines.length === 1 ? "" : "s"} to "${name}"`}?\n\nFirst: ${lines[0]}\nLast: ${lines.at(-1)}\n\nEach code must already work once in your store.`)) return;
+  try {
+    const r = await api("/api/admin/codes", { name, poolId: list?.id, codes: $("cp-codes").value, replace });
+    $("cp-codes").value = "";
+    await refresh();
+    toast(`${fmt(r.added)} added${r.removed ? `, ${fmt(r.removed)} unused removed` : ""}${r.repeats ? `, ${fmt(r.repeats)} skipped (already added)` : ""}${r.sent ? `. ${r.sent} waiting winner${r.sent === 1 ? "" : "s"} got theirs` : ""}`);
+  } catch (e) { toast(e.message, true); }
+}
+// What needs codes now, shown on Overview: a waiting winner, or a shop list that has run out or is about to.
+const codeWarnings = () => O.codeLists.flatMap((p) => p.waiting ? [`${p.waiting} contest winner${p.waiting === 1 ? " is" : "s are"} waiting for a code from <b>${esc(p.name)}</b>. Add codes and they get them at once.`]
+  : p.inShop && (p.free <= 0 || (p.free <= 10 && p.given)) ? [`<b>${esc(p.name)}</b>: ${p.free > 0 ? `only ${p.free} left` : "none left, so it shows as sold out"} in the Rewards Shop.`] : []);
 
 // ---------- Ads (Build 5, simulated network + brand's own ads) ----------
 let editingAd = null;
@@ -448,7 +467,7 @@ const EVENT_TEXT = {
   ad_served: (e) => `${e.user} was shown an ad`, ad_clicked: (e) => `${e.user} clicked an ad`, ad_completed: (e) => `${e.user} watched an ad to the end${e.credited ? ` (+pts in ${e.credited} contests)` : ""}`,
   ad_launched: (e) => `Ad campaign launched: ${e.name}`, ad_updated: (e) => `Ad campaign updated: ${e.name}`, ad_paused: (e) => `Ad campaign paused: ${e.name}`, ad_active: (e) => `Ad campaign resumed: ${e.name}`,
   game_played: (e) => `${e.user} played ${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} (${e.cost} coins): ${e.kind === "coins" ? `won ${e.coins} coin${e.coins === 1 ? "" : "s"}` : e.kind === "coupon" ? `won ${e.prize}` : "try again"}`,
-  game_settings: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} settings saved (${e.on ? "on" : "off"})`, codes_added: (e) => `${e.count} coupon codes added to pool "${e.pool}"`,
+  game_settings: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} settings saved (${e.on ? "on" : "off"})`, codes_added: (e) => `${e.count} discount codes added to "${e.pool}"${e.removed ? `, ${e.removed} unused ones removed` : ""}${e.sent ? `; ${e.sent} waiting winner${e.sent === 1 ? "" : "s"} got theirs` : ""}`,
   game_added: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} added to the brand's games`, game_removed: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} removed from the brand's games`,
   coupon_used: (e) => `Coupon ${e.code} marked used`, coupon_issued: (e) => `Coupon ${e.code} set back to issued`,
 };
@@ -537,7 +556,7 @@ function downloadCsv(csv, name) {
 
 // ---------- Winners (Dec 26): what each winner won and, for goodies, how far sending it has got ----------
 let WN = null;
-const WIN_KIND = { goodie: "🎁 Goodie", coupon: "🎟️ Coupon" }, WIN_STATUS = { paid: "Paid", issued: "Coupon given", used: "Coupon used" };
+const WIN_KIND = { goodie: "🎁 Goodie", coupon: "🎟️ Coupon" }, WIN_STATUS = { paid: "Paid", issued: "Coupon given", used: "Coupon used", waiting: "⚠️ Needs a code" };
 const winPrize = (w) => [w.coins ? `${fmt(w.coins)} coins` : "", w.reward].filter(Boolean).join(" + ");
 const winStatus = (w) => WIN_STATUS[w.status] || WN.statuses[w.status] || w.status;
 async function loadWinners() {
@@ -595,8 +614,8 @@ function renderReports() {
     const total = Object.values(c.tally).reduce((s, t) => s + t.points, 0);
     return `<tr><td><b>${esc(c.name)}</b> <span class="pill ${c.status}">${c.status}</span></td>${kinds.map((x) => { const t = c.tally[x]; return `<td>${t ? `${fmt(t.points)} pts<br><small class="mut">${fmt(t.count)}×</small>` : '<span class="mut">—</span>'}</td>`; }).join("")}<td><b>${fmt(total)}</b></td></tr>`; }).join("")}</table><small class="mut">Points given in each contest by action (count = times credited). One review in 3 joined contests counts once in each.</small>` : '<p class="mut">No points earned yet.</p>';
   $("rp-winners").innerHTML = R.winners.length ? `<table><tr><th>Contest</th><th>Ended</th><th>Winners paid</th></tr>${R.winners.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td>${c.endedAt ? when(c.endedAt) : "—"}</td><td>${c.winners.length ? c.winners.map((w) => `#${w.rank} ${esc(w.name)}: ${[w.coins ? fmt(w.coins) + " coins" : "", esc(w.note || "")].filter(Boolean).join(" + ")}`).join("<br>") : '<span class="mut">No real players won</span>'}</td></tr>`).join("")}</table>` : '<p class="mut">No contest has ended yet.</p>';
-  $("rp-coupon-totals").textContent = `${R.couponTotals.issued} issued · ${R.couponTotals.used} used`;
-  $("rp-coupons").innerHTML = R.coupons.length ? `<table><tr><th>Code</th><th>Item</th><th>Coins</th><th>Player</th><th>Issued</th><th>Status</th><th></th></tr>${R.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${esc(c.item)}</td><td>${c.cost == null ? "—" : fmt(c.cost)}</td><td>${esc(c.player)}<br><small class="mut">${esc(c.email)}</small></td><td>${when(c.t)}</td><td>${c.status === "used" ? `<span class="pill live">used</span><br><small class="mut">${c.usedAt ? when(c.usedAt) : ""}</small>` : '<span class="pill">issued</span>'}</td><td><button class="btn ghost" style="padding:5px 9px" onclick="setCoupon('${esc(c.code)}','${c.status === "used" ? "issued" : "used"}')">${c.status === "used" ? "Undo" : "Mark used"}</button></td></tr>`).join("")}</table>` : '<p class="mut">No coupons yet. Players get one when they redeem coins in the Rewards Shop.</p>';
+  $("rp-coupon-totals").textContent = `${R.couponTotals.issued} issued · ${R.couponTotals.used} used${R.couponTotals.own ? ` · ${R.couponTotals.own} are your own codes: your store shows which were used` : ""}`;
+  $("rp-coupons").innerHTML = R.coupons.length ? `<table><tr><th>Code</th><th>Item</th><th>Coins</th><th>Player</th><th>Issued</th><th>Status</th><th></th></tr>${R.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${esc(c.item)}</td><td>${c.cost == null ? "—" : fmt(c.cost)}</td><td>${esc(c.player)}<br><small class="mut">${esc(c.email)}</small></td><td>${when(c.t)}</td><td>${c.status === "used" ? `<span class="pill live">used</span><br><small class="mut">${c.usedAt ? when(c.usedAt) : ""}</small>` : '<span class="pill">issued</span>'}</td><td>${c.own ? "" : `<button class="btn ghost" style="padding:5px 9px" onclick="setCoupon('${esc(c.code)}','${c.status === "used" ? "issued" : "used"}')">${c.status === "used" ? "Undo" : "Mark used"}</button>`}</td></tr>`).join("")}</table>` : '<p class="mut">No coupons yet. Players get one when they redeem coins in the Rewards Shop.</p>';
 }
 async function setCoupon(code, status) {
   try { await api("/api/admin/coupon", { code, status }); toast(status === "used" ? "Coupon marked used" : "Coupon set back to issued"); await refresh(); }
@@ -625,7 +644,11 @@ function render() {
   $("contestform").innerHTML = editingContest ? contestForm(editingContest) : "";
 
   // Shop
-  $("shoptable").innerHTML = `<table><tr><th></th><th>Item</th><th>Category</th><th>Cost</th><th>Stock</th><th></th></tr>${O.shop.map((i) => `<tr><td style="font-size:22px">${esc(i.emoji)}</td><td><b>${esc(i.name)}</b>${i.grantsPass ? ` <span class="pill">grants VIP pass${O.brand.pilotSafe ? " · hidden" : ""}</span>` : ""}</td><td>${esc(i.category)}</td><td class="price">🪙 ${fmt(i.cost)}</td><td>${i.stock}</td><td style="white-space:nowrap"><button class="btn ghost" onclick="editItem('${i.id}')">Edit</button> <button class="btn danger" onclick="deleteItem('${i.id}')">Remove</button></td></tr>`).join("")}</table>`;
+  const warn = codeWarnings();
+  $("codenote").hidden = !warn.length; $("codenote").innerHTML = `⚠️ ${warn.join("<br>⚠️ ")} <button class="btn ghost sm" onclick="go('shop')">Add codes</button>`;
+  $("codesbox").hidden = O.brand.privateDemo;
+  if (!$("cp-codes")?.value) $("codesbox").innerHTML = codesBox(); // not while codes are typed in: redrawing would lose them
+  $("shoptable").innerHTML = `<table><tr><th></th><th>Item</th><th>Category</th><th>Cost</th><th>Stock</th><th></th></tr>${O.shop.map((i) => `<tr><td style="font-size:22px">${esc(i.emoji)}</td><td><b>${esc(i.name)}</b>${i.grantsPass ? ` <span class="pill">grants VIP pass${O.brand.pilotSafe ? " · hidden" : ""}</span>` : ""}</td><td>${esc(i.category)}</td><td class="price">🪙 ${fmt(i.cost)}</td><td>${i.pool ? `${fmt(i.free)}<br><small class="mut">your codes</small>` : fmt(i.stock)}</td><td style="white-space:nowrap"><button class="btn ghost" onclick="editItem('${i.id}')">Edit</button> <button class="btn danger" onclick="deleteItem('${i.id}')">Remove</button></td></tr>`).join("")}</table>`;
   $("itemform").innerHTML = editingItem ? itemForm(editingItem) : "";
 
   // Players
@@ -714,7 +737,8 @@ function contestForm(c) {
     <label>Max plays per player<input id="f-q-plays" type="number" min="1" max="20" value="${c.quiz.maxPlays}"></label></div></fieldset>
    <fieldset><legend>Prizes (paid by rank when the contest ends)</legend>
     <p class="mut" style="margin:0 0 8px">Each prize is coins, a reward, or both. A coupon is a code used at your store; a goodie is something you send (see Winners).${O.brand.demo ? "" : " Never cash, cash cards or money transfers."}</p>
-    ${prizes.map((p, i) => `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin-bottom:8px"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Reward (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" maxlength="60" placeholder="e.g. Gift hamper"></label><label>Reward type<select id="f-p-k-${i}"><option value="">${O.brand.demo ? "Not set" : "Choose…"}</option>${[["coupon", "Coupon"], ["goodie", "Goodie"]].map(([v, l]) => `<option value="${v}"${p.kind === v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>`).join("")}
+    ${prizes.map((p, i) => `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin-bottom:8px"><label>Ranks up to #<input id="f-p-up-${i}" type="number" min="1" value="${p.upTo}"></label><label>Coins each<input id="f-p-c-${i}" type="number" min="0" value="${p.coins}"></label><label>Reward (optional)<input id="f-p-n-${i}" value="${esc(p.note || "")}" maxlength="60" placeholder="e.g. Gift hamper"></label><label>Reward type<select id="f-p-k-${i}"><option value="">${O.brand.demo ? "Not set" : "Choose…"}</option>${[["coupon", "Coupon"], ["goodie", "Goodie"]].map(([v, l]) => `<option value="${v}"${p.kind === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>${O.codeLists.length ? `<label>Coupon code<select id="f-p-l-${i}">${codeOpts(p.pool, "League code (WIN-…)")}</select></label>` : `<input type="hidden" id="f-p-l-${i}">`}</div>`).join("")}
+    <p class="mut" style="margin:0">${LEAGUE_NOTE()} ${O.codeLists.length ? "Your own codes are kept for the winners from the moment the contest is live." : "To give your own discount codes, add them in Rewards Shop first."}</p>
    </fieldset>
    <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn">${isNew ? "Launch contest" : "Save changes"}</button><button type="button" class="btn ghost" onclick="closeContestForm()">Cancel</button></div>
   </form></div>`;
@@ -734,8 +758,9 @@ async function saveContest(ev) {
     entry: { type: v("f-entry"), fee: v("f-fee") },
     scoring: Object.fromEntries(Object.keys(O.actions).map((k) => [k, v("f-s-" + k)])),
     quiz: { enabled: $("f-q-on").checked, topic: v("f-q-topic"), difficulty: v("f-q-diff"), questions: v("f-q-n"), maxPlays: v("f-q-plays") },
-    prizes: [0, 1, 2, 3, 4].map((i) => ({ upTo: v("f-p-up-" + i), coins: v("f-p-c-" + i), note: v("f-p-n-" + i), kind: v("f-p-k-" + i) })).filter((p) => p.upTo),
+    prizes: [0, 1, 2, 3, 4].map((i) => ({ upTo: v("f-p-up-" + i), coins: v("f-p-c-" + i), note: v("f-p-n-" + i), kind: v("f-p-k-" + i), pool: v("f-p-l-" + i) })).filter((p) => p.upTo),
   };
+  Object.assign(editingContest, body); // kept if it is refused: adding codes in Rewards Shop redraws this form
   try { await api("/api/admin/contest", body); toast(body.id ? "Contest updated" : "Contest launched — it's live in the player app"); closeContestForm(true); } catch (e) { toast(e.message, true); }
 }
 async function endContest(id) {
@@ -751,13 +776,15 @@ function itemForm(i) {
    <label>Category<input id="i-cat" value="${esc(i.category)}" list="cats"></label><datalist id="cats"><option>Products</option><option>Coupons</option><option>Experiences</option><option>Passes</option></datalist>
    <label>Emoji<input id="i-emoji" value="${esc(i.emoji)}" maxlength="4"></label>
    <label>Cost (coins)<input id="i-cost" type="number" min="1" value="${i.cost}"></label>
-   <label>Stock<input id="i-stock" type="number" min="0" value="${i.stock}"></label>
+   <label>Stock<input id="i-stock" type="number" min="0" value="${i.stock}" ${i.pool ? "disabled" : ""}></label>
+   ${O.codeLists.length ? `<label>Code the shopper gets<select id="i-pool" onchange="$('i-stock').disabled=Boolean(this.value)">${codeOpts(i.pool, "A League code (CRX-…)")}</select></label>` : '<input type="hidden" id="i-pool">'}
    ${O.brand.pilotSafe ? '<input type="hidden" id="i-pass">' : `<label><input id="i-pass" type="checkbox" ${i.grantsPass ? "checked" : ""}>Grants VIP contest pass</label>`}</div>
+   <p class="mut" style="margin:8px 0 0">${LEAGUE_NOTE()}${O.codeLists.length ? "" : " To give your own discount codes, add them in the box below first."}</p>
    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">${i.id ? "Save" : "Add to shop"}</button><button type="button" class="btn ghost" onclick="editingItem=null;render()">Cancel</button></div></form></div>`;
 }
 async function saveItem(ev) {
   ev.preventDefault();
-  const body = { id: editingItem.id, name: $("i-name").value, category: $("i-cat").value, emoji: $("i-emoji").value, cost: $("i-cost").value, stock: $("i-stock").value, grantsPass: Boolean($("i-pass").checked) };
+  const body = { id: editingItem.id, name: $("i-name").value, category: $("i-cat").value, emoji: $("i-emoji").value, cost: $("i-cost").value, stock: $("i-stock").value, pool: $("i-pool").value, grantsPass: Boolean($("i-pass").checked) };
   try { await api("/api/admin/shop", body); toast(body.id ? "Item saved" : "Item added to the Rewards Shop"); editingItem = null; refresh(); } catch (e) { toast(e.message, true); }
 }
 async function deleteItem(id) {

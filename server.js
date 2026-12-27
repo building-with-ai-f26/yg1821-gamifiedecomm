@@ -20,7 +20,7 @@ import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
 import { PRIZE_KINDS, GOODIE_STATUSES, prizeKind, isMoney } from "./lib/prizes.js";
 import { COUNTRIES, OTHER, readPlace, placeName, placeZone, minAge, isOpen, excludableName, ageOn } from "./lib/places.js";
-import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, cleanCodes } from "./lib/games.js";
+import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, readCodes, LEAGUE_CODE } from "./lib/games.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.join(ROOT, "app");
@@ -603,7 +603,9 @@ const actionsFor = (B) => isPilotSafe(B) ? Object.fromEntries(Object.entries(ACT
 const scoringFor = (B, scoring) => isPilotSafe(B) ? { ...scoring, ...Object.fromEntries(PILOT_OFF.map((k) => [k, 0])) } : scoring;
 const scoringOf = (c) => scoringFor(brandOf(c), c.scoring); // what the contest really scores now: use this, not c.scoring
 const adAllowed = (B, ad) => !(isPilotSafe(B) && ad.source === "network");
-const shopFor = (B) => isPilotSafe(B) ? B.shop.filter((i) => !i.grantsPass) : B.shop;
+// What players see. An item that gives the brand's own codes has as many in stock as codes are free; which list isn't sent.
+const shopFor = (B) => B.shop.filter((i) => !(isPilotSafe(B) && i.grantsPass)).map(({ pool, ...i }) => (pool ? { ...i, stock: stockOf(B, { ...i, pool }) } : i));
+const prizesOf = (c) => c.prizes.map(({ pool, ...p }) => p);
 // ---- Age and place check at client brands (pilot batch 2, Dec 26; lib/places.js has the ages and places) ----
 // A client brand is any brand that isn't one of our demos, whether or not pilot-safe mode is on. A shopper answers once per
 // brand: date of birth, country, state. Until then nothing opens there: no wallet, no welcome coins, no player.registered
@@ -1048,13 +1050,16 @@ function endContest(c, how = "manual") {
     markUser(u);
     const coins = p.prize.coins || 0, note = prizeNote(p.prize.note), kind = prizeKind({ note, kind: p.prize.kind });
     // A reward prize (e.g. "20% off coupon", "Free AirPods") lands in My Coupons with a code to use at the brand's store.
-    const code = note ? newCouponCode(brandOf(c), "WIN") : null;
-    if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued", ...(p.prize.kind === "goodie" ? { goodie: { status: "to_send", sentAt: null } } : {}) }); // only when the brand said so: a guess (demo brands, older prizes) stays a code for the store
+    // With a code list on the prize it is one of the brand's own codes. Codes are kept for a live contest's prizes, so the
+    // list shouldn't be empty here; if it is, the coupon says the code is coming and giveWaiting() fills it in.
+    const own = note && c.prizes.find((x) => p.rank <= x.upTo)?.pool;
+    const code = !note ? null : own ? takeCode(brandOf(c), own) : newCouponCode(brandOf(c), "WIN"), waiting = Boolean(own) && !code;
+    if (note) W.coupons.unshift({ code, name: `${note} (#${p.rank} in ${c.name})`, prize: true, cost: 0, t: Date.now(), status: "issued", ...(waiting ? { waiting: c.id } : {}), ...(p.prize.kind === "goodie" ? { goodie: { status: "to_send", sentAt: null } } : {}) }); // only when the brand said so: a guess (demo brands, older prizes) stays a code for the store
     if (coins) moveCoins(u, brandOf(c), coins, "prize", `Prize: #${p.rank} in ${c.name}${note ? " " + note : ""}`, c.id);
     else W.history.unshift({ t: Date.now(), what: `Prize: #${p.rank} in ${c.name} ${note}`, coins: 0 });
     log("prize_paid", { user: u.key, contestId: c.id, rank: p.rank, coins, note, code, ...(kind ? { kind } : {}) });
     const at = u.checks?.[c.brandId]; // where they said they live, as it was when they won (client brands only)
-    paid.push({ name: publicName(u), rank: p.rank, coins, note, user: u.key, code, ...(kind ? { kind } : {}), ...(at?.country ? { place: { country: at.country, region: at.region } } : {}) });
+    paid.push({ name: publicName(u), rank: p.rank, coins, note, user: u.key, code, ...(waiting ? { waiting: own } : {}), ...(kind ? { kind } : {}), ...(at?.country ? { place: { country: at.country, region: at.region } } : {}) });
   }
   c.winners = paid; // kept on the contest so admin always sees who won, however old the contest
   touchBoard(c);
@@ -1208,6 +1213,50 @@ function couponsWithCode(B, code) {
   for (const u of brandPlayers(B)) for (const k of u.wallets[B.id].coupons) if (k.code === c) found.push({ u, k });
   return found;
 }
+// ---- The brand's own discount codes (B.codePools, added in admin → Rewards Shop) ----
+// Given by a shop item, a contest prize or a game prize that names the list (pool). The store's own checkout checks them, so
+// they aren't League codes: the client API and "Mark used" don't know them, and we can't see when one is used.
+const isOwnCode = (code) => Boolean(code) && !LEAGUE_CODE.test(code);
+// How a code is shown in admin: ours in full, the brand's own only by its ends (enough to find it in the store).
+const shownCode = (code) => { if (!isOwnCode(code)) return code || null; const n = code.length > 8 ? 3 : 1; return `${code.slice(0, n)}…${code.slice(-n)}`; };
+const poolOf = (B, id) => (Object.hasOwn(B.codePools || {}, String(id)) ? B.codePools[id] : null);
+// Codes a contest's prizes need from a list: one for each rank that wins one. prizes are sorted by upTo.
+const codesNeeded = (prizes, id) => prizes.reduce((n, p, i) => n + (p.pool === id ? p.upTo - (prizes[i - 1]?.upTo || 0) : 0), 0);
+// Codes nobody has got and no live contest is keeping for its winners. Below 0: a contest is short of codes.
+function freeCodes(B, id, except = null) {
+  const p = poolOf(B, id);
+  if (!p) return 0;
+  return p.codes.length - p.given - brandContests(B).filter((c) => c.status === "live" && c !== except).reduce((n, c) => n + codesNeeded(c.prizes, id), 0);
+}
+function stockOf(B, item) { return item.pool ? Math.max(0, freeCodes(B, item.pool)) : item.stock; }
+// The next code of a list, or null when it is empty. A code a player here already has is passed over: while two copies of the app
+// run (a deploy), one can save an older count of what was given.
+function takeCode(B, id) {
+  const p = poolOf(B, id);
+  while (p && p.given < p.codes.length) { const code = p.codes[p.given++]; if (!brandPlayers(B).some((u) => u.wallets[B.id].coupons.some((k) => k.code === code))) return code; }
+  return null;
+}
+// Winners whose contest ended while the list was empty get theirs as soon as codes are added. Returns how many did.
+function giveWaiting(B, id) {
+  let n = 0;
+  for (const c of brandContests(B)) for (const w of c.winners || []) {
+    const u = w.waiting === id ? db.users[w.user] : null, k = u?.wallets?.[B.id]?.coupons.find((x) => x.waiting === c.id);
+    if (!k) continue;
+    const code = takeCode(B, id);
+    if (!code) return n;
+    k.code = w.code = code; delete k.waiting; delete w.waiting;
+    markUser(u); n++;
+  }
+  return n;
+}
+// Counts only: the codes themselves never leave the server.
+function codeLists(B) {
+  return Object.entries(B.codePools || {}).map(([id, p]) => {
+    const left = p.codes.length - p.given, free = freeCodes(B, id);
+    return { id, name: p.name, total: p.codes.length, given: p.given, left, promised: left - free, free, inShop: B.shop.some((i) => i.pool === id),
+      waiting: brandContests(B).flatMap((c) => c.winners || []).filter((w) => w.waiting === id).length };
+  });
+}
 // A new Rewards Shop (CRX-) or prize (WIN-) code that no coupon at this brand has: the store's checkout knows only the
 // code, so it must lead to one player's coupon (B1-6).
 function newCouponCode(B, prefix) {
@@ -1226,7 +1275,7 @@ function findCoupon(B, code, orderId) {
   if (open.length > 1) fail(409, "This code belongs to more than one League coupon: don't apply it, and ask Credexon support");
   return open[0] || all[0];
 }
-const isCoupon = (k) => !k.goodie; // a goodie is sent, not used at checkout: counted under Winners, not with the coupons
+const isCoupon = (k) => !k.goodie && !k.waiting; // a goodie is sent, not used at checkout: counted under Winners, not with the coupons; a waiting coupon has no code yet
 // A goodie's code is only a reference for the brand and the winner: it is never valid at checkout.
 const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used" && !k.goodie, ...(k.goodie ? { kind: "goodie" } : {}), status: k.status || "issued", source: k.game ? "game" : k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
   issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
@@ -1259,7 +1308,7 @@ function brandShopper(B, b, order = ["playerId", "externalId", "email"]) {
   else { email = auth.normalizeEmail(b.email) || fail(400, "email must be a valid email address"); u = userByEmail(email); }
   return { u: u?.wallets?.[B.id] ? u : null, by, email };
 }
-const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: c.prizes, scoring: scoringOf(c), winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note, kind: prizeKind(w) })) : undefined });
+const apiContest = (c) => ({ id: c.id, name: c.name, status: c.status, startsAt: c.startsAt || null, endsAt: c.endsAt || null, players: realPlayers(c), prizes: prizesOf(c), scoring: scoringOf(c), winners: c.status === "ended" ? (c.winners || []).map((w) => ({ rank: w.rank, name: winnerName(w), coins: w.coins, reward: w.note, kind: prizeKind(w) })) : undefined });
 const v1Routes = {
   // externalId: the client's own id for this brand (vendor id), set by Credexon staff in /super; null when not set.
   "GET /api/v1/brand": (q, b, ctx) => ({ ...brandView(ctx.brand), externalId: ctx.brand.externalId || null, products: ctx.brand.products, contests: brandContests(ctx.brand).length }),
@@ -1449,7 +1498,7 @@ const routes = {
       maxActiveContests: MAX_ACTIVE_CONTESTS,
       model: MODEL,
       contests: brandContests(B).map((c) => ({
-        ...c, scoring: scoringOf(c), seedPlayers: undefined, tally: undefined, winners: c.winners?.map((w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
+        ...c, prizes: prizesOf(c), scoring: scoringOf(c), seedPlayers: undefined, tally: undefined, winners: c.winners?.map((w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note })), players: realPlayers(c), demoPlayers: c.seedPlayers.length, leaderboard: publicBoard(c, me),
       })),
       products: B.products.map((p) => {
         const s = statsOf(B, p.id);
@@ -1966,7 +2015,7 @@ const routes = {
     return { items };
   },
 
-  "POST /api/redeem": (_, b, ctx) => {
+  "POST /api/redeem": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
     refuseUnchecked(u, B, { walletOk: true }); // coins already earned can still be spent when a place closes
     const W = walletOf(u, B);
@@ -1978,15 +2027,17 @@ const routes = {
     if (bought) return { me: publicUser(u, B), code: bought.code, repeat: true };
     if (isPilotSafe(B) && item.grantsPass) fail(400, "Contest passes aren't available here: every contest is free to enter");
     if (item.grantsPass && W.hasVipPass) fail(400, "You already have a VIP pass: it isn't used up, so one is enough"); // B1-5
-    if (item.stock <= 0) fail(400, "Out of stock");
+    if (stockOf(B, item) <= 0) fail(400, "Out of stock");
     if (W.coins < item.cost) fail(400, `Need ${item.cost - W.coins} more coins`);
-    const code = newCouponCode(B, "CRX");
+    // Nothing waits between the checks above and here, so the last code goes to one player and the next gets "Out of stock".
+    const code = item.pool ? takeCode(B, item.pool) || fail(400, "Out of stock") : newCouponCode(B, "CRX");
     moveCoins(u, B, -item.cost, "redeem", `Redeemed: ${item.name}`, code);
-    item.stock--;
+    if (!item.pool) item.stock--;
     W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued", ...(requestId ? { requestId } : {}) });
     if (item.grantsPass) W.hasVipPass = true;
     log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, item: item.name, coins: item.cost, code });
-    save();
+    // A real store code is shown only once it is saved: after a crash the same code would otherwise go to the next shopper too.
+    if (item.pool) await save({ waitForWrite: true }).catch(() => {}); else save();
     return { me: publicUser(u, B), code };
   },
 };
@@ -2533,8 +2584,7 @@ function adminGames(B) {
     games: Object.fromEntries(Object.entries(B.games || {}).map(([id, g]) => [id, { ...g, name: GAMES[id], avgPayout: Math.round(expectedPayout(g) * 100) / 100,
       couponChance: Math.round(couponChance(g) * 1000) / 10, odds: odds(g), paidToday: B.gameDay?.day === today ? B.gameDay.coins[id] || 0 : 0,
       stats: B.gameStats?.[id] || { plays: 0, coinsIn: 0, coinsOut: 0, coupons: 0 } }])),
-    // Counts only: the codes themselves never leave the server.
-    pools: Object.entries(B.codePools || {}).map(([id, p]) => ({ id, name: p.name, total: p.codes.length, given: p.given, left: p.codes.length - p.given })),
+    pools: codeLists(B),
   };
 }
 const slugOf = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30);
@@ -2572,12 +2622,13 @@ Object.assign(routes, {
     moveCoins(u, B, -g.cost, "game_cost", `${GAMES[id]} play`);
     W.games[id] = played + 1;
     if (B.gameDay?.day !== today) B.gameDay = { day: today, coins: {} };
-    const paidToday = B.gameDay.coins[id] || 0, pools = B.codePools || {};
+    const paidToday = B.gameDay.coins[id] || 0;
     // A prize that is out of stock, over today's coin budget or out of codes can't be won now: it becomes "try again".
     const canWin = (s) => s.kind === "none" || ((s.stock === null || s.stock > 0) &&
-      (s.kind === "coins" ? paidToday + s.coins <= g.budget : !s.pool || (pools[s.pool] && pools[s.pool].given < pools[s.pool].codes.length)));
+      (s.kind === "coins" ? paidToday + s.coins <= g.budget : !s.pool || freeCodes(B, s.pool) > 0));
     let index = pickSegment(g.segments);
-    if (!canWin(g.segments[index])) index = g.segments.findIndex((s) => s.kind === "none");
+    const own = g.segments[index].pool && canWin(g.segments[index]) ? takeCode(B, g.segments[index].pool) : null;
+    if (g.segments[index].pool ? !own : !canWin(g.segments[index])) index = g.segments.findIndex((s) => s.kind === "none");
     const seg = g.segments[index];
     const st = ((B.gameStats ??= {})[id] ??= { plays: 0, coinsIn: 0, coinsOut: 0, coupons: 0 });
     st.plays++; st.coinsIn += g.cost;
@@ -2587,8 +2638,7 @@ Object.assign(routes, {
       moveCoins(u, B, seg.coins, "game_win", `Won ${seg.coins} coins on ${GAMES[id]}`);
       B.gameDay.coins[id] = paidToday + seg.coins; st.coinsOut += seg.coins;
     } else if (seg.kind === "coupon") {
-      const pool = seg.pool && pools[seg.pool];
-      code = pool ? pool.codes[pool.given++] : newCouponCode(B, "WIN");
+      code = own || newCouponCode(B, "WIN");
       W.coupons.unshift({ code, name: seg.coupon, game: id, cost: 0, t: Date.now(), status: "issued" });
       st.coupons++;
     }
@@ -2613,21 +2663,30 @@ Object.assign(routes, {
     save();
     return adminGames(B);
   },
-  // The brand's own coupon codes for game prizes: pasted in, one per line. Up to 20 pools of 5,000 codes each.
+  // The brand's own discount codes, pasted in one per line: for Rewards Shop items, contest prizes and game prizes. Up to 20
+  // lists of 5,000 codes, 20,000 in all: they sit in the brand's row, which is written again with every redemption.
+  // replace: the codes nobody has yet are swapped for the new ones (a wrong paste, or codes that ran out in the store).
   "POST /api/admin/codes": (_, b, ctx) => {
     const B = ctx.brand, name = cleanText(String(b.name || "").trim(), 40);
-    const id = slugOf(b.poolId || name) || fail(400, "Give the code pool a name");
-    B.codePools ??= {};
-    if (!Object.hasOwn(B.codePools, id) && Object.keys(B.codePools).length >= 20) fail(400, "A brand can have up to 20 code pools");
-    const pool = Object.hasOwn(B.codePools, id) ? B.codePools[id] : { name: name || id, codes: [], given: 0 };
-    const add = cleanCodes(b.codes, pool.codes);
-    if (!add.length) fail(400, "No new codes found. Paste one code per line (3 to 40 letters, digits, - or _).");
-    if (pool.codes.length + add.length > 5000) fail(400, `A pool holds up to 5,000 codes; this one already has ${pool.codes.length}`);
-    pool.codes.push(...add);
-    B.codePools[id] = pool;
-    log("codes_added", { brandId: B.id, pool: id, count: add.length, by: ctx.user.key });
+    refusePrivateDemo(B, "real discount codes: anyone with its link could take them");
+    const id = slugOf(b.poolId || name) || fail(400, "Give the code list a name with English letters or numbers");
+    const known = poolOf(B, id), others = Object.entries(B.codePools || {}).filter(([x]) => x !== id).flatMap(([, p]) => p.codes);
+    if (!known && Object.keys(B.codePools || {}).length >= 20) fail(400, "A brand can have up to 20 code lists");
+    if (known && !b.poolId && known.name !== name) fail(400, `That name is too close to "${known.name}". Pick a different one.`); // "$20 off" and "20% off" make the same id: never mix their codes
+    const keep = known ? (b.replace ? known.codes.slice(0, known.given) : known.codes) : [];
+    const { codes: add, repeats, error } = readCodes(b.codes, [...others, ...keep]);
+    if (error) fail(400, error);
+    if (!add.length) fail(400, repeats ? "You have already added all of these codes" : "No codes found. Paste one code per line.");
+    if (keep.length + add.length > 5000) fail(400, `A code list holds up to 5,000 codes; this one ${b.replace ? "would have" : "already has"} ${b.replace ? keep.length + add.length : keep.length}`);
+    if (others.length + keep.length + add.length > 20_000) fail(400, `A brand can add up to 20,000 codes in all; you have ${others.length + keep.length}`);
+    const promised = known ? known.codes.length - known.given - freeCodes(B, id) : 0;
+    if (b.replace && add.length < promised) fail(400, `Your live contests need ${promised} codes from this list, one for each winning rank. Paste at least ${promised}.`);
+    const removed = known ? known.codes.length - keep.length : 0;
+    (B.codePools ??= {})[id] = { name: known?.name || name || id, codes: [...keep, ...add], given: known?.given || 0 };
+    const sent = giveWaiting(B, id);
+    log("codes_added", { brandId: B.id, pool: id, count: add.length, ...(removed ? { removed } : {}), ...(sent ? { sent } : {}), by: ctx.user.key });
     save();
-    return { added: add.length, poolId: id, ...adminGames(B) };
+    return { added: add.length, repeats, removed, sent, poolId: id, ...adminGames(B) };
   },
 
   // Super admin → Game library: which brand has which game. Adding a game gives the brand its default settings,
@@ -2660,9 +2719,10 @@ const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(N
 const adminStanding = (p) => p && ({ name: p.name, rank: p.rank, points: p.points, prize: p.prize, demo: p.demo });
 // No money as a prize, shop item or game prize at a client brand (see isMoney in lib/prizes.js).
 function refuseMoney(B, text, opts) { if (isClientBrand(B) && isMoney(text, opts)) fail(400, `"${text}" looks like money. Prizes and rewards can be coins, coupons or goodies, never cash.`); }
-const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, kind: prizeKind(w), code: w.code });
+const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, kind: prizeKind(w), code: shownCode(w.code), ...(w.waiting ? { waiting: true } : {}) });
 function adminEvent({ user, by, reason, ...event }) {
   if (user) event.user = db.users[user] ? publicName(db.users[user]) : "Player";
+  if (event.code) event.code = shownCode(event.code);
   // Coupon events use a source label. Other events can carry a staff key in this field.
   if (by === "api" || by === "admin") event.by = by;
   if (!event.type.startsWith("pilot_safe") && reason !== undefined) event.reason = reason;
@@ -2715,7 +2775,8 @@ Object.assign(routes, {
       users: users.map((u) => { const here = playerAtBrand(u, B), since = here.since ?? u.createdAt; return { name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...here.stats, joinedAt: since, lastSeen: lastSeen[u.key] || since }; })
         .sort((a, b) => b.pointsEarned - a.pointsEarned),
       products: routes["GET /api/state"]({}, {}, { brand: B }).products,
-      shop: B.shop,
+      shop: B.shop.map((i) => (i.pool ? { ...i, free: stockOf(B, i) } : i)),
+      codeLists: codeLists(B),
       // Ads: est. revenue only for network campaigns (completed views × eCPM ÷ 1,000; simulated network).
       ads: B.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
         completionRate: a.stats.plays ? a.stats.completions / a.stats.plays : null, ctr: a.stats.impressions ? a.stats.clicks / a.stats.impressions : null })),
@@ -2747,8 +2808,20 @@ Object.assign(routes, {
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
     if (isPilotSafe(ctx.brand) && entryType !== "free") fail(400, "Contests for this brand are free to enter (pilot-safe mode)");
     const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: cleanText(prizeNote(p.note), 60),
-      ...(p.note && Object.hasOwn(PRIZE_KINDS, String(p.kind)) ? { kind: p.kind } : {}) }))
-      .filter((p) => p.coins > 0 || p.note).sort((a, x) => a.upTo - x.upTo);
+      ...(p.note && Object.hasOwn(PRIZE_KINDS, String(p.kind)) ? { kind: p.kind } : {}), ...(p.pool ? { pool: String(p.pool) } : {}) }))
+      .filter((p) => p.coins > 0 || p.note || p.pool).sort((a, x) => a.upTo - x.upTo);
+    // A coupon prize that gives the brand's own codes. There must be a code for every rank that wins one: from here on they
+    // are kept for this contest (freeCodes), so the shop can't use them up before it ends.
+    for (const p of prizes) if (p.pool) {
+      if (!p.note) fail(400, "Say what your codes give, e.g. 20% off your next order");
+      if (p.kind === "goodie") fail(400, "Codes are for coupons: set that reward's type to Coupon");
+      p.kind = "coupon";
+    }
+    for (const id of new Set(prizes.map((p) => p.pool).filter(Boolean))) {
+      const list = poolOf(ctx.brand, id) || fail(400, "That code list isn't there. Add its codes first, in Rewards Shop.");
+      const need = codesNeeded(prizes, id), free = Math.max(0, freeCodes(ctx.brand, id, c));
+      if (need > free) fail(400, `These prizes need ${need} code${need === 1 ? "" : "s"} from "${list.name}" (one for each winning rank) and ${free} ${free === 1 ? "is" : "are"} free. Add ${need - free} more in Rewards Shop first.`);
+    }
     // Client brands give coins, coupons or goodies, never money (owner, Dec 24), and say which a reward is.
     if (isClientBrand(ctx.brand)) for (const p of prizes) if (p.note) {
       refuseMoney(ctx.brand, p.note);
@@ -2944,6 +3017,10 @@ Object.assign(routes, {
     const name = cleanText(String(b.name || "").trim()) || fail(400, "Item needs a name");
     const fields = { name, category: cleanText(b.category || "Products", 20), emoji: cleanText(b.emoji || "🎁", 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
     if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
+    fields.pool = b.pool ? String(b.pool) : undefined; // gives the brand's own codes: its stock is then the free codes (stockOf)
+    if (fields.pool) fields.stock = 0; // so an older release would say "Sold out", never hand out a CRX- code instead
+    if (fields.pool && !poolOf(B, fields.pool)) fail(400, "That code list isn't there. Add its codes first.");
+    if (fields.pool && fields.grantsPass) fail(400, "A contest pass doesn't come with a store code");
     refuseMoney(B, name);
     if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
     else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
@@ -3035,9 +3112,9 @@ Object.assign(routes, {
       const u = w.user ? db.users[w.user] : null, coupon = w.code && u?.wallets?.[B.id]?.coupons.find((k) => k.code === w.code);
       const kind = prizeKind(w);
       return { contestId: c.id, contest: c.name, endedAt: c.endedAt || null, rank: w.rank, name: winnerName(w), email: u?.email || "", place: placeName(w.place),
-        coins: w.coins || 0, reward: w.note || "", kind, code: w.code || null,
+        coins: w.coins || 0, reward: w.note || "", kind, code: shownCode(w.code),
         // Handed over at the store with its code before anyone filled it in (prizes from before Dec 26): nothing to send.
-        status: kind === "goodie" ? w.status || (coupon?.status === "used" ? "delivered" : "to_send") : kind === "coupon" ? (coupon?.status === "used" ? "used" : "issued") : "paid",
+        status: kind === "goodie" ? w.status || (coupon?.status === "used" ? "delivered" : "to_send") : kind === "coupon" ? (w.waiting ? "waiting" : coupon?.status === "used" ? "used" : "issued") : "paid",
         sentAt: kind === "goodie" ? w.sentAt || null : null, staffNote: w.staffNote || "" };
     }));
     return { winners, statuses: GOODIE_STATUSES, today: dayIn(B.timeZone) };
@@ -3092,7 +3169,7 @@ Object.assign(routes, {
     }
     const shopCost = Object.fromEntries(B.shop.map((x) => [x.name, x.cost]));
     const coupons = users.flatMap((u) => (W(u).coupons || []).filter(isCoupon).map((k) => ({
-      code: k.code, item: k.name, cost: k.cost ?? shopCost[k.name] ?? null, t: k.t, status: k.status || "issued", usedAt: k.usedAt || null,
+      code: shownCode(k.code), own: isOwnCode(k.code), item: k.name, cost: k.cost ?? shopCost[k.name] ?? null, t: k.t, status: k.status || "issued", usedAt: k.usedAt || null,
       player: u.name, email: u.email || "",
     }))).sort((a, b) => b.t - a.t);
     const kinds = ["quiz", "streak", ...Object.keys(ACTIONS).filter((k) => !["quiz_correct", "quiz_perfect", "streak"].includes(k))];
@@ -3101,7 +3178,7 @@ Object.assign(routes, {
       coins: { ...coins, given: coins.welcome + coins.prizes + coins.otherIn, spent: coins.shop + coins.entryFees + coins.otherOut },
       days: Object.entries(days).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 14).map(([day, v]) => ({ day, ...v })),
       coupons,
-      couponTotals: { issued: coupons.length, used: coupons.filter((k) => k.status === "used").length },
+      couponTotals: { issued: coupons.length, used: coupons.filter((k) => k.status === "used").length, own: coupons.filter((k) => k.own).length },
       kinds, earn,
       actions: {
         reviews: submissions.review,
@@ -3242,11 +3319,11 @@ function sessionUser(req, cookie = auth.SESSION_COOKIE) {
   return { user: db.users[s.user], sessionHash: h, brandScope: s.brand || null, adminOff: Boolean(s.adminOff) };
 }
 
-function readBody(req) {
+function readBody(req, max = 100_000) {
   return new Promise((resolve, reject) => {
     let data = "";
     req.setEncoding("utf8"); // A Hindi character or emoji can span multiple network chunks.
-    req.on("data", (ch) => { data += ch; if (data.length > 100_000) { reject(new HttpError(413, "Request too large")); req.destroy(); } });
+    req.on("data", (ch) => { data += ch; if (data.length > max) { reject(new HttpError(413, "Request too large")); req.destroy(); } });
     req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new HttpError(400, "Invalid JSON")); } });
     req.on("error", reject);
   });
@@ -3327,7 +3404,7 @@ const server = http.createServer(async (req, res) => {
         B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 };
       }
       if (PAUSED_BLOCKS.has(`${req.method} ${url.pathname}`)) refusePaused(ctx.brand);
-      const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : {};
+      const body = req.method === "POST" || req.method === "PUT" ? await readBody(req, url.pathname === "/api/admin/codes" ? 300_000 : undefined) : {}; // room for 5,000 codes of 40 characters
       if (!hasBrand(ctx.brand.id)) fail(404, "League not found"); // a private demo deleted while the request was arriving
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);

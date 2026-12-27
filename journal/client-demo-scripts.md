@@ -50,7 +50,7 @@ Talk tracks for showing Credexon League to a prospective client, about 3 minutes
 - Leaderboard: "Demo players show sample scores but never win. Prizes go to real players by rank; ties go to whoever got there first."
 
 ## Questions clients ask
-- **"Do we need developers?"** Not to start: the embed is one tag and the League page works on its own. Coupons and order tracking need a few API calls from your checkout; the guide has examples.
+- **"Do we need developers?"** Not to start: the embed is one tag and the League page works on its own. Your own discount codes, pasted in, need no code. Checking our codes and tracking orders need a few API calls from your checkout; the guide has examples.
 - **"Who owns the shopper data?"** You get every player's email and actions for your brand through the API and webhooks. Other brands never see them.
 - **"Can the quiz say something wrong about us?"** Brand questions use only the facts and catalog you enter. Admin → Contests → Questions & stats shows every question served and how many players got it right. Correcting a fact clears the ready-made question sets, so no quiz uses the old fact. (Editing or removing a single question isn't built yet.)
 - **"What does it cost?"** Free 60-day pilot; then revenue share (coupon sales or per active player; ad revenue once an ad network is connected) or a custom game, quoted for your traffic.
