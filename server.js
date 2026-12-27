@@ -23,7 +23,7 @@ import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
 import { PRIZE_KINDS, GOODIE_STATUSES, prizeKind, isMoney } from "./lib/prizes.js";
 import { COUNTRIES, OTHER, readPlace, placeName, placeZone, minAge, isOpen, excludableName, ageOn } from "./lib/places.js";
-import { okWhileLocked, realDay, dayName, daysBetween, longestContest, adminStep, superStep } from "./lib/control.js";
+import { okWhileLocked, realDay, dayName, daysBetween, longestContest, adminStep, superStep, NO_STEP } from "./lib/control.js";
 import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, readCodes, LEAGUE_CODE } from "./lib/games.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -436,7 +436,12 @@ function keepLog(kind, row) {
 }
 // `changes` goes up on every save, so cached leaderboards are worked out again only after something changed.
 let changes = 0;
-function save(options) { changes++; const pending = store.save(db, options); notifyLive(); return pending; }
+// waitForWrite: resolves once it is stored. When that fails the change still stands and is tried again, and the error says so
+// (unsaved), unless the route takes it back (savedOrUndone).
+function save(options) {
+  changes++; const pending = store.save(db, options); notifyLive();
+  return options?.waitForWrite ? pending.catch((err) => { throw Object.assign(err, { unsaved: true }); }) : pending;
+}
 // A player changed: their row is written with the next save (see lib/store.js). Anything that changes a player who isn't
 // the signed-in caller (ctx.user, marked after every request) must call this.
 function markUser(u) { if (u) store.mark("user", u.key); }
@@ -605,21 +610,23 @@ function keepStep(brandId, ctx, step, what) {
   if (!hasBrand(brandId) || PRIVATE_DEMO_ID.test(brandId)) return;
   keepLog("steps", { t: Date.now(), brandId, user: ctx.user?.key || null, staff: Boolean(ctx.user && isStaff(ctx.user)), step, what: cleanText(String(what), 400) });
 }
-// Called before a route runs; the function it returns writes the lines once the route has worked.
+// Called before a route runs; the function it returns writes the lines once the route has worked, or once it has changed
+// something that the database hasn't confirmed yet (no answer then: out is undefined).
 function stepsFor(route, b, ctx) {
   const [, , area] = route.split("/"), name = route.split(" ")[1];
   if (route.startsWith("GET ") || !["admin", "super", "v1"].includes(area)) return null;
   // The change is made by then: a line that can't be worked out must not turn the answer into an error.
   const answer = (line, out, otherwise) => { try { return typeof line === "function" ? line(out) : line; } catch { return otherwise; } };
-  if (area === "v1") return route === "PUT /api/v1/brand/catalog" && !ctx.apiTest ? (out) => keepStep(ctx.brand.id, ctx, name, `Catalog replaced through the API: ${out.products} products`) : null;
+  if (area === "v1") return route === "PUT /api/v1/brand/catalog" && !ctx.apiTest ? () => keepStep(ctx.brand.id, ctx, name, `Catalog replaced through the API: ${ctx.brand.products.length} products`) : null;
   if (area === "admin") {
-    if (name === "/api/admin/reset") return null; // local only: it starts all data again
-    const B = ctx.brand, line = adminStep(route, b, { B, contest: (id) => db.contests.find((c) => c.id === id && c.brandId === B.id)?.name || String(id) });
+    if (NO_STEP.has(name.slice("/api/admin/".length))) return null;
+    const B = ctx.brand, line = adminStep(route, b, { B, contest: (id) => db.contests.find((c) => c.id === id && c.brandId === B.id)?.name || String(id), contestDays });
     return (out) => keepStep(B.id, ctx, name, answer(line, out, name));
   }
   const lines = superStep(route, b, { brandsOf: (email) => [...(db.brandAdmins[auth.normalizeEmail(email)]?.brands || [])], contractText: (id) => contractText(db.brands[id]?.contract) });
   return (out) => { for (const [id, what] of answer(lines, out, [])) keepStep(String(id), ctx, name, what); };
 }
+const contestDays = (days) => Math.min(90, Math.max(1, num(days, 7)));
 const contractText = (k) => (k ? [k.endsOn ? `until ${dayName(k.endsOn)}` : "no end date", k.paid === null ? "" : k.paid ? "paid" : "not paid", k.note].filter(Boolean).join(", ") : "none");
 // Two kinds of admin (Dec 10): Credexon staff (ADMIN_EMAILS, every brand) and brand admins, invited per brand by a
 // super admin and stored in db.brandAdmins (email -> { brands, passwordHash?, invitedAt, invitedBy }).
@@ -689,10 +696,9 @@ function checkStatus(u, B) {
   if (!u) return null;
   const asks = asksAge(B), k = asks && Object.hasOwn(u.checks || {}, B.id) ? u.checks[B.id] : null;
   if (k && (!k.ok || u.tooYoung)) return "refused";
+  if (k && !isOpen(k, excludedCodes())) return "closed";
   if (B.locked && !u.wallets?.[B.id]) return "paused";
-  if (!asks) return null;
-  if (!k) return "needed";
-  return isOpen(k, excludedCodes()) ? null : "closed";
+  return asks && !k ? "needed" : null;
 }
 // Under age: off this brand's boards and without prizes too, also where they had passed before (the next player moves up).
 // The brand on a store sign-in's log line: at a client brand only for its players, or its admins would see people who
@@ -1460,36 +1466,62 @@ const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used" 
   issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
 // Orders and order lines the store sent without an amount: sales we can't see. Only for /super, so not in B.api.totals, which
 // the brand's stats show whole.
-const countNoAmount = (B) => { B.api.noAmount = (B.api.noAmount || 0) + 1; };
+const countNoAmount = (B, n = 1) => { B.api.noAmount = Math.max(0, (B.api.noAmount || 0) + n); };
 const money = (x) => { if (x === undefined || x === null || x === "") return null; const n = Number(x); if (!(n >= 0 && n < 1e8)) fail(400, "amount must be a number"); return Math.round(n * 100) / 100; };
-// Sales with League coupons, for /super and the brand's stats. An order is counted once: from the order's total when the store
-// sends that (POST /coupons/redeem), else from its lines (POST /purchases), all of them and not only the first (Dec 27).
-function addCouponSales(B, k, amount) {
+// Sales with League coupons, for /super and the brand's stats. An order is counted once, on the first coupon used in it (its
+// other coupons are marked sameOrder and add nothing): from the order's total when the store sends that (POST
+// /coupons/redeem), before or after its lines, else from all its lines that name a coupon (POST /purchases) (Dec 27).
+// On that coupon: k.amount is what is counted so far, k.byLines says it was added up from lines, k.noAmount that the order is
+// counted as one without an amount. A coupon marked used by hand has no k.orderId at all.
+function addCouponSales(B, amount, orders = 0) {
   const T = (B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 });
-  T.couponSales = Math.round((T.couponSales + (amount || 0)) * 100) / 100;
-  return T;
+  T.couponSales = Math.max(0, Math.round((T.couponSales + amount) * 100) / 100);
+  T.couponOrders = Math.max(0, T.couponOrders + orders);
 }
-// line: this is one line of an order, not its total. k.byLines: the coupon's amount is being added up from lines.
+function couponsOfOrder(B, orderId) {
+  const found = [];
+  if (orderId) for (const u of brandPlayers(B)) for (const k of u.wallets[B.id].coupons) if (k.orderId === orderId && k.status === "used") found.push({ u, k });
+  return found;
+}
+function countSale(B, { u, k }, amount, line) {
+  if (amount === null || (k.amount != null && !k.byLines)) return; // nothing to add, or the order's total is in already
+  addCouponSales(B, line ? amount : amount - (k.amount || 0));
+  Object.assign(k, { amount: line ? Math.round(((k.amount || 0) + amount) * 100) / 100 : amount, byLines: line });
+  if (k.noAmount) { delete k.noAmount; countNoAmount(B, -1); }
+  markUser(u); // the coupon's owner, who may not be the shopper of this order
+}
+// A coupon set back to "not used" by hand: its order was cancelled, or comes again. Its sale goes out of the totals, or over to
+// another coupon of the same order.
+function uncountSale(B, { u, k }) {
+  const next = k.sameOrder ? null : couponsOfOrder(B, k.orderId).find((x) => x.k !== k);
+  if (next) {
+    delete next.k.sameOrder; Object.assign(next.k, { amount: k.amount ?? null, byLines: Boolean(k.byLines) });
+    if (k.noAmount) next.k.noAmount = true;
+    markUser(next.u);
+  } else if (!k.sameOrder && k.orderId !== undefined) {
+    addCouponSales(B, -(k.amount || 0), -1);
+    if (k.noAmount) countNoAmount(B, -1);
+  }
+  for (const f of ["orderId", "amount", "byLines", "noAmount", "sameOrder"]) delete k[f];
+  markUser(u);
+}
+// line: this is one line of an order, not its total.
 function redeemCoupon(B, code, orderId, amount, test, line = false) {
   const found = findCoupon(B, code, orderId) || fail(404, "Coupon not found for this brand");
-  const { u, k } = found;
+  const { u, k } = found, again = k.status === "used" && Boolean(orderId) && k.orderId === orderId;
   if (k.goodie) fail(409, "This code is for a goodie you send to the winner (Admin → Winners), not a coupon for checkout");
-  if (k.status === "used" && orderId && k.orderId === orderId) {
-    if (line && !test && (k.byLines || k.amount == null)) { // another line of that order, and its total wasn't sent
-      addCouponSales(B, k, amount);
-      Object.assign(k, { amount: Math.round(((k.amount || 0) + (amount || 0)) * 100) / 100, byLines: true });
-      markUser(u); // the coupon's owner, who may not be the shopper of this order
-    }
-    return { ...couponView(B, found), duplicate: true };
+  if (k.status === "used" && !again) fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`);
+  if (test) return again ? { ...couponView(B, found), duplicate: true } : { ...couponView(B, found), status: "used", valid: false, test: true };
+  const counted = couponsOfOrder(B, orderId).find((x) => !x.k.sameOrder) || found; // the coupon this order is counted on
+  if (!again) {
+    Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount: null, byLines: false });
+    if (counted.k !== k) k.sameOrder = true;
+    else { addCouponSales(B, 0, 1); if (amount === null && !line) { k.noAmount = true; countNoAmount(B); } }
+    markUser(u);
+    log("coupon_used", { user: u.key, brandId: B.id, code: k.code, orderId: orderId || null, amount, by: "api" });
   }
-  if (k.status === "used") fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`);
-  if (test) return { ...couponView(B, found), status: "used", valid: false, test: true };
-  Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount, byLines: line });
-  markUser(u);
-  addCouponSales(B, k, amount).couponOrders++;
-  if (amount === null && !line) countNoAmount(B);
-  log("coupon_used", { user: u.key, brandId: B.id, code: k.code, orderId: orderId || null, amount, by: "api" });
-  return { ...couponView(B, found), duplicate: false };
+  countSale(B, counted, amount, line);
+  return { ...couponView(B, found), duplicate: again };
 }
 
 const apiView = (B) => ({ keys: (B.api?.keys || []).map(({ hash, ...k }) => k), webhookUrl: B.api?.webhookUrl || "", webhookSecret: B.api?.webhookSecret || "",
@@ -1583,7 +1615,7 @@ const v1Routes = {
   "POST /api/v1/brand/coupons/redeem": (q, b, ctx) => {
     const orderId = cleanText(String(b.orderId || "").trim(), 80) || null;
     const out = redeemCoupon(ctx.brand, b.code, orderId, money(b.amount), ctx.apiTest);
-    if (!ctx.apiTest && !out.duplicate) save();
+    if (!ctx.apiTest) save(); // also a repeat: it can bring the order's total
     return out;
   },
 
@@ -2383,11 +2415,13 @@ function contractsToLookAt(now = Date.now()) {
   }
   return rows.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)).map(({ order, ...r }) => r);
 }
+// Handed over at the store with its code before anyone filled it in (prizes from before Dec 26): nothing to send.
+const goodieStatus = (B, w) => w.status || (w.code && db.users[w.user]?.wallets?.[B.id]?.coupons.find((k) => k.code === w.code)?.status === "used" ? "delivered" : "to_send");
 // What a lock would leave hanging, shown before locking: a lock is meant to be lifted again, and players keep what they earned.
 function lockFacts(B) {
   const players = brandPlayers(B), wins = brandContests(B).flatMap((c) => (c.status === "ended" ? c.winners || [] : []));
   return { live: brandContests(B).filter((c) => c.status === "live").map((c) => ({ name: c.name, endsAt: c.endsAt })),
-    goodiesToSend: wins.filter((w) => prizeKind(w) === "goodie" && (w.status || "to_send") === "to_send").length, waitingCodes: wins.filter((w) => w.waiting).length,
+    goodiesToSend: wins.filter((w) => prizeKind(w) === "goodie" && goodieStatus(B, w) === "to_send").length, waitingCodes: wins.filter((w) => w.waiting).length,
     coins: players.reduce((n, u) => n + u.wallets[B.id].coins, 0),
     // The same people can run another brand of theirs and rebuild this League there.
     alsoManage: [...new Set(Object.values(db.brandAdmins).filter((a) => a.brands.includes(B.id)).flatMap((a) => a.brands))].filter((id) => id !== B.id && hasBrand(id)).map((id) => db.brands[id].name) };
@@ -2737,7 +2771,7 @@ const superRoutes = {
     const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
     refusePrivateDemo(B, "a contract");
     const k = { endsOn: null, timeZone: B.timeZone, paid: null, paidAt: null, note: "", ...B.contract, at: Date.now(), by: ctx.user.key };
-    if (b.endsOn !== undefined) { k.endsOn = b.endsOn ? realDay(b.endsOn) || fail(400, "The last day must be a real date") : null; k.timeZone = B.timeZone; }
+    if (b.endsOn !== undefined) { const day = b.endsOn ? realDay(b.endsOn) || fail(400, "The last day must be a real date") : null; if (day !== k.endsOn) Object.assign(k, { endsOn: day, timeZone: B.timeZone }); } // the page sends the same date again with every change
     if (b.paid !== undefined) {
       if (![true, false, null].includes(b.paid)) fail(400, "paid must be true, false or null");
       if (k.paid !== b.paid) { k.paid = b.paid; k.paidAt = b.paid === null ? null : k.at; }
@@ -3134,7 +3168,7 @@ Object.assign(routes, {
       if (!p.kind) fail(400, `Say whether "${p.note}" is a coupon or a goodie`);
     }
     const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])])));
-    const days = Math.min(90, Math.max(1, num(b.days, 7)));
+    const days = contestDays(b.days);
     // No contest may end after the contract's last day. Checked only when an end date is being set, so a contest that already
     // runs longer can still be corrected.
     const K = ctx.brand.contract;
@@ -3354,6 +3388,7 @@ Object.assign(routes, {
     const found = findCoupon(ctx.brand, b.code) || fail(404, "Coupon not found");
     if (found.k.goodie) fail(400, "This is a goodie, not a coupon: fill it in under Winners");
     const status = b.status === "issued" ? "issued" : "used";
+    if (status === "issued") uncountSale(ctx.brand, found);
     found.k.status = status;
     markUser(found.u);
     found.k.usedAt = status === "used" ? Date.now() : null;
@@ -3423,8 +3458,7 @@ Object.assign(routes, {
       const kind = prizeKind(w);
       return { contestId: c.id, contest: c.name, endedAt: c.endedAt || null, rank: w.rank, name: winnerName(w), email: u?.email || "", place: placeName(w.place),
         coins: w.coins || 0, reward: w.note || "", kind, code: shownCode(w.code),
-        // Handed over at the store with its code before anyone filled it in (prizes from before Dec 26): nothing to send.
-        status: kind === "goodie" ? w.status || (coupon?.status === "used" ? "delivered" : "to_send") : kind === "coupon" ? (w.waiting ? "waiting" : coupon?.status === "used" ? "used" : "issued") : "paid",
+        status: kind === "goodie" ? goodieStatus(B, w) : kind === "coupon" ? (w.waiting ? "waiting" : coupon?.status === "used" ? "used" : "issued") : "paid",
         sentAt: kind === "goodie" ? w.sentAt || null : null, staffNote: w.staffNote || "" };
     }));
     return { winners, statuses: GOODIE_STATUSES, today: dayIn(B.timeZone) };
@@ -3730,7 +3764,12 @@ const server = http.createServer(async (req, res) => {
       if (PAUSED_BLOCKS.has(route)) refusePaused(ctx.brand);
       if (/^\/api\/(admin|v1)\//.test(url.pathname)) refuseLocked(route, ctx);
       const keepSteps = stepsFor(route, body, ctx);
-      const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
+      let out;
+      try { out = await handler(Object.fromEntries(url.searchParams), body, ctx); } catch (err) {
+        if (!err?.unsaved || !keepSteps) throw err;
+        keepSteps(); // the change is made and will be stored by the next try, so it needs its line too
+        console.error(err); fail(503, "This is changed, but the database hasn't confirmed it yet. We keep trying by ourselves: reload the page in a minute to check.");
+      }
       keepSteps?.(out);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
       send(req, res, 200, JSON.stringify(out, hideFromStore(ctx)));

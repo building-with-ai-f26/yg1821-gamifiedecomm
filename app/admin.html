@@ -642,8 +642,8 @@ async function setCoupon(code, status) {
 // Locked or paused by Credexon, and Credexon's message to the brand: on top of every screen.
 function controlNote({ lockedSince, pausedSince, notice }) {
   const since = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-  return [lockedSince ? `🔒 <b>Credexon locked this League on ${since(lockedSince)}.</b> Players see that it is paused. You can still look at everything, download it, send prizes, mark coupons, add codes and delete reviews. Nothing else can be changed until it is unlocked.${O.staff ? " (You are Credexon staff, so you still can, except writing quiz questions.)" : ""}`
-    : pausedSince ? `⏸️ <b>Credexon paused this League on ${since(pausedSince)}.</b> Players can look around, but can't join, play or earn.` : "",
+  return [lockedSince ? `🔒 <b>Credexon locked this League on ${since(lockedSince)}.</b> Players see that it is paused. You can still look at everything, download it, send prizes, mark coupons, add codes, delete reviews, replace an API key or webhook address, and set your password. Nothing else can be changed until it is unlocked.${O.staff ? " (You are Credexon staff, so you still can, except writing quiz questions.)" : ""}`
+    : pausedSince ? `⏸️ <b>Credexon paused this League on ${since(pausedSince)}.</b> Players can look around, but can't join, start a quiz or earn. A quiz someone already started can be finished, and its points count.` : "",
     notice ? `✉️ <b>From Credexon:</b> <span style="white-space:pre-wrap">${esc(notice)}</span>` : ""].filter(Boolean).join("<br>");
 }
 function render() {
@@ -818,6 +818,7 @@ const itemBody = () => ({ id: editingItem.id, name: $("i-name").value, category:
 async function saveItem(ev) {
   ev.preventDefault();
   const body = itemBody();
+  Object.assign(editingItem, body); // kept if it is refused: a lock redraws this form
   try { await api("/api/admin/shop", body); toast(body.id ? "Item saved" : "Item added to the Rewards Shop"); editingItem = null; refresh(); } catch (e) { toast(e.message, true); }
 }
 async function deleteItem(id) {

@@ -121,6 +121,7 @@ const COLS = [
 
 function render() {
   const bs = O.brands, sum = (k) => bs.reduce((n, b) => n + (b[k] || 0), 0);
+  const open = selected && $("detail"); // kept while the brand is read again, so the page doesn't jump
   $("app").innerHTML = `<div id="overview">
   <header><img src="/media/credexon-logo.png" alt=""><h1>Super admin · all client brands</h1><span class="sp"></span>
     <button class="btn ghost" onclick="newBrand()">+ New brand</button><button class="btn ghost" onclick="load()">Refresh</button><button class="btn" onclick="exportCsv()">Export CSV</button></header>
@@ -152,6 +153,7 @@ function render() {
   ${gameLibrary()}
   ${closedPlaces()}
   </div><div id="detail"></div>`;
+  if (open) $("detail").replaceWith(open);
   if (selected) openBrand(selected);
 }
 
@@ -162,6 +164,7 @@ async function openBrand(id, tapped) {
   const same = selected === id && D?.id === id;
   selected = id;
   document.querySelectorAll("tr.row").forEach((r, i) => r.classList.toggle("on", O.brands[i].id === id));
+  if (!same) justSaved = "";
   if (!same) $("detail").innerHTML = '<div class="card"><p class="mut">Loading…</p></div>';
   if (tapped) $("detail").scrollIntoView({ behavior: "smooth" });
   let d, A, S;
@@ -169,7 +172,7 @@ async function openBrand(id, tapped) {
   catch (e) { if (selected === id) { D = null; $("detail").innerHTML = `<div class="card"><p>Couldn't open this brand: ${esc(e.message)}</p></div>`; } return; }
   if (selected !== id) return; // another brand was tapped meanwhile
   D = { ...d, steps: S };
-  const admins = A.admins.filter((a) => a.brands.includes(id));
+  const admins = A.admins.filter((a) => a.brands.includes(id)), unsaved = same ? typedInControl() : [];
   const u = d.usage, month = new Date(u.month + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
   $("detail").innerHTML = `
   <div class="printonly"><h1>${esc(d.name)} · Credexon League client report</h1><p class="mut">Prepared ${new Date().toLocaleDateString("en-US", { dateStyle: "long" })} by Credexon. Player names only; no emails.</p></div>
@@ -241,24 +244,33 @@ async function openBrand(id, tapped) {
       <input id="inv-ref" maxlength="80" placeholder="Client's ref for this admin (optional)" style="min-width:200px">
       <button class="btn" type="submit">Invite and email a sign-in code</button></form></div>`;
   $("detail").insertAdjacentHTML("beforeend", stepsCard(S));
+  for (const [f, value] of unsaved) if ($(f)) $(f).value = value;
+  justSaved = "";
   wireChart("c-active", d.trend, "active"); wireChart("c-quiz", d.trend, "quizPlays"); wireChart("c-joins", d.trend, "joins");
 }
 
 // ---------- Control: lock, contract, message, record (Dec 27) ----------
+// Three forms with a button each on one card: what is typed in one and not saved yet must survive saving another.
+function typedInControl() {
+  const first = (f) => (f.options ? ([...f.options].find((o) => o.defaultSelected) || f.options[0]).value : f.defaultValue);
+  return ["k-end", "k-paid", "k-note", "n-text"].map((id) => $(id)).filter((f) => f && f.value !== first(f)).map((f) => [f.id, f.value]);
+}
+let justSaved = ""; // which form says "Saved" the next time the card is drawn
+const savedTag = (form) => `<span class="mut" role="status">${justSaved === form ? "✓ Saved" : ""}</span>`;
 const dayText = (day) => new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 function controlCard(d) {
   const k = d.contract || {}, id = esc(d.id);
   return `<div class="card noprint" id="control"><h2>Control</h2>
     <p style="margin:0 0 6px">${d.locked ? `<span class="tag bad">locked</span> since ${new Date(d.locked.at).toLocaleDateString()}, reason: ${esc(d.locked.reason)}` : "Not locked."}</p>
-    <p class="mut" style="margin:0 0 8px">A lock pauses the League and goes further: no new players, no AI quizzes, and the brand's own admins and API can only look, download, and serve players and winners. Contests still end on their date and pay prizes. Players only see "paused".</p>
+    <p class="mut" style="margin:0 0 8px">A lock pauses the League and goes further: no new players, no AI quizzes, and the brand's own admins and API can only look, download, serve players and winners, and replace an API key or webhook address. Contests still end on their date and pay prizes, and a quiz already started can be finished. Players only see "paused".</p>
     <button class="btn ${d.locked ? "" : "warn"}" onclick="toggleLock()">${d.locked ? "Unlock this brand" : "Lock this brand"}</button>
     <form class="ask" onsubmit="saveContract(event)" style="margin-top:16px"><b style="flex-basis:100%">Contract</b>
       <label class="mut">Last day <input class="field" id="k-end" type="date" value="${esc(k.endsOn || "")}" style="color-scheme:dark"></label>
       <label class="mut">Paid <select class="field" id="k-paid"><option value="">not tracked</option><option value="yes"${k.paid === true ? " selected" : ""}>paid</option><option value="no"${k.paid === false ? " selected" : ""}>not paid</option></select></label>
-      <input class="field" id="k-note" maxlength="200" value="${esc(k.note || "")}" placeholder="Note, only for Credexon" style="flex:1;min-width:180px"><button class="btn ghost">Save contract</button>
+      <input class="field" id="k-note" maxlength="200" value="${esc(k.note || "")}" placeholder="Note, only for Credexon" style="flex:1;min-width:180px"><button class="btn ghost">Save contract</button>${savedTag("contract")}
       <span class="mut" style="font-size:12px;flex-basis:100%">${k.endsOn ? `Ends at midnight after ${dayText(k.endsOn)} in ${esc(k.timeZone)}. ` : ""}No contest can be set to end after the last day. Nothing else happens by itself.</span></form>
     <form class="ask" onsubmit="saveNotice(event)" style="margin-top:16px"><b style="flex-basis:100%">Message to the brand <span class="tag paused">the brand sees this</span></b>
-      <textarea class="field" id="n-text" maxlength="500" rows="2" style="flex:1;min-width:220px" placeholder="Shown on top of every page of their admin panel">${esc(d.notice?.text || "")}</textarea><button class="btn ghost">Save message</button></form></div>`;
+      <textarea class="field" id="n-text" maxlength="500" rows="2" style="flex:1;min-width:220px" placeholder="Shown on top of every page of their admin panel">${esc(d.notice?.text || "")}</textarea><button class="btn ghost">Save message</button>${savedTag("notice")}</form></div>`;
 }
 function stepsCard(S) {
   if (!S) return "";
@@ -282,11 +294,11 @@ async function saveContract(e) {
   e.preventDefault();
   const d = D, endsOn = $("k-end").value, paid = { yes: true, no: false }[$("k-paid").value] ?? null;
   if (endsOn && endsOn !== d.contract?.endsOn && endsOn < new Date().toLocaleDateString("en-CA") && !confirm(`${dayText(endsOn)} has passed. ${d.name} can't launch contests from now on. Save it?`)) return;
-  try { await api("/api/super/brand/contract", { id: d.id, endsOn, paid, note: $("k-note").value }); await load(); } catch (err) { alert(err.message); }
+  try { await api("/api/super/brand/contract", { id: d.id, endsOn, paid, note: $("k-note").value }); justSaved = "contract"; await load(); } catch (err) { alert(err.message); }
 }
 async function saveNotice(e) {
   e.preventDefault();
-  try { await api("/api/super/brand/notice", { id: D.id, text: $("n-text").value }); await load(); } catch (err) { alert(err.message); }
+  try { await api("/api/super/brand/notice", { id: D.id, text: $("n-text").value }); justSaved = "notice"; await load(); } catch (err) { alert(err.message); }
 }
 function exportSteps() {
   saveCsv([["When (UTC)", "Side", "Who", "What", "Route"], ...D.steps.steps.map((s) => [new Date(s.t).toISOString(), s.side, s.who, s.what, s.step])], `credexon-only-steps-${D.id}`);
@@ -471,7 +483,7 @@ function exportCsv() {
 }
 function saveCsv(rows, name) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\n")], { type: "text/csv" }));
+  a.href = URL.createObjectURL(new Blob(["\uFEFF", rows.map((r) => r.map(csvCell).join(",")).join("\n")], { type: "text/csv;charset=utf-8" }));
   a.download = `${name}-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
 }
 

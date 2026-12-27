@@ -21,12 +21,14 @@ const PG = process.env.TEST_DATABASE_URL || "";
 if (PG && !/@(localhost|127\.0\.0\.1)(:\d+)?\//.test(PG)) throw new Error("TEST_DATABASE_URL must be a local Postgres (localhost)");
 let server, errors = "";
 async function pgQuery(sql) { const { default: pg } = await import("pg"); const c = new pg.Client({ connectionString: PG }); await c.connect(); try { return (await c.query(sql)).rows; } finally { await c.end(); } }
-fs.writeFileSync(PRELOAD, `let n = 0;
+const HELD = path.join(DIR, "ai-held"); // while this file is there, the stand-in AI gives no answer
+fs.writeFileSync(PRELOAD, `import fs from "node:fs"; let n = 0;
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input?.url ?? input);
   if (!url.startsWith("http://ai.test.invalid/")) throw new Error("no network in tests: " + url);
   const call = ++n, q = (cat, i) => ({ question: "call " + call + " " + cat + " question " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
   await new Promise((r) => setTimeout(r, 400));
+  while (fs.existsSync(${JSON.stringify(HELD)})) await new Promise((r) => setTimeout(r, 20));
   return new Response(JSON.stringify({ id: "msg_" + call, type: "message", role: "assistant", model: "test", stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
     content: [{ type: "text", text: JSON.stringify({ questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("industry", 2)] }) }] }), { status: 200, headers: { "content-type": "application/json" } });
 };`);
@@ -239,14 +241,15 @@ test("private demo: its questions are written as soon as it is made; deleted mea
   for (let i = 0; i < 40 && !(await sets(first)).ready; i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok((await sets(first)).ready >= 1, "without anyone asking"); assert.equal((await sets(first)).target, 12);
   ok(await remove(first.id));
-  const d = await make(), p = await player("midway@test.local"), cid = (await state(null, d.id)).contests.find((c) => c.quiz.enabled).id; // the AI takes 0.4 s
+  fs.writeFileSync(HELD, ""); // no answer from the AI until the demo is deleted, however slow this computer is
+  const d = await make(), p = await player("midway@test.local"), cid = (await state(null, d.id)).contests.find((c) => c.quiz.enabled).id;
   // A second quiz contest has no set being written: its player's own AI call is the one in progress.
   ok(await call("/api/admin/contest", { name: "Second quiz", days: 3, entry: { type: "free" }, prizes: [{ upTo: 1, coins: 50 }], scoring: { quiz_correct: 5 }, quiz: { enabled: true, topic: "brand_industry", difficulty: "balanced", questions: 5, maxPlays: 2 } }, admin, d.id));
   const own = (await state(null, d.id)).contests.find((c) => c.name === "Second quiz").id;
   for (const c of [cid, own]) ok(await call("/api/join", { contestId: c }, p, d.id));
   const fill = call("/api/admin/pool/refill", { id: cid }, admin, d.id), quizzes = [cid, own].map((c) => call("/api/quiz/start", { contestId: c }, p, d.id));
   await new Promise((r) => setTimeout(r, 100));
-  ok(await remove(d.id));
+  ok(await remove(d.id)); fs.rmSync(HELD);
   for (const q of quizzes) assert.deepEqual([(await q).status, (await q).data.error], [400, "This contest has ended"]);
   assert.equal((await fill).data.sets, 0);
   await new Promise((r) => setTimeout(r, 900));

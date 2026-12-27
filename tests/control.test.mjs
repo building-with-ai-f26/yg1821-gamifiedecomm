@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashPassword } from "../lib/auth.js";
 import { readFileDb } from "../lib/store.js";
-import { okWhileLocked, realDay, dayName, daysBetween, longestContest, adminStep, superStep, NO_STEP } from "../lib/control.js";
+import { okWhileLocked, realDay, dayName, daysBetween, longestContest, adminStep, superStep, NO_STEP, STEP_NAMES } from "../lib/control.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-control-"));
@@ -79,10 +79,11 @@ test("control: days, the longest contest that fits, and lines that never fail", 
   assert.equal(adminStep("POST /api/admin/something-new", { password: "x" }, {}), "something-new", "a new route is kept by its name, never its content");
 });
 test("record: every route that changes something at a brand has its line, or says why not", () => {
-  const src = fs.readFileSync(path.join(ROOT, "lib/control.js"), "utf8");
-  const missing = [...routesIn("/api/admin/"), ...routesIn("/api/super/")].filter((r) => !r.startsWith("GET ")).map((r) => r.split(" ")[1].replace(/^\/api\/(admin|super)\//, ""))
-    .filter((r) => !src.includes(`"${r}": (`) && !NO_STEP.has(r) && !["reset", "api/webhook/test"].includes(r)); // a test event changes nothing
-  assert.deepEqual(missing, []);
+  for (const area of ["admin", "super"]) { // each area by its own list: both have a "games"
+    const names = routesIn(`/api/${area}/`).filter((r) => !r.startsWith("GET ")).map((r) => r.split(" ")[1].slice(`/api/${area}/`.length));
+    assert.ok(names.length > 8); assert.deepEqual(names.filter((r) => !STEP_NAMES[area].includes(r) && !NO_STEP.has(r)), [], area);
+    assert.deepEqual(STEP_NAMES[area].filter((r) => !names.includes(r)), [], `${area}: lines for routes that are gone`);
+  }
 });
 
 // ---------- Lock ----------
@@ -95,7 +96,9 @@ test("lock: only a super admin, with a reason, never a private demo; pausing is 
   assert.equal((await unlock(B)).status, 400, "not locked");
   const pd = ok(await call("/api/super/private-demo/new", { name: "Gone Co", industry: "Shoes", facts: "Gone Co sells shoes.\nGone Co is in Ohio.\nGone Co ships fast.", products: "name, price, category, details\nShoe, 10, Shoes, Light\nBoot, 20, Shoes, Warm\nSock, 5, Socks, Soft\nHat, 5, Hats, Soft\nCap, 6, Hats, Soft\nBag, 7, Bags, Big\nBelt, 8, Belts, Long\nLace, 2, Shoes, Red" }, admin));
   for (const [route, body] of [["lock", { locked: true, reason: "x" }], ["contract", { paid: true }], ["notice", { text: "x" }]]) assert.equal((await call(`/api/super/brand/${route}`, { id: pd.id, ...body }, admin)).status, 400, route);
-  ok(await call("/api/super/private-demo/delete", { id: pd.id }, admin));
+  ok(await call("/api/admin/shop", { name: "Mug", cost: 1, stock: 5 }, admin, pd.id));
+  ok(await call("/api/super/private-demo/delete", { id: pd.id }, admin)); await saved();
+  assert.ok(!fs.readFileSync(DB_FILE + ".log.jsonl", "utf8").split("\n").some((l) => l.includes('"steps"') && l.includes(pd.id)), "a private demo leaves no steps behind");
   ok(await lock(B)); assert.equal((await call("/api/super/brand/pause", { id: B, paused: false }, admin)).status, 400); assert.equal((await call("/api/super/brand/pause", { id: B, paused: true }, admin)).status, 400);
 });
 
@@ -138,6 +141,8 @@ test("lock: a demo brand too, and someone refused for their age or place stays r
   ok(await lock(A));
   assert.equal((await state(young, A)).check.status, "refused"); assert.equal((await state(young, A)).me, null); assert.equal((await call("/api/me/choices", { marketing: true }, young, A)).status, 403);
   const m = await state(moved, A); assert.equal(m.check.status, "closed"); assert.equal(m.me.coins, 500);
+  ok(await unlock(A)); const nj = await player("never@test.local"); assert.equal(ok(await check(nj, A, { region: "US-NJ" })).me, null); ok(await lock(A));
+  assert.equal((await state(nj, A)).check.status, "closed", "also without a wallet: 'can't start yet' would sound like later");
   ok(await call("/api/super/places", { code: "US-NJ", excluded: false, reason: "test" }, admin));
 });
 test("lock: a store sign-in link still signs in; the store's ids wait and nothing opens until it is unlocked", async () => {
@@ -178,9 +183,11 @@ test("lock: the brand's own admins and API can look and serve players, nothing e
     const res = await v1(key, p2.replace("/api/v1/brand", "") + q, method === "GET" ? null : full, method);
     assert.equal(res.status, method === "GET" || apiOk.includes(r) ? 200 : 423, `${r}: ${JSON.stringify(res.data)?.slice(0, 200)}`);
   }
+  const sold = await superBrand(B); assert.deepEqual([sold.ordersValue, sold.couponOrders], [10, 1], "a purchase reported while locked is kept");
+  assert.ok((await steps(B)).some((s) => s.what === `Coupon ending ${code.slice(-3)} marked used`)); assert.doesNotMatch(JSON.stringify(await steps(B)), new RegExp(code), "never a whole code");
   assert.equal(ok(await v1(key, "")).paused, true); assert.equal((await superBrand(B)).name, "Hold Co", "the catalog wasn't replaced"); assert.notEqual((await state(null, B)).products[0].id, "a");
 });
-test("lock: the private reason, contract and note are in no answer the brand, its API or a shopper gets; the message is in the admin panel only", async () => {
+test("lock: the private reason, and what the contract says, are in nothing the brand, its API or a shopper can read; the message is in the admin panel only", async () => {
   const B = await brandOf("Quiet Co"), own = await signedInAdmin("quiet@brand.test", B), key = await keyOf(B); await contest(B, "Quiet cup");
   ok(await call("/api/super/brand/contract", { id: B, endsOn: "2031-03-31", paid: false, note: "Hushnote" }, admin));
   ok(await call("/api/super/brand/pause", { id: B, paused: true, reason: "Hushpause" }, admin));
@@ -196,7 +203,7 @@ test("lock: the private reason, contract and note are in no answer the brand, it
 });
 test("lock: locking twice, a restart and a roll back leave it right", async () => {
   const B = await brandOf("Twice Co"); await contest(B, "Twice cup");
-  ok(await lock(B, "One")); const at = (await superBrand(B)).locked.at; ok(await lock(B, "Two"));
+  ok(await lock(B, "One")); assert.equal(readFileDb(DB_FILE).brands[B].locked.reason, "One", "stored before it says so"); const at = (await superBrand(B)).locked.at; ok(await lock(B, "Two"));
   assert.deepEqual((await superBrand(B)).locked, { at, reason: "Two" });
   await stop();
   assert.ok(readFileDb(DB_FILE).brands[B].paused.byLock);
@@ -241,6 +248,7 @@ test("contract: dates, paid and the note are checked and kept; the list shows wh
   const paidAt = (await superBrand(B)).contract.paidAt; assert.equal(await list(), "Not paid, marked 0 days ago");
   await new Promise((r) => setTimeout(r, 20)); ok(await set({ note: "Trial, part 2" }));
   let k = (await superBrand(B)).contract; assert.equal(k.paidAt, paidAt, "a new note doesn't restart 'since when'"); assert.equal(k.endsOn, day(40), "a field left out stays"); assert.equal(k.daysLeft, 40);
+  ok(await set({ paid: false, note: "Trial, part 3" })); assert.equal((await superBrand(B)).contract.paidAt, paidAt, "nor does saving the same answer again, as the page does");
   ok(await set({ paid: true })); assert.equal(await list(), undefined);
   ok(await set({ endsOn: day(1) })); assert.match(await list(), /^1 day left, until /); ok(await set({ endsOn: day(0) })); assert.equal(await list(), "Today is the last day"); ok(await set({ endsOn: day(-3) })); assert.match(await list(), /^Ended 3 days ago/);
   ok(await lock(B)); assert.equal(await list(), "Locked for 0 days"); ok(await unlock(B));
@@ -249,17 +257,22 @@ test("contract: dates, paid and the note are checked and kept; the list shows wh
 });
 test("contract: no contest can be set to end after the last day, by the brand or by us; a running one can still be corrected", async () => {
   const B = await brandOf("Last Co"), own = await signedInAdmin("last@brand.test", B), set = (endsOn) => call("/api/super/brand/contract", { id: B, endsOn }, admin), tz = "America/New_York";
+  ok(await call("/api/super/brand/contract", { id: B, paid: false, note: "Hushnote" }, admin));
   const day = (n) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(Date.now() + n * DAY), long = await contest(B, "Long one", { days: 60 });
   ok(await set(day(10)));
-  for (const c of [own, admin]) { const r = await launch(B, "Too long", { days: 11 }, c); assert.equal(r.status, 400); assert.match(r.data.error, /at most/); assert.match(r.data.error, /can last 10 days/); }
+  for (const c of [own, admin]) { const r = await launch(B, "Too long", { days: 11 }, c); assert.equal(r.status, 400); assert.match(r.data.error, /at most/); assert.match(r.data.error, /can last 10 days/); assert.doesNotMatch(r.data.error, /paid|Hushnote/); }
   ok(await launch(B, "Fits", { days: 10 }, own));
+  assert.equal((await launch(B, "Longer", { id: long, days: 11 }, own)).status, 400);
+  ok(await set(day(1))); // less than a new contest's usual 7 days
   ok(await launch(B, "Long one, fixed", { id: long, days: undefined }, own)); // no new end date: a wrong prize can be put right
-  assert.equal((await launch(B, "Longer", { id: long, days: 11 }, own)).status, 400); ok(await launch(B, "Shorter", { id: long, days: 9 }, own));
-  ok(await call("/api/admin/brand", { name: "Last Co", facts: ["One fact here", "Two facts here", "Three facts here"], timeZone: "Etc/GMT+12" }, own, B));
-  ok(await set(day(0))); // sets the zone again, to the brand's
-  assert.equal((await superBrand(B)).contract.timeZone, "Etc/GMT+12");
-  ok(await call("/api/admin/brand", { name: "Last Co", facts: ["One fact here", "Two facts here", "Three facts here"], timeZone: "Pacific/Kiritimati" }, own, B));
-  assert.equal((await superBrand(B)).contract.timeZone, "Etc/GMT+12", "the brand can't move the last day with its own time zone");
+  assert.equal((await launch(B, "Shorter", { id: long, days: 2 }, own)).status, 400); ok(await launch(B, "Shorter", { id: long, days: 1 }, own));
+  const zone = async (timeZone) => ok(await call("/api/admin/brand", { name: "Last Co", facts: ["One fact here", "Two facts here", "Three facts here"], timeZone }, own, B));
+  await zone("Pacific/Kiritimati"); // the first zone to reach a new day
+  ok(await set("")); // so that the next date is a new one, whatever day it is in New York
+  ok(await set(new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Kiritimati" }).format(Date.now())));
+  await zone("Etc/GMT+12"); // the last one: a day or more behind
+  ok(await call("/api/super/brand/contract", { id: B, endsOn: (await superBrand(B)).contract.endsOn, paid: true, note: "" }, admin)); // the page sends the same date again
+  assert.equal((await superBrand(B)).contract.timeZone, "Pacific/Kiritimati", "the brand can't move the last day with its own time zone");
   const r = await launch(B, "One more", { days: 1 }, own); assert.equal(r.status, 400); assert.match(r.data.error, /no contest can be launched now/);
 });
 
@@ -299,6 +312,30 @@ test("record: an invitation is kept even when its email can't be sent", async ()
   assert.ok((await steps(B)).some((s) => s.what === "Brand admin invited: nomail@brand.test"));
 });
 
+test("record: a change that stands although the database didn't confirm it has its line, and says so; lines tell what was done", async () => {
+  const B = await brandOf("Fail Co"), own = await signedInAdmin("fail@brand.test", B);
+  ok(await call("/api/admin/product", { name: "Lamp", price: 5 }, own, B)); const lamp = (await state(null, B)).products.find((x) => x.name === "Lamp").id;
+  ok(await call("/api/admin/ad", { name: "Own ad", source: "own" }, own, B)); const ad = ok(await call("/api/admin/overview", null, own, B)).ads[0].id;
+  ok(await call("/api/admin/ad/status", { id: ad, status: "live" }, own, B)); // anything but "paused" switches it on
+  ok(await launch(B, "Very long", { days: 400, quiz: { enabled: true } }, own)); ok(await launch(B, "Odd", { days: "7 days, agreed until 2030" }, own));
+  const cid = (await state(null, B)).contests.find((c) => c.name === "Very long").id; ok(await call("/api/admin/pool/refill", { id: cid }, own, B)); // no AI key: it answers, with nothing written
+  await call("/api/admin/api/webhook/test", {}, own, B);
+  await saved(); await stop();
+  // A copy whose files can't be written for a while: a folder stands where each file should be.
+  await start({ preload: `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; const no = () => fs.existsSync(${JSON.stringify(path.join(DIR, "full"))});
+    for (const f of ["appendFileSync", "writeFileSync"]) { const was = fs[f]; fs[f] = (...a) => { if (no()) throw new Error("disk full"); return was(...a); }; }
+    for (const f of ["appendFile", "writeFile"]) { const was = fs.promises[f]; fs.promises[f] = async (...a) => { if (no()) throw new Error("disk full"); return was(...a); }; } syncBuiltinESMExports();` });
+  fs.writeFileSync(path.join(DIR, "full"), "");
+  const quiet = errors;
+  for (const r of [await lock(B, "Not paid"), await call("/api/admin/product/delete", { id: lamp }, admin, B)]) { assert.equal(r.status, 503, JSON.stringify(r.data)); assert.match(r.data.error, /This is changed, but the database hasn't confirmed it yet/); }
+  fs.rmSync(path.join(DIR, "full"));
+  for (let i = 0; i < 100 && !readFileDb(DB_FILE).brands[B].locked; i++) await new Promise((r) => setTimeout(r, 100));
+  await saved(); errors = quiet;
+  await stop(); await start();
+  assert.equal((await superBrand(B)).locked.reason, "Not paid");
+  assert.deepEqual((await steps(B)).map((s) => s.what).reverse(), ["Brand added", "Brand admin invited: fail@brand.test", "Product added: Lamp", "Ad campaign launched: Own ad", "Ad campaign resumed: Own ad", "Contest launched: Very long, 90 days", "Contest launched: Odd, 7 days", "Quiz questions asked for Very long: 0 sets ready", "League locked: Not paid", "Product removed: Lamp"]);
+});
+
 // ---------- Sales numbers ----------
 test("sales: an order with a League coupon counts once and in full, whichever way the store reports it", async () => {
   const B = await brandOf("Sale Co"), key = await keyOf(B); ok(await v1(key, "/catalog", { products: [{ id: "a", name: "A", price: 1 }, { id: "b", name: "B", price: 1 }, { id: "c", name: "C", price: 1 }] }, "PUT"));
@@ -307,6 +344,7 @@ test("sales: an order with a League coupon counts once and in full, whichever wa
   const item = (await state(p, B)).shop[0].id, coupon = async () => { ok(await call("/api/redeem", { itemId: item }, p, B)); const all = (await state(p, B)).me.coupons; return all.sort((x, y) => y.t - x.t)[0].code; };
   const line = (orderId, productId, amount, couponCode, email = "sale@test.local") => v1(key, "/purchases", { orderId, productId, email, ...(amount === null ? {} : { amount }), couponCode });
   const redeem = (code, orderId, amount) => v1(key, "/coupons/redeem", { code, orderId, ...(amount === null ? {} : { amount }) });
+  const setBack = (code) => call("/api/admin/coupon", { code, status: "issued" }, admin, B);
   let seen = 0, n = 0;
   const added = async (what, want, run) => { ok(await call("/api/health")); const code = await coupon(); await run(code, `S-${++n}`); const d = await superBrand(B); assert.equal(Math.round((d.couponSales - seen) * 100) / 100, want, what); assert.equal(d.couponOrders, n, `${what}: one order`); seen = d.couponSales; };
   await added("two lines", 120, async (c, o) => { ok(await line(o, "a", 70, c)); ok(await line(o, "b", 50, c)); });
@@ -316,11 +354,19 @@ test("sales: an order with a League coupon counts once and in full, whichever wa
   await added("a free order: 0 is an amount", 0, async (c, o) => { ok(await redeem(c, o, 0)); ok(await line(o, "a", 70, c)); });
   await added("a line sent twice", 70.1, async (c, o) => { ok(await line(o, "a", 70.1, c)); assert.equal(ok(await line(o, "a", 70.1, c)).duplicate, true); });
   await added("the coupon again on another order", 70, async (c, o) => { ok(await line(o, "a", 70, c)); assert.match(ok(await line(o + "-x", "a", 33, c)).coupon.error, /already used/); });
-  await added("another shopper's order", 60, async (c, o) => { ok(await line(o, "a", 20, c, "sale-2@test.local")); ok(await line(o, "b", 40, c, "nobody@test.local")); });
+  await added("another shopper's order", 60, async (c, o) => { ok(await line(o, "a", 20, c, "sale-2@test.local")); await saved(); ok(await line(o, "b", 40, c, "nobody@test.local")); });
+  await added("the total after one line, the other line without the coupon", 120, async (c, o) => { ok(await line(o, "a", 70, c)); ok(await redeem(c, o, 120)); ok(await line(o, "b", 50)); });
+  await added("a lower total after all lines (a discount)", 108, async (c, o) => { ok(await line(o, "a", 70, c)); ok(await line(o, "b", 50, c)); ok(await redeem(c, o, 108)); await saved(); ok(await redeem(c, o, 108)); });
+  await added("two coupons in one order, both with its total", 120, async (c, o) => { ok(await redeem(c, o, 120)); const c2 = await coupon(); assert.equal(ok(await redeem(c2, o, 120)).duplicate, false); assert.equal(ok(await redeem(c2, o, 120)).duplicate, true); assert.equal((await redeem(c2, o + "-x", 9)).status, 409); });
+  await added("two coupons, each on a line, then the total with the second", 125, async (c, o) => { const c2 = await coupon(); ok(await line(o, "a", 70, c)); ok(await line(o, "b", 50, c2)); assert.equal(Math.round(((await superBrand(B)).couponSales - seen) * 100) / 100, 120); ok(await redeem(c2, o, 125)); });
+  await added("set back to unused by hand, then the same order again", 100, async (c, o) => { ok(await redeem(c, o, 100)); ok(await setBack(c)); assert.equal((await superBrand(B)).couponSales, seen); assert.equal((await superBrand(B)).couponOrders, n - 1); ok(await redeem(c, o, 100)); });
+  await added("two coupons, the first set back: the order stays, on the other", 90, async (c, o) => { const c2 = await coupon(); ok(await redeem(c, o, 90)); ok(await redeem(c2, o, 90)); ok(await setBack(c)); await saved(); ok(await redeem(c2, o, 90)); });
+  const hand = await coupon(); ok(await call("/api/admin/coupon", { code: hand, status: "used" }, admin, B)); ok(await setBack(hand)); assert.equal((await superBrand(B)).couponSales, seen, "marked by hand: it never had a sale"); assert.equal((await superBrand(B)).couponOrders, n);
   const t = ok(await v1(key, "/stats")); assert.equal(t.couponSales, seen); assert.equal("noAmount" in t, false, "ours, not the brand's");
-  const d = await superBrand(B); assert.equal(d.ordersValue, t.purchaseValue); assert.equal(d.trackedSales, undefined, "never one number"); assert.equal(d.noAmount, 1);
-  ok(await line("N-1", "a", null)); ok(await line("N-1", "b", 0)); assert.equal((await superBrand(B)).noAmount, 2, "0 is an amount, nothing isn't");
-  assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
+  const d = await superBrand(B); assert.equal(d.ordersValue, t.purchaseValue); assert.equal(d.trackedSales, undefined, "never one number"); assert.equal(d.noAmount, 0, "every amount came in the end");
+  ok(await line("N-1", "a", null)); ok(await line("N-1", "b", 0)); assert.equal((await superBrand(B)).noAmount, 1, "0 is an amount, nothing isn't");
+  const c = await coupon(); ok(await redeem(c, "N-2", null)); assert.equal((await superBrand(B)).noAmount, 2); ok(await setBack(c)); assert.equal((await superBrand(B)).noAmount, 1); assert.equal((await superBrand(B)).couponOrders, n);
+  await saved(); assert.equal((await call("/api/health")).data.unmarked, 0, "see [store] unmarked change lines above");
 });
 
 // ---------- Pages ----------
