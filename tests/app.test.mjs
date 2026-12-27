@@ -4536,7 +4536,8 @@ test("admin totals: a quiet brand's numbers stay the same, and equal Reports, wh
     assert.equal((await glow("/api/redeem", { itemId: item.id, requestId: "quiet-1" })).status, 200);
     const admin = async (route) => (await call(route, null, sadmin, "glowcart", sb)).data;
     const seen = async () => { const o = await admin("/api/admin/overview"), c = o.contests.find((x) => x.id === "winter"), b = (await admin("/api/super/overview")).brands.find((x) => x.id === "glowcart");
-      return { ...o.totals, avgQuizScore: 0, winter: [c.quizPlays, c.pointsAwarded, c.coinsPaid], super: [b.joins, b.quizPlays, b.newPlayers7d] }; };
+      return { ...o.totals, avgQuizScore: 0, winter: [c.quizPlays, c.pointsAwarded, c.coinsPaid], super: [b.joins, b.quizPlays, b.newPlayers7d],
+        log: [b.earnActions, b.active7d, b.activePrev7d, b.usage.activePlayers, b.trend.at(-1), o.users.find((u) => u.email === "quiet@test.local").lastSeen > 0] }; };
     const before = await seen();
     assert.equal(before.joins, 1); assert.equal(before.reviews, 1); assert.equal(before.coinsRedeemed, item.cost); assert.ok(before.pointsAwarded > 0 && before.winter[1] === before.pointsAwarded);
     assert.equal((await call("/api/admin/contest/end", { id: "winter" }, sadmin, "glowcart", sb)).status, 200);
@@ -4549,6 +4550,8 @@ test("admin totals: a quiet brand's numbers stay the same, and equal Reports, wh
     side = await sideServer(dir); sb = side.base; sadmin = await side.admin();
     const after = await seen(), rep = await admin("/api/admin/reports"), paid = rep.winners.flatMap((w) => w.winners).reduce((n, w) => n + w.coins, 0);
     assert.ok(paid > 0);
+    assert.deepEqual([before.log[0], before.log[1], before.log[4].joins], [1, 1, 1]);
+    assert.ok((await admin("/api/admin/overview")).recentEvents.some((e) => e.type === "redeemed"), "the activity list still shows this brand's own lines");
     assert.deepEqual(after, { ...before, liveContests: before.liveContests - 1, quizPlays: 2, coinsPaidOut: paid, winter: [2, before.winter[1], paid], super: [1, 2, before.super[2]] });
     const points = rep.earn.flatMap((e) => Object.values(e.tally)).reduce((n, t) => n + t.points, 0);
     assert.deepEqual([after.quizPlays, after.reviews, after.coinsRedeemed, after.pointsAwarded, after.coinsPaidOut], [rep.actions.quizPlays, rep.actions.reviews, rep.coins.shop, points, rep.coins.prizes], "Overview and Reports say the same");

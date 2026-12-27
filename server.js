@@ -14,6 +14,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
 import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, privateDemoContests, privateDemoShop, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
+import { COUNTED, NOT_COUNTED, newTotals, addLine, brandTotals, contestTotals, forgetBrand, activeOn, sumOf, lastDays, utcDay } from "./lib/totals.js";
 import { cleanText } from "./lib/text.js";
 import * as auth from "./lib/auth.js";
 import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
@@ -401,7 +402,25 @@ async function loadLogs() {
   else db.aiTotals = db.aiUsage.reduce(addAi, { calls: 0, ok: 0, costUSD: 0, okMs: 0 });
   db.version = Math.max(db.version, 6);
 }
+// Admin totals (lib/totals.js): never count db.events or db.aiUsage for a number on a page. They hold only the newest
+// lines of all brands together; `totals` has every line.
+let totals = null; // null while load() runs: the lines it writes are added by countLogs() just after
+// The brand a line belongs to: its contest's, or the one it names. None for a line of neither, or of a deleted private demo.
+function brandOfLine(line, contestAt = (id) => db.contests.find((c) => c.id === id)) {
+  const id = line.contestId ? contestAt(line.contestId)?.brandId : line.brandId;
+  return id && Object.hasOwn(db.brands, id) ? id : null;
+}
+// Adds up every stored line, once at start-up (and after "Reset demo data"). The site opens after it, so its time is logged.
+async function countLogs() {
+  const t0 = Date.now(), fresh = newTotals(), byId = new Map(db.contests.map((c) => [c.id, c]));
+  let n = 0;
+  await store.sync(); // the lines load() wrote are in the log before it is read
+  await store.eachLine(COUNTED, NOT_COUNTED, (kind, line) => { n++; addLine(fresh, kind, line, brandOfLine(line, (id) => byId.get(id))); });
+  totals = fresh;
+  console.log(`[totals] added up ${n} log lines in ${Date.now() - t0} ms`);
+}
 function keepLog(kind, row) {
+  if (totals && COUNTED.includes(kind)) addLine(totals, kind, row, brandOfLine(row));
   db[kind].push(row);
   if (db[kind].length > keepFor(kind)) db[kind].splice(0, db[kind].length - keepFor(kind));
   store.append(kind, row);
@@ -444,6 +463,7 @@ function notifyLive() {
 // A comment line every 25 s keeps proxies from closing quiet connections.
 setInterval(() => { for (const c of liveClients) c.res.write(": ping\n\n"); }, 25_000).unref();
 await load();
+await countLogs();
 // Deploys overlap the old and new copy of the app for a minute or so (Render starts the new one before stopping the old).
 // Each copy hears which rows the other saved (Postgres NOTIFY) and takes them in, so neither works from stale rows.
 // Objects are updated in place, so a request in progress keeps working on the same player, brand or contest.
@@ -2143,8 +2163,7 @@ function generalLeaderboard(me = null, B) {
 
 // ---------- Super admin API (Credexon's view of all client brands; SUPER_ADMIN_EMAILS, enforced in the HTTP handler) ----------
 const DAY = 86_400_000;
-const utcDay = (t) => new Date(t).toISOString().slice(0, 10);
-// Events of one brand: by the contest they belong to, or the brand they name. Events with neither are left out.
+// One brand's lines among the newest 5,000 of all brands, for the activity list only. Numbers come from rows or `totals`.
 function brandEvents(B) {
   const ids = new Set(brandContests(B).map((c) => c.id));
   return db.events.filter((e) => (e.contestId ? ids.has(e.contestId) : e.brandId === B.id));
@@ -2167,39 +2186,28 @@ function brandSums(B) {
   return out;
 }
 function brandSummary(B, now = Date.now()) {
-  const contests = brandContests(B), ev = brandEvents(B), sums = brandSums(B);
+  const contests = brandContests(B), T = brandTotals(totals, B.id), sums = brandSums(B);
   const players = brandPlayers(B).filter((u) => u.email);
   const coupons = players.flatMap((u) => u.wallets[B.id].coupons || []).filter(isCoupon);
-  const quizDone = ev.filter((e) => e.type === "quiz_completed");
-  const ai = db.aiUsage.filter((a) => a.brandId === B.id);
-  const activeIn = (from, to) => new Set(ev.filter((e) => e.user && e.t >= from && e.t < to).map((e) => e.user)).size;
-  const days = Array.from({ length: 30 }, (_, i) => utcDay(now - (29 - i) * DAY));
-  const trend = Object.fromEntries(days.map((d) => [d, { active: new Set(), quizPlays: 0, joins: 0 }]));
-  for (const e of ev) {
-    const d = trend[utcDay(e.t)];
-    if (!d) continue;
-    if (e.user) d.active.add(e.user);
-    if (e.type === "quiz_started") d.quizPlays++;
-    if (e.type === "joined") d.joins++;
-  }
   const t = B.api?.totals || {};
   return {
     id: B.id, name: B.name, externalId: B.externalId || null, currency: B.currency || "USD",
     contests: contests.length, liveContests: contests.filter((c) => c.status === "live").length,
     players: players.length,
     newPlayers7d: players.filter((u) => u.wallets[B.id].openedAt >= now - 7 * DAY).length,
-    active7d: activeIn(now - 7 * DAY, now + 1), activePrev7d: activeIn(now - 14 * DAY, now - 7 * DAY),
+    active7d: activeOn(T, lastDays(7, now)), activePrev7d: activeOn(T, lastDays(7, now - 7 * DAY)), // whole UTC days, today included
     joins: sums.joins, quizPlays: sums.quizPlays,
-    avgQuizScore: quizDone.length ? Math.round((quizDone.reduce((n, e) => n + e.correct / e.total, 0) / quizDone.length) * 100) : null,
-    earnActions: ev.filter((e) => e.type === "action" || e.type === "ad_completed").length,
+    avgQuizScore: avgScore(T), earnActions: T.earnActions,
     couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length,
     trackedSales: Math.round(((t.couponSales || 0) + (t.purchaseValue || 0)) * 100) / 100,
-    aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
-    lastActivity: ev.filter((e) => e.user).at(-1)?.t ?? null,
+    aiCalls: T.ai.calls, aiCostUSD: Math.round(T.ai.costUSD * 10000) / 10000,
+    lastActivity: T.lastActivity,
     paused: B.paused || null, pilotSafe: isPilotSafe(B), health: healthOf(B.id, now), usage: usageOf(B, now),
-    trend: days.map((d) => ({ day: d, active: trend[d].active.size, quizPlays: trend[d].quizPlays, joins: trend[d].joins })),
+    trend: lastDays(30, now).map((d) => ({ day: d, active: activeOn(T, [d]), quizPlays: sumOf(T, [d], "quizPlays"), joins: sumOf(T, [d], "joins") })),
   };
 }
+// The average of every finished quiz's score, in %.
+function avgScore(T) { return T.quizzesDone ? Math.round((T.scores / T.quizzesDone) * 100) : null; }
 // Health counts per brand per UTC day: server errors (500) and refused-for-rate-limit (429) API calls.
 // Kept in memory only (they restart from zero when the server restarts or wakes); `healthSince` says from when.
 const healthSince = Date.now();
@@ -2217,13 +2225,11 @@ function healthOf(id, now = Date.now()) {
 // Plan and this month's usage (UTC calendar month): ready for pricing; billing itself comes later.
 const PLANS = { pilot: "Pilot (free)" };
 function usageOf(B, now = Date.now()) {
-  const from = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1);
-  const ev = brandEvents(B).filter((e) => e.t >= from), ai = db.aiUsage.filter((a) => a.brandId === B.id && a.t >= from);
+  const T = brandTotals(totals, B.id), days = lastDays(new Date(now).getUTCDate(), now); // the 1st until today
   return {
-    plan: B.plan || "pilot", planLabel: PLANS[B.plan || "pilot"] || B.plan, month: utcDay(from).slice(0, 7),
-    activePlayers: new Set(ev.filter((e) => e.user).map((e) => e.user)).size,
-    quizPlays: ev.filter((e) => e.type === "quiz_started").length,
-    aiCalls: ai.length, aiCostUSD: Math.round(ai.reduce((n, a) => n + (a.costUSD || 0), 0) * 10000) / 10000,
+    plan: B.plan || "pilot", planLabel: PLANS[B.plan || "pilot"] || B.plan, month: utcDay(now).slice(0, 7),
+    activePlayers: activeOn(T, days), quizPlays: sumOf(T, days, "quizPlays"),
+    aiCalls: sumOf(T, days, "aiCalls"), aiCostUSD: Math.round(sumOf(T, days, "aiCostUSD") * 10000) / 10000,
   };
 }
 // The client's own id for a brand (its vendor id in their marketplace, Batch 4): B.externalId. Same characters as a
@@ -2378,7 +2384,7 @@ function forgetPrivateDemo(id) {
   for (const c of contests) { c.status = "ended"; db.contests.splice(db.contests.indexOf(c), 1); } // "ended" stops a quiz or question set still being written for it
   for (const cid of cids) { drop(db.pools, cid); boardCache.delete(cid); }
   delete db.brands[id];
-  delete health[id]; generalCache.delete(id);
+  delete health[id]; generalCache.delete(id); if (totals) forgetBrand(totals, id, cids);
   if (found) idx = null; // player indexes are worked out again without it
   return found;
 }
@@ -2576,7 +2582,6 @@ const superRoutes = {
     const now = Date.now(), dayStart = new Date(now).setUTCHours(0, 0, 0, 0);
     return {
       generatedAt: now, storage: store.kind, model: MODEL,
-      eventsFrom: db.events[0]?.t ?? null, // the activity log keeps the newest events only
       healthSince, unbranded: healthOf("none", now),
       ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
       ledger: checkLedger(), // coins in every wallet vs the coin ledger
@@ -2588,16 +2593,16 @@ const superRoutes = {
   "GET /api/super/brand": (q) => {
     const B = Object.hasOwn(db.brands, String(q.id)) ? db.brands[q.id] : null;
     if (!B) fail(404, "No such brand");
-    const ev = brandEvents(B), now = Date.now();
+    const now = Date.now(), T = brandTotals(totals, B.id), days30 = lastDays(30, now);
     return {
       ...brandSummary(B, now),
       contests: brandContests(B).map((c) => {
-        const ce = ev.filter((e) => e.contestId === c.id), done = ce.filter((e) => e.type === "quiz_completed");
+        const t = contestTotals(totals, c.id);
         const real = standings(c).filter((p) => p.user);
         return {
           id: c.id, name: c.name, status: c.status, endsAt: c.endsAt, players: real.length, quizEnabled: Boolean(c.quiz?.enabled),
           quizPlays: contestSums(c).quizPlays,
-          pctRight: done.length ? Math.round((done.reduce((n, e) => n + e.correct, 0) / done.reduce((n, e) => n + e.total, 0)) * 100) : null,
+          pctRight: t.asked ? Math.round((t.right / t.asked) * 100) : null,
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET },
           top: real.slice(0, 5).map((p) => ({ rank: p.rank, name: p.name, points: p.points })), // names only, never emails
         };
@@ -2607,11 +2612,10 @@ const superRoutes = {
         keyLastUsed: Math.max(0, ...(B.api?.keys || []).map((k) => k.lastUsedAt || 0)) || null,
         webhook: Boolean(B.api?.webhookUrl), embedSites: (B.api?.embedOrigins || []).length,
         deliveries: (B.api?.deliveries || []).slice(0, 10).map(({ type, attempt, status, ok, t }) => ({ type, attempt, status, ok, t })),
-        failed7d: (B.api?.deliveries || []).filter((d) => !d.ok && d.t >= now - 7 * DAY).length,
+        failed7d: sumOf(T, lastDays(7, now), "hooksFailed"), // not from deliveries: that list keeps only the newest tries
         totals: B.api?.totals || {},
       },
-      ai: { calls30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY).length,
-        failed30d: db.aiUsage.filter((a) => a.brandId === B.id && a.t >= now - 30 * DAY && !a.ok).length },
+      ai: { calls30d: sumOf(T, days30, "aiCalls"), failed30d: sumOf(T, days30, "aiFailed") },
       games: { on: Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id]) => id), added: Object.keys(B.games || {}), stats: B.gameStats || {} },
       onboarding: onboardingChecklist(B),
       pilotSafeInfo: B.pilotSafe ? { on: B.pilotSafe.on, at: B.pilotSafe.at, reason: B.pilotSafe.reason } : null,
@@ -2779,12 +2783,11 @@ Object.assign(routes, {
 });
 
 // ---------- Admin API (Credexon staff and brand admins; brand limits enforced in the HTTP handler) ----------
-// A brand admin's AI panel counts only their brand's calls (the in-memory log; staff see the all-time platform totals).
-function brandAiTotals(ai) {
-  const ok = ai.filter((a) => a.ok), cost = ok.reduce((s, a) => s + (a.costUSD || 0), 0), ms = ok.reduce((s, a) => s + (a.ms || 0), 0);
-  return { calls: ai.length, ok: ok.length, failed: ai.length - ok.length, totalCostUSD: cost, avgCostUSD: ok.length ? cost / ok.length : null, avgMs: ok.length ? Math.round(ms / ok.length) : null,
-    recent: ai.slice(-10).reverse().map(({ refused, ...a }) => (a.error ? { ...a, error: "No usable questions this time" } : a)) }; // our key and credit are not a brand's business
-}
+// The AI panel: a brand admin's counts only their brand's calls, staff see the all-time platform totals (db.aiTotals).
+// recent: the last calls still in memory. Why a call failed (our key, our credit) is not a brand's business.
+const aiPanel = ({ calls, ok, costUSD, okMs }, recent, staff) => ({ calls, ok, failed: calls - ok, totalCostUSD: costUSD,
+  avgCostUSD: ok ? costUSD / ok : null, avgMs: ok ? Math.round(okMs / ok) : null,
+  recent: recent.slice(-10).reverse().map(({ refused, ...a }) => (a.error && !staff ? { ...a, error: "No usable questions this time" } : a)) });
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
 // The Reviews screen loads Overview too. Keep account keys in the server's standings,
@@ -2809,12 +2812,8 @@ Object.assign(routes, {
     const users = brandPlayers(B); // this brand's players only
     // This brand's activity only: its contests and events naming it (B2-15). Events with no brand (sign-ins, sign-ups)
     // say what a shared player did elsewhere, or that they are an admin of another brand, so they are left out.
-    const ev = brandEvents(B);
-    const sums = brandSums(B);
+    const ev = brandEvents(B), T = brandTotals(totals, B.id), sums = brandSums(B);
     const ai = db.aiUsage.filter((a) => a.brandId === B.id || (!a.brandId && ctx.staff)); // old unbranded calls: staff only
-    const quizDone = ev.filter((e) => e.type === "quiz_completed");
-    const lastSeen = {};
-    for (const e of ev) if (e.user) lastSeen[e.user] = e.t;
     return {
       model: MODEL,
       aiReady: Boolean(process.env.ANTHROPIC_API_KEY),
@@ -2822,11 +2821,11 @@ Object.assign(routes, {
         users: users.length,
         liveContests: contests.filter((c) => c.status === "live").length,
         joins: sums.joins, quizPlays: sums.quizPlays,
-        avgQuizScore: quizDone.length ? Math.round((quizDone.reduce((s, e) => s + e.correct / e.total, 0) / quizDone.length) * 100) : null,
+        avgQuizScore: avgScore(T),
         pointsAwarded: sums.points, coinsPaidOut: sums.coinsPaid, coinsRedeemed: sums.coinsRedeemed, reviews: sums.reviews,
       },
       contests: contests.map((c) => {
-        const ce = ev.filter((e) => e.contestId === c.id), sum = contestSums(c);
+        const sum = contestSums(c);
         const lb = standings(c);
         const firstReal = lb.find((p) => p.user);
         return {
@@ -2834,11 +2833,11 @@ Object.assign(routes, {
           realPlayers: users.filter((u) => u.joined[c.id]).length,
           quizPlays: sum.quizPlays, pointsAwarded: sum.points, coinsPaid: sum.coinsPaid,
           leader: adminStanding(lb[0]), bestRealPlayer: adminStanding(firstReal) || null,
-          pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: ce.filter((e) => e.type === "quiz_started" && e.source === "pool").length },
+          pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: contestTotals(totals, c.id).fromPool },
         };
       }),
       // This brand's stats only: a brand admin never sees what the player did at other brands.
-      users: users.map((u) => { const here = playerAtBrand(u, B), since = here.since ?? u.createdAt; return { name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...here.stats, joinedAt: since, lastSeen: lastSeen[u.key] || since }; })
+      users: users.map((u) => { const here = playerAtBrand(u, B), since = here.since ?? u.createdAt; return { name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...here.stats, joinedAt: since, lastSeen: T.seen.get(u.key) || since }; })
         .sort((a, b) => b.pointsEarned - a.pointsEarned),
       products: routes["GET /api/state"]({}, {}, { brand: B }).products,
       shop: B.shop.map((i) => (i.pool ? { ...i, free: stockOf(B, i) } : i)),
@@ -2847,15 +2846,8 @@ Object.assign(routes, {
       ads: B.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
         completionRate: a.stats.plays ? a.stats.completions / a.stats.plays : null, ctr: a.stats.impressions ? a.stats.clicks / a.stats.impressions : null })),
       adDailyCap: AD_DAILY_CAP,
-      ai: !ctx.staff ? brandAiTotals(ai) : {
-        // All-time totals (db.aiTotals); the in-memory log only holds the newest calls.
-        calls: db.aiTotals.calls, ok: db.aiTotals.ok, failed: db.aiTotals.calls - db.aiTotals.ok,
-        totalCostUSD: db.aiTotals.costUSD,
-        avgCostUSD: db.aiTotals.ok ? db.aiTotals.costUSD / db.aiTotals.ok : null,
-        avgMs: db.aiTotals.ok ? Math.round(db.aiTotals.okMs / db.aiTotals.ok) : null,
-        recent: ai.slice(-10).reverse(),
-      },
-      recentEvents: ev.slice(-25).reverse().map(adminEvent),
+      ai: aiPanel(ctx.staff ? db.aiTotals : { ...T.ai, costUSD: T.ai.okCostUSD }, ai, ctx.staff),
+      recentEvents: (ev.length < T.recent.length ? T.recent : ev).slice(-25).reverse().map(adminEvent), // T.recent: busier brands pushed this one's lines out of memory
       topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name + (isPrivateDemo(db.brands[id]) ? " (private demo)" : "") })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
@@ -3284,7 +3276,7 @@ Object.assign(routes, {
   "POST /api/admin/reset": async (_, b, ctx) => {
     if (IS_PROD) fail(403, "Reset is disabled on the live site");
     if (!ctx.staff) fail(403, "Only Credexon staff can reset demo data");
-    await freshDb(); idx = null; boardEpoch++; save(); store.checkAll(true); return { ok: true };
+    await freshDb(); await countLogs(); idx = null; boardEpoch++; save(); store.checkAll(true); return { ok: true };
   },
 });
 
@@ -3549,6 +3541,9 @@ server.on("error", (err) => {
 // Take in the rows the other copy saved while this one started up (a deploy overlaps the two; the store has listened
 // since load(), B3-4), then hear its changes from now on. Before the first auto-end and the first request.
 await store.listen(takeInOtherCopy);
+// Five minutes later that copy has stopped: add the lines it wrote after countLogs().
+setTimeout(() => store.othersLines(COUNTED, NOT_COUNTED, (kind, line) => addLine(totals, kind, line, brandOfLine(line)))
+  .catch((err) => console.error("[totals] couldn't read the other copy's lines:", err.message)), 5 * 60_000).unref();
 autoEndContests();
 server.listen(PORT, HOST, () => {
   console.log(`Credexon League running (${IS_PROD ? "production" : "development"}, storage: ${store.kind}):\n  Player app:  ${APP_URL}\n  Brand admin: ${APP_URL}/admin`);

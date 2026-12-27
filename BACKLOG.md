@@ -89,7 +89,7 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **B1-4:** pool sets are handed out in the same order, so a second account learns the next set's answers. Pick a random unseen set; per-player sets for prize contests.
 - [ ] **B1-10:** names can copy another player's with a double space or a look-alike letter; squeeze spaces, compare a folded form, keep it in an index.
 - [ ] **B2-16:** `/api/super/admins`, the demo-players route and `POST /api/profile` scan every player; use `userByEmail` and a name index.
-- [ ] **B3-4 rest:** log lines (events, ledger, track) the old copy writes during a deploy overlap reach the new copy only at its next restart; each copy keeps its own `trackSeq`.
+- [ ] **B3-4 rest:** log lines (events, ledger, track) the old copy writes during a deploy overlap reach the new copy's memory only at its next restart (the admin totals add them after 5 minutes, Dec 27); each copy keeps its own `trackSeq`.
 - [ ] **B2-2 rest:** no start-up check for contests already saved with the same id (repairing one changes production data).
 - [ ] **B1-2 rest (product):** a quiz started just before `endsAt` and finished after it scores 0; count answers given before the end, or warn the player when a quiz can't be finished in time.
 - [ ] **B3-3 rest:** the player whose live AI call raced a facts change still gets that one quiz from the old facts (it stays out of the pool).

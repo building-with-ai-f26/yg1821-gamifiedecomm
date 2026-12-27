@@ -38,10 +38,12 @@
 | `tests/app.test.mjs` | Automated game-rule tests (`npm test`) |
 | `tests/client-brand.test.mjs` | Tests for the age and place check, prize types and winner list at client brands |
 | `tests/codes.test.mjs` | Tests for a brand's own discount codes: given once, kept for winners, never shown back |
+| `tests/totals.test.mjs` | Tests for the admin totals and reading the whole log (also on Postgres with `TEST_DATABASE_URL`) |
 | `tests/private-demo.test.mjs` | Tests for private demos: what they show, what they refuse, and that deleting one can touch nothing else (also runs with `TEST_DATABASE_URL`) |
 | `tests/games.test.mjs` | Unit tests for `lib/games.js` (odds over 10,000 picks, payout maths, settings checks) |
 | `scripts/hash-password.js` | Makes `ADMIN_PASSWORD_HASH` |
 | `TECHNICAL.md` | Architecture, API reference, third-party services and credentials inventory |
+| `lib/totals.js` | Adds up the whole activity and AI-call log per brand and contest, for the numbers no row holds (quiz scores, activity per day, last seen, AI cost) |
 | `lib/ratelimit.js` | In-memory fixed-window rate limiter |
 | `lib/text.js` | `cleanText()`: makes stored text safe for Postgres (no NUL, no half emoji, cut by whole characters) |
 | `app/verify.html` | Page the sign-in email links to ("Sign me in" button) |
@@ -69,6 +71,7 @@
 - **Review points and admin privacy** — Reuse the contest editor from Reviews. Preview points only from joined live contests and clear unsent drafts when the account changes. Reviews also fetches Overview. Keep internal player and staff keys out of every brand admin response, including standings, activity, contest payouts and Reports. Preserve those keys in server-side records.
 - **Live updates:** open pages hold one Server-Sent Events connection (`GET /api/live`); `save()` triggers a "change" message (at most once a second, no player data) and pages reload `/api/state`. The page never reloads mid-quiz or while a text field has focus.
 - **Logs** (`db.events`, `db.aiUsage`, `db.track`, `db.ledger`) are written line by line with `keepLog()`; never put them back in the state row.
+- **Numbers on admin pages (Dec 27):** never count `db.events` or `db.aiUsage`: they hold only the newest 5,000 lines of all brands, so a quiet brand's numbers shrank. All-time numbers come from rows, with the same sums as Reports (`contestSums()`, `brandSums()`); what no row holds comes from `totals` (`lib/totals.js`), counted once at start-up from the whole log and with every `keepLog()` after that.
 - **Coins change only through `moveCoins(u, B, amount, kind, what, ref)`**: it updates the wallet, history and stats and writes the ledger line. Never write `W.coins` directly; `/super`'s ledger check flags any wallet that doesn't match.
 - **Prizes** are coins, a reward note (e.g. "Free AirPods"), or both; a reward lands in the winner's My Coupons with a `WIN-` code when the contest ends.
 - **Brands side by side:** `db.brands[id]` holds each brand's profile, time zone, catalog + stats, shop and ads; every contest has a `brandId`. Pages say which brand with `?brand=<id>` (sent as the `X-Brand` header; none = `db.defaultBrand`). Players keep **one Credexon coins wallet per brand** (`u.wallets[brandId]`: coins, coupons, VIP pass, streak, ad count, history), opened with the welcome coins on first visit (`walletOf()`). The 5-contest limit and Earn actions count only that brand's contests. Changing a brand's facts or catalog clears only its own pools (`clearPools(B)`). Real brands (e.g. Apple) use accurate public facts only.

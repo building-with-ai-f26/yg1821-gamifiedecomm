@@ -121,7 +121,7 @@ function render() {
   <header><img src="/media/credexon-logo.png" alt=""><h1>Super admin · all client brands</h1><span class="sp"></span>
     <button class="btn ghost" onclick="newBrand()">+ New brand</button><button class="btn ghost" onclick="load()">Refresh</button><button class="btn" onclick="exportCsv()">Export CSV</button></header>
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
-    activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
+    counts cover everything since a brand started; days and months are UTC ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
     Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, switching pilot-safe mode, pausing a brand, and making or deleting private demos.</p>
   ${(O.alarm || []).length ? `<div class="card" id="alarm" role="alert" style="border-color:var(--red)"><h2 style="margin-top:0">⚠️ Needs attention</h2>
