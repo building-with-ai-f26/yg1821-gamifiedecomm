@@ -214,7 +214,7 @@ async function load() {
   $("sub").textContent = D.brand.tagline || "";
   $("pd").hidden = !D.brand.privateDemo;
   $("pd").textContent = D.brand.privateDemo ? `Private demo, not affiliated with or endorsed by ${D.brand.name}` : "";
-  $("note").textContent = D.brand.real ? `Demo: not affiliated with ${D.brand.name}.` : "";
+  $("note").textContent = !D.brand.demo ? "" : D.brand.real ? `Demo: not affiliated with ${D.brand.name}. Prizes are examples.` : "Demo: a made-up brand. Prizes are examples.";
   if (D.brand.paused) { $("list").innerHTML = '<p class="mut">This League is paused for now. Check back soon.</p>'; height(); return; }
   // data-contest: only that contest (when it isn't live, a note and a link to the League instead).
   const live = D.contests.filter((c) => c.status === "live" && (!opt.contest || c.id === opt.contest));

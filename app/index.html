@@ -160,7 +160,7 @@ tr.demo td{opacity:.6}
 <main>
 <section class="screen on" id="s-contests">
  <h1>🏅 Contests</h1>
- <p class="mut">Join up to <b id="maxc">5</b> live contests at a time. Each contest has its own <b>points</b> leaderboard; top players win <b>coins</b> when it ends.</p>
+ <p class="mut">Join up to <b id="maxc">5</b> live contests at a time. Each contest has its own <b>points</b> leaderboard; top players win <b>prizes</b> when it ends.</p>
  <div id="pausednote"></div>
  <div id="newhere"></div>
  <div id="needreg" class="card" style="display:none"></div>
@@ -207,7 +207,7 @@ tr.demo td{opacity:.6}
 <section class="screen" id="s-wallet">
  <h1>👛 My Wallet</h1>
  <div class="stats"><div class="card" style="margin:0"><small class="mut">Balance</small><b class="price" id="wbal">0</b></div><div class="card" style="margin:0"><small class="mut">Coins earned</small><b class="up" id="wearn">0</b></div><div class="card" style="margin:0"><small class="mut">Coins spent</small><b class="down" id="wspent">0</b></div></div>
- <p class="note">Coins come from your welcome bonus, contest prizes and Games. Points you earn in contests stay in those contests.</p>
+ <p class="note">Coins come from your welcome bonus, contest prizes and, where a brand has them, Games. Points you earn in contests stay in those contests.</p>
  <h2>🪙 Coin history</h2><div class="card" id="hist"></div>
 </section>
 
@@ -770,7 +770,7 @@ function render() {
       <li><b>Join</b> the contest (you can be in up to ${D.maxActiveContests} live contests at once).</li>
       <li><b>Earn points</b> with product actions in the Rewards Shop → Earn tab. Each action counts in every joined contest that scores it.</li>
       ${c.quiz.enabled ? `<li><b>Play the quiz</b>: ${c.quiz.questions} AI-written questions per play, up to ${c.quiz.maxPlays} plays. Quiz points count in this contest only.</li>` : ""}
-      <li><b>Climb the leaderboard.</b> When the contest ends (${endDate(c)}), the top real players win the coins on the Prizes tab, automatically.</li></ol>
+      <li><b>Climb the leaderboard.</b> When the contest ends (${endDate(c)}), the top real players win the prizes on the Prizes tab.</li></ol>
       <button class="btn ghost sm" onclick="go('howto')">Full How to Play guide →</button></div>`;
     $("d-body").innerHTML = body;
   }
@@ -1041,8 +1041,8 @@ function closeAd() { if (AD?.timer) clearInterval(AD.timer); AD = null; $("admod
 // ---------- Help pages: How to Play, Game modes, About (Build 5) ----------
 // Numbers come from the live contests, so the pages always match what the brand admin set.
 const MODES = {
-  league: { icon: "🏆", name: "Season League", short: "The main event. Earn points with every action and the quiz over several weeks.", how: "Free to join. Reviews, ratings, referrals, purchases, the AI quiz and your daily streak all score.",
-    safeHow: "Free to join. Reviews, ratings, the AI quiz and your daily streak all score." },
+  league: { icon: "🏆", name: "Season League", short: "The main event. Earn points with product actions, and with the quiz where a contest has one.", how: "Free to join. Reviews, ratings, referrals, purchases, the AI quiz and your daily streak all score.",
+    safeHow: "Free to join. Each contest says which of these score: reviews, ratings, the AI quiz, ads and your daily streak." },
   trivia: { icon: "🧠", name: "Trivia Cup", short: "Quiz only. Your quiz answers are the only thing that scores.", how: "Free to join. Play the AI quiz up to the contest's play limit; shop actions don't count here." },
   sprint: { paid: true, icon: "⚡", name: "Sprint", short: "Short and competitive, with a coin entry fee and bigger prizes.", how: "Pay the entry fee in coins. A few days long; usually shop actions only, no quiz." },
   vip: { paid: true, icon: "💎", name: "VIP Cup", short: "Invite only: needs a VIP pass from the Rewards Shop.", how: "Buy a VIP Contest Entry Pass with coins, then enter. Harder quiz, bigger prizes." },
@@ -1060,6 +1060,7 @@ function renderHelp() {
   const brand = esc(D.brand.name);
   // Pilot-safe brands: no purchase, referral or photo points, no paid entry, no games, so none of this text names them.
   const safe = D.brand.pilotSafe, pd = D.brand.privateDemo, ads = D.brand.hasAds !== false;
+  const asks = !D.brand.demo && !pd; // client brands ask for age and place once
   const where = { review: "Rewards Shop → Earn", photo: "Rewards Shop → Earn", rating: "Rewards Shop → Earn", referral: "Rewards Shop → Earn", purchase: "Rewards Shop → Earn", ad: "Rewards Shop → Earn → Watch an ad", quiz_correct: "Contest → Play quiz", quiz_perfect: "Contest → Play quiz", streak: "Just open the app each day" };
   const scoreTable = `<div class="tw"><table><tr><th>Action</th><th>Where</th>${live.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr>
     ${Object.entries(D.actions).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
@@ -1079,7 +1080,7 @@ function renderHelp() {
       <div class="wb">Your email<br><b>you@example.com</b></div><span class="wbtn">Email me a code</span>
       <div class="wb hi">Code from the email<br><b style="letter-spacing:6px">4 8 2 1</b></div><div class="wb">No password, no switching tabs.</div>
       <div class="wtoast">🪙 +500 welcome coins</div></div>
-      <figcaption><span class="n">1</span><b>Sign in with your email</b>New players start with 500 coins.</figcaption></figure>
+      <figcaption><span class="n">1</span><b>Sign in with your email</b>${asks ? "Give your date of birth and where you live, once. " : ""}New players start with 500 coins.</figcaption></figure>
 
     <figure><div class="phone"><div class="bar"><b>🏅 Contests</b><span>● Live</span></div>
       <div class="wb hi"><span class="wtag">${c0 ? esc(c0.tag || "") : "FREE ENTRY"}</span><br><b>${c0 ? esc(c0.name) : "Season League"}</b><br>⏳ ${c0 ? timeLeft(c0) : "7d 00h"} left<br>🏆 1st: ${c0 ? prizeText(c0.prizes[0]) : "1,000 coins"}<br><span class="wbtn hi" style="margin-top:5px">Join free</span></div>
@@ -1110,8 +1111,8 @@ function renderHelp() {
     <figure><div class="phone"><div class="bar"><b>👛 Wallet</b><span>🪙 1,500</span></div>
       <div class="wb">🏆 Prize: #1 in ${c0 ? esc(c0.name) : "Season League"} <b style="color:var(--ok)">+1,000</b></div>
       <div class="wb hi">🎁 ${s0 ? esc(s0.emoji + " " + s0.name) : "Reward"} · ${s0 ? fmt(s0.cost) : 300} coins<br><span class="wbtn hi" style="margin-top:4px">Redeem</span></div>
-      <div class="wb">🎟️ Coupon <b>CRX-7F3A2B</b><br>${pd ? "An example code" : "Use it at checkout"}</div></div>
-      <figcaption><span class="n">6</span><b>Win coins, spend them</b>Top players win coins when a contest ends; redeem them for rewards.</figcaption></figure>
+      <div class="wb">🎟️ Coupon <b>CRX-7F3A2B</b><br>${pd ? "An example code" : "Kept in My Coupons"}</div></div>
+      <figcaption><span class="n">6</span><b>Win coins, spend them</b>Top players win the contest's prizes when it ends; redeem coins for rewards.</figcaption></figure>
   </div></div>
 
   <div class="two">
@@ -1133,19 +1134,19 @@ function renderHelp() {
 
   <div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. A new day starts at midnight in the brand's time zone (${esc(D.brand.timeZone)}). Joined a contest later in the day? It still gets today's bonus.</p></div>
 
-  ${!ads ? "" : `<div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand} or its ad partners; tapping the ad's link is optional.</p></div>`}
+  ${!ads ? "" : `<div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand}${safe ? "" : " or its ad partners"}; tapping the ad's link is optional.</p></div>`}
 
   <div class="card"><h2 style="margin-top:0">🏅 Leaderboards and who wins</h2><ol class="howto">
     <li><b>Most points wins.</b> Each contest ranks its real players by points.</li>
     <li><b>Ties:</b> on equal points, whoever reached that score first ranks higher.</li>
     <li><b>Demo players</b> (marked "Demo") show sample scores so new contests aren't empty. They have no rank and never win: prizes always go to real players.</li>
     <li><b>Live:</b> leaderboards update by themselves while you watch (green dot in the menu).</li>
-    <li><b>When a contest ends</b> (see "time left" on each contest), prizes are paid in coins automatically to the top ranks, shown on each contest's Prizes tab. Ended contests can't be joined.</li>
+    <li><b>When a contest ends</b> (see "time left" on each contest), the top ranks get the prizes on the contest's Prizes tab: coins go to your wallet, coupons and goodies to <b>My Coupons</b>. Ended contests can't be joined.</li>
   </ol></div>
 
   <div class="card"><h2 style="margin-top:0">🎁 Rewards Shop and coupons</h2><ol class="howto">
     <li><b>Earn tab:</b> product actions that score points (reviews, ratings${safe ? "" : ", referrals, purchases with coupon GLOWLEAGUE"}).</li>
-    <li><b>Redeem tab:</b> spend coins on coupons, products${safe ? " and experiences" : ", experiences and passes"}.</li>
+    <li><b>Redeem tab:</b> spend coins on the rewards ${brand} has put there, such as coupons or products${safe ? "" : ", or a VIP pass"}.</li>
     <li><b>Coupons:</b> every redemption gives you a code (CRX-…) in <b>My Coupons</b>${pd ? ". Here they are examples: no store accepts them" : ` to use at ${brand}'s store`}.</li>
     ${safe ? "" : "<li><b>VIP pass:</b> unlocks VIP contests.</li>"}
   </ol></div>
@@ -1159,7 +1160,7 @@ function renderHelp() {
     <details><summary>I did an action but got no points. Why?</summary><p>You need to have joined a live contest that scores that action (see "How you score" above). Reviews also need 30+ words, and each product can be reviewed${safe ? "" : ", photographed"} and rated once.</p></details>
     <details><summary>How long does a contest last?</summary><p>The brand sets it: from a few days${safe ? "" : " (Sprints)"} to several weeks${safe ? "" : " (Season Leagues)"}. Each contest card shows the time left; Game modes shows the end date.</p></details>
     <details><summary>Can I lose coins?</summary><p>Only by spending them: on rewards${safe ? "" : ", a VIP pass or a Sprint entry fee"}. Points never turn into coins directly; prizes do.</p></details>
-    <details><summary>Is my email shown to other players?</summary><p>No. Leaderboards show only your display name, which you can change with "Edit name".</p></details>
+    <details><summary>Is my email shown to other players?</summary><p>No. Leaderboards show only your display name, which you can change with "Edit name".${asks ? ` ${brand} can see your email.` : ""}</p></details>
   </div>`;
 
   $("modesbody").innerHTML = `<div class="grid">${Object.entries(MODES).filter(([, m]) => !safe || !m.paid).map(([k, m]) => { const cs = live.filter((c) => modeOf(c) === k);
@@ -1172,7 +1173,7 @@ function renderHelp() {
     return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${safe && m.safeHow || m.how}</p>${mini}
       ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${prizeText(c.prizes[0])}${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
    <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"}${ads ? " · 📺 sponsored ad" : ""} · 🔥 daily streak</p><div class="steps">
-    <div class="step"><b>🧠 AI trivia quiz</b><p>5 fresh questions per play: brand, industry and general knowledge.</p></div>
+    <div class="step"><b>🧠 AI trivia quiz</b><p>AI-written questions, never the same one twice in a contest: the brand, its industry and, in some contests, general knowledge.</p></div>
     <div class="step"><b>⭐ Product actions</b><p>${safe ? "Reviews and ratings" : "Reviews, photos, ratings, referrals and purchases"} in the Rewards Shop.</p></div>
     <div class="step"><b>🔥 Daily streak</b><p>Bonus points on days 1, 3, 5 and 7 for showing up.</p></div>
     ${ads ? '<div class="step"><b>📺 Sponsored ads</b><p>Watch a short ad to the end for points in contests that score ads (up to 5 a day).</p></div>' : ""}
@@ -1183,7 +1184,7 @@ function renderHelp() {
   let leagueInfo = `Open a contest at <b>${brand}</b> to see how to earn points and what you can win.`;
   if (demo) {
     const description = D.brand.real ? "a real brand used as a demo (not affiliated with or endorsed by it)" : "a fictional brand";
-    leagueInfo = `<b>${brand}</b> is ${description} to show how Credexon League works inside a store. Products, purchases and referrals are simulated. No payment is ever taken.`;
+    leagueInfo = `<b>${brand}</b> is ${description} to show how Credexon League works inside a store. Purchases and referrals are simulated, and products and prizes are examples. No payment is ever taken.`;
   } else if (D.brand.privateDemo) {
     leagueInfo = `This is a private demo made by Credexon to show how a League for <b>${brand}</b> could look. It isn't affiliated with or endorsed by ${brand}. Prizes and coupons are examples, and nothing here can be bought.`;
   } else if (safe) {
@@ -1193,7 +1194,7 @@ function renderHelp() {
   <div class="hero"><h1 style="margin:0 0 6px">Shopping, made into a game</h1><p style="margin:0;opacity:.92">Credexon League is a loyalty game a brand adds to its own online store. Shoppers join points contests, play an AI trivia quiz about the brand, climb leaderboards and win coins they spend on the brand's rewards.</p></div>
   <div class="two" style="margin-top:12px">
     <div class="card"><h2 style="margin-top:0">For shoppers</h2><p class="mut" style="margin:0">A reason to come back: learn about products through a quick quiz, get rewarded for honest reviews${safe ? "" : " and referrals"}, and win real rewards. Free to play; no password.</p></div>
-    <div class="card"><h2 style="margin-top:0">For brands</h2><p class="mut" style="margin:0">A plug-in for the store: launch contests from an admin panel, choose the scoring, prizes, length and quiz topics, and see who's engaging. Quiz questions are written from the brand's own facts and catalog.</p></div>
+    <div class="card"><h2 style="margin-top:0">For brands</h2><p class="mut" style="margin:0">A plug-in for the store: launch contests from an admin panel, choose the scoring, prizes, length and quiz topics, and see who's engaging. Brand questions are written only from the brand's own facts and catalog.</p></div>
   </div>
   <div class="card"><h2 style="margin-top:0">${demo || D.brand.privateDemo ? "About this demo" : "About this League"}</h2><p class="mut" style="margin-top:0">${leagueInfo} "Demo" players on leaderboards are sample scores.</p>
     <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). ${D.brand.privateDemo ? "" : "The app uses PostHog analytics (page views, clicks and session recordings) to improve the game. "}Your email is never shown to other players.</p>

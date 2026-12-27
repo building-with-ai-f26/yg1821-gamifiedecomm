@@ -662,7 +662,7 @@ const NO_POINTS = { review: 0, photo: 0, rating: 0, referral: 0, purchase: 0, ad
 const QUIZ_OFF = { enabled: false, topic: "mix", difficulty: "balanced", questions: 5, maxPlays: 3 };
 const TEMPLATES = {
   trivia: { icon: "🧠", label: "Trivia sprint", hint: "Quiz only · 2 days", days: 2,
-    make: (b) => ({ name: `${b} Trivia Sprint`, desc: "Answer 5 quick questions about us. Up to 3 plays; your best scores add up. Top players win.",
+    make: (b) => ({ name: `${b} Trivia Sprint`, desc: "Answer 5 quick questions. Up to 3 plays, and every play adds to your score. Top players win.",
       scoring: { ...NO_POINTS, quiz_correct: 20, quiz_perfect: 50 }, quiz: { enabled: true, topic: "mix", difficulty: "easy", questions: 5, maxPlays: 3 } }) },
   reviews: { icon: "⭐", label: "Review & rate league", hint: () => `Reviews, ${O.brand.pilotSafe ? "" : "photos, "}ratings · 7 days`, days: 7,
     make: (b) => ({ name: `${b} Review League`, desc: `Review${O.brand.pilotSafe ? " and rate" : ", rate and post photos of"} products you own. Every review climbs the board.`,

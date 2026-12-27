@@ -3893,6 +3893,7 @@ test("player help shows the quiz timer, brand time zone and demo copy for demo b
     { name: "New Brand", timeZone: "Europe/London", demo: false, real: false, pilotSafe: false },
     { name: "GlowCart", timeZone: "Asia/Kolkata", demo: true, real: false, pilotSafe: false },
     { name: "Apple", timeZone: "America/New_York", demo: true, real: true, pilotSafe: false },
+    { name: "Prospect", timeZone: "America/New_York", demo: false, privateDemo: true, real: true, pilotSafe: true },
   ];
   for (const brand of brands) {
     const $ = pageElements();
@@ -3902,12 +3903,13 @@ test("player help shows the quiz timer, brand time zone and demo copy for demo b
     assert.ok(help.includes(brand.timeZone), `${brand.name} streak uses ${brand.timeZone}`);
     assert.ok(!/no timer|india time/i.test(help), "help omits outdated timer and time zone copy");
     assert.ok(about.includes("no purchase necessary"));
+    assert.equal(/can see your email|date of birth/.test(help), !brand.demo && !brand.privateDemo, `${brand.name}: only a client brand sees emails and asks for age`);
     assert.equal(about.includes("Product page and build log"), brand.demo);
     assert.equal(about.includes('href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/"'), brand.demo);
     if (brand.demo) {
       assert.ok(about.includes("About this demo") && about.includes("Built as a class project"), `${brand.name} demo disclosure`);
       assert.ok(about.includes(brand.real ? "a real brand used as a demo" : "a fictional brand"), `${brand.name} brand disclosure`);
-    } else {
+    } else if (!brand.privateDemo) {
       assert.ok(about.includes("About this League") && !/fictional|class project|about this demo/i.test(about),
         `new brand copy with pilot-safe ${brand.pilotSafe ? "on" : "off"}`);
     }

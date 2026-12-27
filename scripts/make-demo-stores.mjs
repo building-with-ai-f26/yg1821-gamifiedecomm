@@ -85,7 +85,7 @@ if (!only) fs.writeFileSync(new URL("index.html", out), `<!doctype html>
 <style>body{margin:0;background:#0d0f1e;color:#f1f2fb;font-family:-apple-system,Inter,system-ui,sans-serif;line-height:1.6}main{max-width:760px;margin:0 auto;padding:48px 20px}
 a{color:#ffc24b}.s{display:block;background:#181b38;border:1px solid #2b2f57;border-radius:12px;padding:14px 18px;margin:10px 0;text-decoration:none;color:#f1f2fb}.s span{color:#a3a7cf;display:block;font-size:14px}</style></head><body><main>
 <h1>Client demo stores</h1>
-<p>Mock store pages, one per demo brand, each with the live Credexon League embedded the way a client would add it. They're demos only: not affiliated with these brands, and nothing is for sale.</p>
+<p>Mock store pages, one per demo brand, each with the live Credexon League embedded the way a client would add it. They're demos only: not affiliated with these brands, nothing is for sale, and prizes are examples.</p>
 ${brands.map((b) => `<a class="s" href="${b.id}.html"><b>${esc(b.name)} demo store</b><span>${esc(b.tagline)}</span></a>`).join("\n")}
 <p><a href="credexon-league-client-tour.mp4">Recorded tour (2:12 video)</a> · <a href="credexon-league-one-pager.pdf">One-page overview (PDF)</a> · <a href="${LEAGUE}/developers">Developer guide</a> · <a href="${LEAGUE}">Credexon League</a></p>
 </main></body></html>

@@ -1,11 +1,11 @@
 # Credexon League
 
-> **One-line pitch:** Brand-run points contests for shoppers: earn points with reviews, referrals, purchases and an AI-generated brand quiz, climb the leaderboard, and win coins to spend on the brand's products.
+> **One-line pitch:** Brand-run points contests for shoppers: earn points with an AI-generated brand quiz, reviews, ratings and daily visits, climb the leaderboard, and win coins to spend on the brand's rewards.
 
 - **Builder:** Yash (`yg1821-droid`)
 - **Pod:** [Pod Name / Number]
 - **Product Page & Living PRD:** https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/
-- **App:** runs locally through Week 4; add a cloud URL in Build 5.
+- **App:** https://credexon-league.onrender.com
 
 ## Start here: Build 1
 

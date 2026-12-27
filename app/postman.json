@@ -50,7 +50,7 @@
       "name": "Replace the catalog (1–100 products)",
       "request": {
         "method": "PUT",
-        "description": "PUT /api/v1/brand/catalog. Level 1, required for purchase points: send your products with YOUR product ids once, and again when they change. Products added in the admin get random ids, so purchases reported with your ids would 404 without this sync. At most 100 products, because every product goes into the AI quiz prompt. Ids are never shortened: an id over 40 characters, or with other characters than A-Z a-z 0-9 _ . -, answers 400 naming the product, and nothing is saved. Guide: https://credexon-league.onrender.com/developers",
+        "description": "PUT /api/v1/brand/catalog. Level 1, required to report purchases: send your products with YOUR product ids once, and again when they change. Products added in the admin get random ids, so purchases reported with your ids would 404 without this sync. At most 100 products, because every product goes into the AI quiz prompt. Ids are never shortened: an id over 40 characters, or with other characters than A-Z a-z 0-9 _ . -, answers 400 naming the product, and nothing is saved. Guide: https://credexon-league.onrender.com/developers",
         "header": [
           {
             "key": "Content-Type",

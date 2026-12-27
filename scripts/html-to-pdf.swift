@@ -1,4 +1,4 @@
-// Turns a one-page HTML file (612 × 792 CSS px, US Letter) into a PDF with macOS WebKit; no browser needed.
+// Turns a one-page HTML file (816 × 1056 CSS px, scaled to 612 × 792 pt US Letter) into a PDF with macOS WebKit; no browser needed.
 // Usage: swift scripts/html-to-pdf.swift docs/demo/one-pager.html docs/demo/credexon-league-one-pager.pdf
 import AppKit
 import WebKit
@@ -25,6 +25,7 @@ class Loader: NSObject, WKNavigationDelegate {
 }
 let app = NSApplication.shared
 let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 612, height: 792))
+web.pageZoom = 0.75 // 816 CSS px on a 612 pt page
 let loader = Loader()
 web.navigationDelegate = loader
 web.loadFileURL(input, allowingReadAccessTo: root)
