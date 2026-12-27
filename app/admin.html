@@ -83,6 +83,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
 </aside>
 <main>
 <div id="pdnote" role="note" hidden style="background:#ffc24b;color:#241700;font-weight:700;font-size:13px;border-radius:10px;padding:8px 14px;margin-bottom:14px"></div>
+<div id="ctlnote" role="status" hidden class="card" style="border-color:var(--gold);line-height:1.5"></div>
 
 <section class="screen on" id="s-overview">
  <h1>📊 Overview</h1><p class="mut">How shoppers are engaging with your contests and Rewards Shop.</p>
@@ -209,6 +210,7 @@ async function api(path, body) {
   const headers = { ...(body ? { "Content-Type": "application/json" } : {}), ...(BRAND ? { "X-Brand": BRAND } : {}) };
   const res = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 423 && !O?.control?.lockedSince) refresh(); // locked since this page was loaded: show it on top
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
 }
@@ -475,6 +477,7 @@ const EVENT_TEXT = {
   game_played: (e) => `${e.user} played ${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} (${e.cost} coins): ${e.kind === "coins" ? `won ${e.coins} coin${e.coins === 1 ? "" : "s"}` : e.kind === "coupon" ? `won ${e.prize}` : "try again"}`,
   game_settings: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} settings saved (${e.on ? "on" : "off"})`, codes_added: (e) => `${e.count} discount codes added to "${e.pool}"${e.removed ? `, ${e.removed} unused ones removed` : ""}${e.sent ? `; ${e.sent} waiting winner${e.sent === 1 ? "" : "s"} got theirs` : ""}`,
   game_added: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} added to the brand's games`, game_removed: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} removed from the brand's games`,
+  brand_paused: () => "Credexon paused this League", brand_resumed: () => "Credexon resumed this League", brand_added: () => "This League was set up",
   marketing_choice: (e) => `${e.user} ${e.marketingConsent ? "said yes to" : "no longer wants"} marketing emails`,
   coupon_used: (e) => `Coupon ${e.code} marked used`, coupon_issued: (e) => `Coupon ${e.code} set back to issued`,
 };
@@ -636,6 +639,13 @@ async function setCoupon(code, status) {
   catch (e) { toast(e.message, true); }
 }
 
+// Locked or paused by Credexon, and Credexon's message to the brand: on top of every screen.
+function controlNote({ lockedSince, pausedSince, notice }) {
+  const since = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  return [lockedSince ? `🔒 <b>Credexon locked this League on ${since(lockedSince)}.</b> Players see that it is paused. You can still look at everything, download it, send prizes, mark coupons, add codes and delete reviews. Nothing else can be changed until it is unlocked.${O.staff ? " (You are Credexon staff, so you still can, except writing quiz questions.)" : ""}`
+    : pausedSince ? `⏸️ <b>Credexon paused this League on ${since(pausedSince)}.</b> Players can look around, but can't join, play or earn.` : "",
+    notice ? `✉️ <b>From Credexon:</b> <span style="white-space:pre-wrap">${esc(notice)}</span>` : ""].filter(Boolean).join("<br>");
+}
 function render() {
   renderReports(); renderAds();
   const T = O.totals;
@@ -688,6 +698,7 @@ function render() {
   $("brandsub").textContent = O.brand.name;
   $("pdnote").hidden = !O.brand.privateDemo;
   $("pdnote").textContent = O.brand.privateDemo ? `Private demo, not affiliated with or endorsed by ${O.brand.name}` : "";
+  $("ctlnote").innerHTML = controlNote(O.control || {}); $("ctlnote").hidden = !$("ctlnote").innerHTML; // {}: a server from before the lock
   document.querySelector('[data-s="dev"]').style.display = O.brand.privateDemo ? "none" : ""; // no API keys or webhooks there
   $("newbrandbtn").style.display = O.staff ? "" : "none";
   $("resetbtn").style.display = O.staff ? "" : "none";

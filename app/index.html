@@ -500,7 +500,7 @@ function checkModal(html, focus) {
 async function checkForm(said = "") {
   const k = D.check, moving = !k || k.status === "closed", from = (k || D.me)?.changeFrom, place = (k || D.me)?.place;
   if (!k && !place) return; // nothing to ask here (demo brands)
-  if (k?.status === "refused") return checkModal(`<h2 id="ck-title" style="margin-top:0">${esc(D.brand.name)} League</h2><p>${esc(k.message)}</p>${checkClose}`);
+  if (k?.status === "refused" || k?.status === "paused") return checkModal(`<h2 id="ck-title" style="margin-top:0">${esc(D.brand.name)} League</h2><p>${esc(k.message)}</p>${checkClose}`);
   if (moving && from > Date.now()) return checkModal(k
     ? `<h2 id="ck-title" style="margin-top:0">Not open where you live</h2><p>${esc(D.brand.name)} League isn't open for: <b>${esc(place)}</b>.</p><p class="mut">Moved? You can change where you live from ${onDate(from)}.</p>${checkClose}`
     : `<h2 id="ck-title" style="margin-top:0">Where you live</h2><p><b>${esc(place)}</b></p><p class="mut">You can change this from ${onDate(from)}.</p>${checkClose}`);
@@ -835,7 +835,7 @@ function render() {
   $("namebtn").textContent = me && /^Player \d+$/.test(me.name) ? "Pick a name" : "Edit name"; // the app's own "Player 12345" name
   $("adminlink").style.display = me && me.isAdmin ? "block" : "none";
   $("needreg").style.display = me ? "none" : "block";
-  $("needreg").innerHTML = !D.check ? `<div class="row"><span>Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="signIn()">Sign in</button></div>`
+  $("needreg").innerHTML = !D.check ? `<div class="row"><span>${D.brand.paused ? "Already playing? Sign in to see your coins and coupons." : `Sign in with your email to join contests. New players get <b class="price">500 welcome coins</b>.`}</span><button class="btn" onclick="signIn()">Sign in</button></div>`
     : D.check.status === "needed" ? `<div class="row"><span>Two quick questions, then you can play. New players get <b class="price">500 welcome coins</b>.</span><button class="btn" onclick="checkForm()">Continue</button></div>`
     : `<div class="row"><span>${esc(D.check.message)}</span>${D.check.status === "closed" ? '<button class="btn ghost" onclick="checkForm()">Details</button>' : ""}</div>`;
   renderNewHere(); renderHelp();
@@ -971,7 +971,7 @@ async function loadHistory() {
 const agoText = (t) => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 function renderProfile() {
   const me = D && D.me;
-  if (!me && D?.check) { $("profilebody").innerHTML = `<div class="card">${D.check.status === "needed" ? "Answer two quick questions to start playing." : esc(D.check.message)} ${D.check.status === "refused" ? "" : `<button class="btn sm" onclick="checkForm()">${D.check.status === "needed" ? "Continue" : "Details"}</button>`}</div>`; return; }
+  if (!me && D?.check) { $("profilebody").innerHTML = `<div class="card">${D.check.status === "needed" ? "Answer two quick questions to start playing." : esc(D.check.message)} ${["refused", "paused"].includes(D.check.status) ? "" : `<button class="btn sm" onclick="checkForm()">${D.check.status === "needed" ? "Continue" : "Details"}</button>`}</div>`; return; }
   if (!me) { $("profilebody").innerHTML = `<div class="card">Sign in to see your profile, stats and game history. <button class="btn sm" onclick="signIn()">Sign in</button></div>`; return; }
   const st = me.stats, live = Object.keys(me.joined).filter((id) => C(id) && C(id).status === "live");
   const ended = Object.keys(me.joined).filter((id) => C(id) && C(id).status !== "live");

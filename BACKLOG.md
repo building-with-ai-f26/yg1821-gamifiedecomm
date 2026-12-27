@@ -128,5 +128,11 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [x] An AI call that hangs keeps the pool from filling until it times out: now given up after 2 minutes (it was 10), and players who wait look in the pool again every 3 seconds (Dec 27).
 - [ ] **Two copies, one code:** while a deploy runs, the old and new copy can each give out the same discount code within about a quarter of a second. Claim the code in the database itself. Until then, deploy at a quiet time.
 
+## From the control batch (Dec 27)
+- [ ] **Closing a League for good:** a lock is meant to be lifted again. To end one, let its contests end, leave it open for an announced time so players can spend their coins, then lock it. No button for this yet.
+- [ ] **Own web address for the League** (for example league.credexon.com), so clients' links and embeds point at something we own and can move: needs the Cloudflare login for credexon.com.
+- [ ] Contract reminders by email (now only a list in `/super`).
+- [ ] Editing a contest with the duration left blank rewrites its label to "7 days" (older than this batch).
+
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.

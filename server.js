@@ -23,6 +23,7 @@ import { hit, peek, clear as clearLimit } from "./lib/ratelimit.js";
 import * as brandApi from "./lib/brandapi.js";
 import { PRIZE_KINDS, GOODIE_STATUSES, prizeKind, isMoney } from "./lib/prizes.js";
 import { COUNTRIES, OTHER, readPlace, placeName, placeZone, minAge, isOpen, excludableName, ageOn } from "./lib/places.js";
+import { okWhileLocked, realDay, dayName, daysBetween, longestContest, adminStep, superStep } from "./lib/control.js";
 import { GAMES, GAME_INFO, pickSegment, expectedPayout, couponChance, odds, validateGameConfig, defaultGames, readCodes, LEAGUE_CODE } from "./lib/games.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -280,6 +281,9 @@ async function load() {
     for (const [id, look] of Object.entries(BRAND_LOOKS)) if (db.brands[id] && !db.brands[id].theme?.mode) db.brands[id].theme = { ...look };
     db.version = 11;
   }
+  // A locked League must also be paused: that is what every player rule reads. The release before the lock can resume one
+  // (after a roll back), because it doesn't know the lock.
+  for (const B of Object.values(db.brands)) if (B.locked && !B.paused) B.paused = { at: B.locked.at, reason: "", byLock: true };
   // v12: brand admins, invited per brand from /super.
   if (db.version < 12) { db.brandAdmins ??= {}; db.version = 12; }
   // v13: the coin ledger starts with each wallet's current balance, so later lines add up from here. Only adds log lines.
@@ -389,7 +393,7 @@ function migrateToBrands() {
 // Keep the newest LOG_KEEP lines of each in memory for the admin panel; older lines stay in the database.
 const LOG_KEEP = 5000;
 // Brand events (client API events feed) are kept longer: about 10 MB at most.
-const keepFor = (kind) => (kind === "track" || kind === "ledger" ? 50_000 : LOG_KEEP);
+const keepFor = (kind) => (["track", "ledger", "steps"].includes(kind) ? 50_000 : LOG_KEEP);
 async function loadLogs() {
   const addAi = (t, a) => ({ calls: t.calls + 1, ok: t.ok + (a.ok ? 1 : 0), costUSD: t.costUSD + (a.ok ? a.costUSD || 0 : 0), okMs: t.okMs + (a.ok ? a.ms || 0 : 0) });
   const moved = {};
@@ -588,6 +592,35 @@ const playerContest = (ctx, id) => { const c = contestById(id); checkScope(ctx, 
 function refusePaused(B) {
   if (B?.paused) fail(423, `${B.name}'s League is paused for now. Your points and coins are safe.`);
 }
+// Locked brand (Dec 27): B.locked = { at, by, reason }, set only in /super. Locking also pauses the League (B.paused with
+// byLock), so everything a pause stops is stopped by that. On top: no new players (checkStatus), no AI (generateQuiz), and
+// the brand's own admins and API may only look, download, and serve players and winners (okWhileLocked). The reason is
+// private: it goes on B.locked and in the record of steps, never into log(), which the brand's admins see. Players are only
+// ever told "paused".
+function refuseLocked(route, ctx) {
+  if (ctx.brand.locked && !ctx.staff && !okWhileLocked(route)) fail(423, "Credexon has locked this League, so this can't be changed. You can still look at everything, download it, and serve your players and winners. Contact Credexon.");
+}
+// The record of steps: who changed what at a brand, for /super only. user is the admin's key (none for the brand's own API).
+function keepStep(brandId, ctx, step, what) {
+  if (!hasBrand(brandId) || PRIVATE_DEMO_ID.test(brandId)) return;
+  keepLog("steps", { t: Date.now(), brandId, user: ctx.user?.key || null, staff: Boolean(ctx.user && isStaff(ctx.user)), step, what: cleanText(String(what), 400) });
+}
+// Called before a route runs; the function it returns writes the lines once the route has worked.
+function stepsFor(route, b, ctx) {
+  const [, , area] = route.split("/"), name = route.split(" ")[1];
+  if (route.startsWith("GET ") || !["admin", "super", "v1"].includes(area)) return null;
+  // The change is made by then: a line that can't be worked out must not turn the answer into an error.
+  const answer = (line, out, otherwise) => { try { return typeof line === "function" ? line(out) : line; } catch { return otherwise; } };
+  if (area === "v1") return route === "PUT /api/v1/brand/catalog" && !ctx.apiTest ? (out) => keepStep(ctx.brand.id, ctx, name, `Catalog replaced through the API: ${out.products} products`) : null;
+  if (area === "admin") {
+    if (name === "/api/admin/reset") return null; // local only: it starts all data again
+    const B = ctx.brand, line = adminStep(route, b, { B, contest: (id) => db.contests.find((c) => c.id === id && c.brandId === B.id)?.name || String(id) });
+    return (out) => keepStep(B.id, ctx, name, answer(line, out, name));
+  }
+  const lines = superStep(route, b, { brandsOf: (email) => [...(db.brandAdmins[auth.normalizeEmail(email)]?.brands || [])], contractText: (id) => contractText(db.brands[id]?.contract) });
+  return (out) => { for (const [id, what] of answer(lines, out, [])) keepStep(String(id), ctx, name, what); };
+}
+const contractText = (k) => (k ? [k.endsOn ? `until ${dayName(k.endsOn)}` : "no end date", k.paid === null ? "" : k.paid ? "paid" : "not paid", k.note].filter(Boolean).join(", ") : "none");
 // Two kinds of admin (Dec 10): Credexon staff (ADMIN_EMAILS, every brand) and brand admins, invited per brand by a
 // super admin and stored in db.brandAdmins (email -> { brands, passwordHash?, invitedAt, invitedBy }).
 const isStaff = (u) => Boolean(u?.email && ADMIN_EMAILS.has(u.email));
@@ -649,12 +682,16 @@ const asksAge = (B) => isClientBrand(B) && !isPrivateDemo(B);
 const PLACE_CHANGE_MS = 30 * 86_400_000; // a place can be changed once in 30 days: people move, but it isn't a way round a closed state
 const excludedCodes = () => Object.keys(db.excludedPlaces);
 // Why this shopper can't play here, or null when they can.
-// needed: not answered yet; refused: under age; closed: their place isn't open (now).
+// needed: not answered yet; refused: under age; closed: their place isn't open (now); paused: the brand is locked and they
+// aren't a player yet, so they can't become one now (also at a demo brand, which asks nothing). A lock never makes someone
+// who is refused or whose place is closed look fine.
 function checkStatus(u, B) {
-  if (!u || !asksAge(B)) return null;
-  const k = Object.hasOwn(u.checks || {}, B.id) ? u.checks[B.id] : null;
+  if (!u) return null;
+  const asks = asksAge(B), k = asks && Object.hasOwn(u.checks || {}, B.id) ? u.checks[B.id] : null;
+  if (k && (!k.ok || u.tooYoung)) return "refused";
+  if (B.locked && !u.wallets?.[B.id]) return "paused";
+  if (!asks) return null;
   if (!k) return "needed";
-  if (!k.ok || u.tooYoung) return "refused";
   return isOpen(k, excludedCodes()) ? null : "closed";
 }
 // Under age: off this brand's boards and without prizes too, also where they had passed before (the next player moves up).
@@ -666,12 +703,13 @@ const CHECK_MESSAGES = {
   needed: "Answer the two questions about your age and where you live first",
   refused: "Sorry, you can't take part in this League.",
   closed: "This League isn't open where you live right now.",
+  paused: "This League is paused for now, so new players can't start yet.",
 };
 // Refuses a player action at B. walletOk: allowed with a wallet even when their place has closed since (spending coins,
 // changing a name): they keep what they have, but can't join or earn more.
 function refuseUnchecked(u, B, { walletOk = false } = {}) {
   const status = checkStatus(u, B);
-  if (status && !(walletOk && status === "closed" && u.wallets?.[B.id])) fail(403, CHECK_MESSAGES[status]);
+  if (status && !(walletOk && status === "closed" && u.wallets?.[B.id])) fail(status === "paused" ? 423 : 403, CHECK_MESSAGES[status]);
 }
 // What the page shows about it. A player whose place closed later still sees their own coins and coupons (me is sent too).
 function checkView(u, B) {
@@ -983,6 +1021,7 @@ function aiLimitReached() {
 }
 
 async function generateQuiz({ brand, topic, difficulty, count, avoid = [], contestId = null, purpose = "play" }) {
+  if (brand.locked) fail(423, `${brand.name}'s League is locked. Unlock it in /super before writing questions.`);
   const anthropic = claude();
   if (aiLimitReached()) fail(429, "The quiz is very popular today; please try again tomorrow.");
   const { system, user: userMsg, quota } = buildQuizPrompt({ brief: brandBrief(brand), topic, difficulty, count, avoid, version: PROMPT_VERSION });
@@ -1082,7 +1121,7 @@ const writing = new Map(); // contestId -> the set being written for a player wh
 // Counts toward AI_DAILY_LIMIT and is logged in db.aiUsage. Returns the refill in progress, so callers can wait for it.
 function refillPool(c, misses = 0) {
   if (refilling.has(c.id)) return refilling.get(c.id);
-  if (c.status !== "live" || !c.quiz.enabled || !process.env.ANTHROPIC_API_KEY) return Promise.resolve();
+  if (c.status !== "live" || !c.quiz.enabled || brandOf(c).locked || !process.env.ANTHROPIC_API_KEY) return Promise.resolve();
   const pool = poolFor(c);
   if (pool.sets.length >= POOL_TARGET) return Promise.resolve();
   const job = (async () => {
@@ -1419,17 +1458,36 @@ const isCoupon = (k) => !k.goodie && !k.waiting; // a goodie is sent, not used a
 // A goodie's code is only a reference for the brand and the winner: it is never valid at checkout.
 const couponView = (B, { u, k }) => ({ code: k.code, valid: k.status !== "used" && !k.goodie, ...(k.goodie ? { kind: "goodie" } : {}), status: k.status || "issued", source: k.game ? "game" : k.prize ? "prize" : "shop", reward: k.name, coins: k.cost ?? 0,
   issuedAt: k.t, usedAt: k.usedAt || null, orderId: k.orderId || null, player: publicPlayer(B, u.key) });
+// Orders and order lines the store sent without an amount: sales we can't see. Only for /super, so not in B.api.totals, which
+// the brand's stats show whole.
+const countNoAmount = (B) => { B.api.noAmount = (B.api.noAmount || 0) + 1; };
 const money = (x) => { if (x === undefined || x === null || x === "") return null; const n = Number(x); if (!(n >= 0 && n < 1e8)) fail(400, "amount must be a number"); return Math.round(n * 100) / 100; };
-function redeemCoupon(B, code, orderId, amount, test) {
+// Sales with League coupons, for /super and the brand's stats. An order is counted once: from the order's total when the store
+// sends that (POST /coupons/redeem), else from its lines (POST /purchases), all of them and not only the first (Dec 27).
+function addCouponSales(B, k, amount) {
+  const T = (B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 });
+  T.couponSales = Math.round((T.couponSales + (amount || 0)) * 100) / 100;
+  return T;
+}
+// line: this is one line of an order, not its total. k.byLines: the coupon's amount is being added up from lines.
+function redeemCoupon(B, code, orderId, amount, test, line = false) {
   const found = findCoupon(B, code, orderId) || fail(404, "Coupon not found for this brand");
   const { u, k } = found;
   if (k.goodie) fail(409, "This code is for a goodie you send to the winner (Admin → Winners), not a coupon for checkout");
-  if (k.status === "used") { if (orderId && k.orderId === orderId) return { ...couponView(B, found), duplicate: true }; fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`); }
+  if (k.status === "used" && orderId && k.orderId === orderId) {
+    if (line && !test && (k.byLines || k.amount == null)) { // another line of that order, and its total wasn't sent
+      addCouponSales(B, k, amount);
+      Object.assign(k, { amount: Math.round(((k.amount || 0) + (amount || 0)) * 100) / 100, byLines: true });
+      markUser(u); // the coupon's owner, who may not be the shopper of this order
+    }
+    return { ...couponView(B, found), duplicate: true };
+  }
+  if (k.status === "used") fail(409, `Coupon already used${k.orderId ? " on order " + k.orderId : ""}`);
   if (test) return { ...couponView(B, found), status: "used", valid: false, test: true };
-  Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount });
+  Object.assign(k, { status: "used", usedAt: Date.now(), orderId: orderId || null, amount, byLines: line });
   markUser(u);
-  const T = (B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 });
-  T.couponOrders++; T.couponSales = Math.round((T.couponSales + (amount || 0)) * 100) / 100;
+  addCouponSales(B, k, amount).couponOrders++;
+  if (amount === null && !line) countNoAmount(B);
   log("coupon_used", { user: u.key, brandId: B.id, code: k.code, orderId: orderId || null, amount, by: "api" });
   return { ...couponView(B, found), duplicate: false };
 }
@@ -1509,10 +1567,11 @@ const v1Routes = {
     B.api.orders.unshift(line); B.api.orders.length = Math.min(B.api.orders.length, 5000);
     B.productStats[p.id].purchases++;
     B.api.totals.purchases++; B.api.totals.purchaseValue = Math.round((B.api.totals.purchaseValue + (amount || 0)) * 100) / 100;
+    if (amount === null) countNoAmount(B);
     if (W) W.orders = [line, ...(W.orders || [])].slice(0, 2000);
     if (u) { markUser(u); u.stats.purchases++; for (const x of credited) credit(u, contestById(x.contestId), x.points, `${ACTIONS.purchase}: ${p.name}`, "purchase"); }
     let coupon = null;
-    if (b.couponCode) { try { coupon = redeemCoupon(B, b.couponCode, orderId, amount, false); } catch (e) { coupon = { code: String(b.couponCode).toUpperCase(), error: e.message }; } }
+    if (b.couponCode) { try { coupon = redeemCoupon(B, b.couponCode, orderId, amount, false, true); } catch (e) { coupon = { code: String(b.couponCode).toUpperCase(), error: e.message }; } }
     log("api_purchase", { user: u?.key, brandId: B.id, orderId, productId: p.id, amount, couponCode: coupon?.code || null, credited: credited.length });
     save();
     return { ok: true, duplicate: false, player: Boolean(u), credited, ...(coupon ? { coupon } : {}) };
@@ -1834,6 +1893,7 @@ const routes = {
     if (!asksAge(B)) fail(400, "This League doesn't ask for that");
     const status = checkStatus(u, B);
     if (status === "refused") fail(403, CHECK_MESSAGES.refused);
+    if (status === "paused") fail(423, CHECK_MESSAGES.paused); // the form was open when the League was locked: nothing is kept
     const place = readPlace(b.country, b.region) || fail(400, "Pick your country and state");
     const now = Date.now(), k = u.checks?.[B.id];
     if (k) {
@@ -2295,12 +2355,42 @@ function brandSummary(B, now = Date.now()) {
     joins: sums.joins, quizPlays: sums.quizPlays,
     avgQuizScore: avgScore(T), earnActions: T.earnActions,
     couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, couponsOwn: coupons.filter((k) => isOwnCode(k.code)).length, // own: the brand's codes, used only where its store can see it
-    trackedSales: Math.round(((t.couponSales || 0) + (t.purchaseValue || 0)) * 100) / 100,
+    // Two numbers, never added up: an order with a League coupon can be in both. All of it is what the brand's store sent us.
+    couponSales: t.couponSales || 0, couponOrders: t.couponOrders || 0, ordersValue: t.purchaseValue || 0, noAmount: B.api?.noAmount || 0,
     aiCalls: T.ai.calls, aiCostUSD: Math.round(T.ai.costUSD * 10000) / 10000,
     lastActivity: T.lastActivity,
-    paused: B.paused || null, pilotSafe: isPilotSafe(B), health: healthOf(B.id, now), usage: usageOf(B, now),
+    paused: B.paused || null, locked: B.locked ? { at: B.locked.at, reason: B.locked.reason } : null, contract: contractView(B, now), notice: B.notice || null,
+    pilotSafe: isPilotSafe(B), health: healthOf(B.id, now), usage: usageOf(B, now),
     trend: lastDays(30, now).map((d) => ({ day: d, active: activeOn(T, [d]), quizPlays: sumOf(T, [d], "quizPlays"), joins: sumOf(T, [d], "joins") })),
   };
+}
+const contractView = (B, now) => (B.contract ? { endsOn: B.contract.endsOn, timeZone: B.contract.timeZone, paid: B.contract.paid, paidAt: B.contract.paidAt, note: B.contract.note,
+  daysLeft: B.contract.endsOn ? daysBetween(dayIn(B.contract.timeZone, now), B.contract.endsOn) : null } : null);
+// "Contracts to look at" in /super: [{ id, name, text }], the most pressing first. A reminder only: nothing is switched off by
+// a date, except that no contest can be set to end after it (POST /api/admin/contest).
+const CONTRACT_SOON_DAYS = 14;
+function contractsToLookAt(now = Date.now()) {
+  const rows = [], days = (n) => `${n} day${n === 1 ? "" : "s"}`;
+  for (const B of Object.values(db.brands)) {
+    if (isPrivateDemo(B)) continue;
+    if (B.locked) { rows.push({ id: B.id, name: B.name, order: -1e6, text: `Locked for ${days(Math.floor((now - B.locked.at) / DAY))}` }); continue; }
+    const k = contractView(B, now), left = k?.daysLeft ?? null, text = [];
+    if (left !== null && left <= CONTRACT_SOON_DAYS) text.push(left > 0 ? `${days(left)} left, until ${dayName(k.endsOn)}` : left === 0 ? "Today is the last day" : `Ended ${days(-left)} ago, on ${dayName(k.endsOn)}`);
+    if (k?.paid === false) text.push(`Not paid, marked ${days(Math.floor((now - k.paidAt) / DAY))} ago`);
+    // Every new brand starts without a date, and without one nothing limits what it launches.
+    if (left === null && isClientBrand(B) && (brandContests(B).some(isLive) || Object.values(db.brandAdmins).some((a) => a.brands.includes(B.id)))) text.push("No end date set");
+    if (text.length) rows.push({ id: B.id, name: B.name, order: left ?? 1e6, text: text.join(" · ") });
+  }
+  return rows.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)).map(({ order, ...r }) => r);
+}
+// What a lock would leave hanging, shown before locking: a lock is meant to be lifted again, and players keep what they earned.
+function lockFacts(B) {
+  const players = brandPlayers(B), wins = brandContests(B).flatMap((c) => (c.status === "ended" ? c.winners || [] : []));
+  return { live: brandContests(B).filter((c) => c.status === "live").map((c) => ({ name: c.name, endsAt: c.endsAt })),
+    goodiesToSend: wins.filter((w) => prizeKind(w) === "goodie" && (w.status || "to_send") === "to_send").length, waitingCodes: wins.filter((w) => w.waiting).length,
+    coins: players.reduce((n, u) => n + u.wallets[B.id].coins, 0),
+    // The same people can run another brand of theirs and rebuild this League there.
+    alsoManage: [...new Set(Object.values(db.brandAdmins).filter((a) => a.brands.includes(B.id)).flatMap((a) => a.brands))].filter((id) => id !== B.id && hasBrand(id)).map((id) => db.brands[id].name) };
 }
 // The average of every finished quiz's score, in %.
 function avgScore(T) { return T.quizzesDone ? Math.round((T.scores / T.quizzesDone) * 100) : null; }
@@ -2588,6 +2678,7 @@ const superRoutes = {
     if (!a.brands.includes(b.brandId)) a.brands.push(b.brandId);
     if (externalRef) a.externalRef = externalRef; else if (b.externalRef === "" || b.externalRef === null) delete a.externalRef;
     log("brand_admin_invited", { brandId: b.brandId, by: ctx.user.key });
+    keepStep(b.brandId, ctx, "/api/super/admins/invite", `Brand admin invited: ${email}`); // now: they have access even if the email below fails
     save();
     let sent = false;
     if (b.sendEmail !== false) {
@@ -2616,11 +2707,60 @@ const superRoutes = {
   // contests keep their end dates and still pay earned prizes; the store's purchases are still tracked (no points).
   "POST /api/super/brand/pause": (_, b, ctx) => {
     const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    if (B.locked) fail(400, "This League is locked, so it is paused too. Unlock it instead.");
     if (b.paused) B.paused = { at: Date.now(), reason: cleanText(String(b.reason || "").trim(), 200) };
     else delete B.paused;
     log(b.paused ? "brand_paused" : "brand_resumed", { brandId: B.id, by: ctx.user.key });
     save();
     return { ok: true, paused: B.paused || null };
+  },
+  // Lock or unlock a brand's League (see refuseLocked). Locking again only changes the reason. Unlocking brings back how it
+  // was before (still paused if it was paused then) and takes down the message to the brand.
+  "POST /api/super/brand/lock": async (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    refusePrivateDemo(B, "a lock. Delete it instead");
+    if (typeof b.locked !== "boolean") fail(400, "locked must be true or false");
+    if (b.locked) {
+      const reason = cleanText(String(b.reason || "").trim(), 200) || fail(400, "Give a reason: only Credexon sees it");
+      B.locked = { at: B.locked?.at || Date.now(), by: ctx.user.key, reason };
+      B.paused ??= { at: B.locked.at, reason: "", byLock: true };
+    } else {
+      if (!B.locked) fail(400, "This League isn't locked");
+      delete B.locked; delete B.notice;
+      if (B.paused?.byLock) delete B.paused;
+    }
+    await save({ waitForWrite: true }); // "locked" is said only once it is stored
+    return { ok: true, locked: Boolean(B.locked), paused: Boolean(B.paused) };
+  },
+  // The contract: its last day (in the brand's time zone, kept with it), paid or not, and a note. A field left out stays.
+  "POST /api/super/brand/contract": (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    refusePrivateDemo(B, "a contract");
+    const k = { endsOn: null, timeZone: B.timeZone, paid: null, paidAt: null, note: "", ...B.contract, at: Date.now(), by: ctx.user.key };
+    if (b.endsOn !== undefined) { k.endsOn = b.endsOn ? realDay(b.endsOn) || fail(400, "The last day must be a real date") : null; k.timeZone = B.timeZone; }
+    if (b.paid !== undefined) {
+      if (![true, false, null].includes(b.paid)) fail(400, "paid must be true, false or null");
+      if (k.paid !== b.paid) { k.paid = b.paid; k.paidAt = b.paid === null ? null : k.at; }
+    }
+    if (b.note !== undefined) k.note = cleanText(String(b.note || "").trim(), 200);
+    if (k.endsOn || k.paid !== null || k.note) B.contract = k; else delete B.contract;
+    save();
+    return { ok: true, contract: contractView(B, Date.now()) };
+  },
+  // A message at the top of every page of the brand's admin panel; "" takes it down. The brand reads this, unlike a reason.
+  "POST /api/super/brand/notice": (_, b, ctx) => {
+    const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
+    refusePrivateDemo(B, "a message");
+    const text = cleanText(String(b.text || "").trim(), 500);
+    if (text) B.notice = { text, at: Date.now(), by: ctx.user.key }; else delete B.notice;
+    save();
+    return { ok: true, notice: B.notice || null };
+  },
+  // Who changed what at a brand, newest first. For Credexon only: it holds private reasons and brand admins' emails.
+  "GET /api/super/steps": (q) => {
+    if (!hasBrand(q.id)) fail(404, "No such brand");
+    const all = db.steps.filter((s) => s.brandId === q.id);
+    return { total: all.length, steps: all.slice(-5000).reverse().map(({ t, user, staff, step, what }) => ({ t, step, what, side: !user ? "Their API" : staff ? "Credexon" : "Brand", who: user ? db.users[user]?.email || "account deleted" : "" })) };
   },
   // Pilot-safe mode on or off (see isPilotSafe). Off needs a reason, kept on the brand and in the events log. On is
   // refused while a live contest has paid entry: players already spent coins on it, so end it or make it free first.
@@ -2663,6 +2803,7 @@ const superRoutes = {
       healthSince, unbranded: healthOf("none", now),
       ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
       ledger: checkLedger(), // coins in every wallet vs the coin ledger
+      contracts: contractsToLookAt(now),
       alarm: needsAttention(now), // why GET /api/health/alarm answers 503: [{ text, since }]
       brands: Object.values(db.brands).filter((B) => !isPrivateDemo(B)).map((B) => brandSummary(B, now)),
       privateDemos: Object.values(db.brands).filter(isPrivateDemo).map((B) => privateDemoView(B, now)).sort((a, b) => a.expiresAt - b.expiresAt), // never in the client totals
@@ -2697,6 +2838,7 @@ const superRoutes = {
       games: { on: Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id]) => id), added: Object.keys(B.games || {}), stats: B.gameStats || {} },
       onboarding: onboardingChecklist(B),
       under18: asksAge(B) ? under18Counts(B) : null, // counts only, never who
+      lockFacts: lockFacts(B),
       pilotSafeInfo: B.pilotSafe ? { on: B.pilotSafe.on, at: B.pilotSafe.at, reason: B.pilotSafe.reason } : null,
     };
   },
@@ -2954,6 +3096,8 @@ Object.assign(routes, {
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name + (isPrivateDemo(db.brands[id]) ? " (private demo)" : "") })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
       canSetPassword: !ctx.staff,
+      // Shown at the top of every admin page. Never the reason, and not in brandView(), which players get.
+      control: { lockedSince: B.locked?.at || null, pausedSince: B.paused?.at || null, notice: B.notice?.text || "" },
     };
   },
 
@@ -2991,6 +3135,13 @@ Object.assign(routes, {
     }
     const scoring = scoringFor(ctx.brand, Object.fromEntries(Object.keys(ACTIONS).map((k) => [k, num(b.scoring?.[k])])));
     const days = Math.min(90, Math.max(1, num(b.days, 7)));
+    // No contest may end after the contract's last day. Checked only when an end date is being set, so a contest that already
+    // runs longer can still be corrected.
+    const K = ctx.brand.contract;
+    if (K?.endsOn && (isNew || b.days) && dayIn(K.timeZone, Date.now() + days * DAY) > K.endsOn) {
+      const longest = longestContest(K, dayIn, Date.now()), until = `This League is agreed until ${dayName(K.endsOn)}`;
+      fail(400, `${longest ? `${until}, so a contest can last ${longest} day${longest === 1 ? "" : "s"} from now at most.` : `${until}, so no contest can be ${isNew ? "launched" : "given a new end date"} now.`} ${ctx.staff ? "Change the last day in /super first." : "To go on longer, contact Credexon."}`);
+    }
     const fields = {
       name, desc: cleanText(b.desc || "", 200),
       entry: { type: entryType, fee: entryType === "coins" ? num(b.entry?.fee, 50) : 0 },
@@ -3055,6 +3206,7 @@ Object.assign(routes, {
     limit(`pool:${ctx.user.key}`, 30, 60 * 60_000);
     const c = brandContest(b.id, ctx.brand);
     if (c.status !== "live" || !c.quiz.enabled) fail(400, "Only live contests with a quiz have a question pool");
+    if (ctx.brand.locked) fail(423, "This League is locked. Unlock it in /super before writing questions.");
     await refillPool(c);
     return { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0 }; // not poolFor(): the contest may be gone by now
   },
@@ -3571,10 +3723,15 @@ const server = http.createServer(async (req, res) => {
         ctx.brand = B; ctx.apiKey = k.id; ctx.apiTest = Boolean(k.test);
         B.api.totals ??= { couponOrders: 0, couponSales: 0, purchases: 0, purchaseValue: 0 };
       }
-      if (PAUSED_BLOCKS.has(`${req.method} ${url.pathname}`)) refusePaused(ctx.brand);
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req, url.pathname === "/api/admin/codes" ? 300_000 : undefined) : {}; // room for 5,000 codes of 40 characters
       if (!hasBrand(ctx.brand.id)) fail(404, "League not found"); // a private demo deleted while the request was arriving
+      // After the body: a request can be held open for minutes, and one begun before a pause or a lock must not slip through.
+      const route = `${req.method} ${url.pathname}`;
+      if (PAUSED_BLOCKS.has(route)) refusePaused(ctx.brand);
+      if (/^\/api\/(admin|v1)\//.test(url.pathname)) refuseLocked(route, ctx);
+      const keepSteps = stepsFor(route, body, ctx);
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
+      keepSteps?.(out);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
       send(req, res, 200, JSON.stringify(out, hideFromStore(ctx)));
     } catch (err) {

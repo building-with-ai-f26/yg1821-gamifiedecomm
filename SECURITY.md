@@ -88,6 +88,14 @@ The five checks from class, the two extra ones, and what fits this app:
 | --- | --- | --- |
 | **Pilot-safe brands** (`POST /api/super/brand/pilot-safe`) | Super admins only (a brand's own admin gets 403). The limits (no purchase, referral or photo points, free entry, no passes, games or network ads) are checked on the server in each route, so calling a route directly doesn't get round them. Switching it off needs a reason, kept in the events log; a brand's own admin sees that it changed but not the reason | `npm test` pilot-safe tests |
 
+## Control of a brand (Dec 27)
+
+| What | How it is protected | Check |
+| --- | --- | --- |
+| **Lock, contract, message and record of steps** (`/api/super/brand/lock`, `contract`, `notice`, `/api/super/steps`) | Super admins only (a brand's own admin and other Credexon staff get 403). While locked, the brand's admins and API key can read, but change only a short list (`lib/control.js`); the check runs after the request body is in, so a request held open from before the lock is refused too. The private reason, the contract and its note reach no answer the brand, its API or a shopper gets, and aren't in the printed client report (the pause reason was, until now) | `npm test` control tests |
+| **What the record holds** | Lines are built from named fields only: never codes, keys, passwords, webhook addresses beyond the host, staff notes, review text or anything about a player. It does hold brand admins' emails (who was given access), so it is for Credexon only | "record: who changed what…" |
+| **Limits** | A brand can keep what it has already read: its players' emails, its catalog and what our pages look like. The lock stops our service, not a copy of public code | – |
+
 ## Client brands: age and place check, winner list (Dec 26)
 
 | Change | Security decision | Proof |

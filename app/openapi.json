@@ -165,6 +165,16 @@
               }
             }
           },
+          "423": {
+            "description": "Credexon has locked your League: this call is off until it is unlocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limit: 120 calls a minute per brand (all its keys), or 3,000 a minute per IP address (shared by every brand and key calling from it). Retry after Retry-After seconds",
             "content": {
@@ -869,6 +879,16 @@
           },
           "409": {
             "description": "externalId already belongs to another of your players",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "Credexon has locked your League: this call is off until it is unlocked",
             "content": {
               "application/json": {
                 "schema": {
