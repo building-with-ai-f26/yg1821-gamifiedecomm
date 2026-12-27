@@ -51,3 +51,12 @@ test("sign-in with something that isn't text is a 400, and a shopper whose conne
 test("a page of another site, or a sandboxed frame, can't post", async () => {
   for (const Origin of ["https://evil.example", "null", "not an address"]) assert.equal((await post("/api/profile", "{}", { Cookie: admin, Origin })).status, 403, Origin);
 });
+test("visitors who leave the website video early, at any moment, leave the app running and no file open", async () => {
+  const video = "/media/credexon-league-90s.mp4", size = fs.statSync(path.join(ROOT, "app", video)).size;
+  const leave = (when) => new Promise((done) => { const s = net.connect(PORT, "127.0.0.1", () => { s.write(`GET ${video} HTTP/1.1\r\nHost: x\r\n\r\n`); if (when === "at once") s.destroy(); else if (when === "reset") s.resetAndDestroy(); }); s.on("data", () => s.destroy()); s.on("error", () => {}); s.on("close", done); });
+  for (const when of ["at once", "reset", "after the first part"]) for (let i = 0; i < 10; i++) { await Promise.all(Array.from({ length: 30 }, () => leave(when))); await up(`visitors who left ${when}`); }
+  const part = await fetch(BASE + video, { headers: { Range: "bytes=100-299" } }); assert.equal(part.status, 206); assert.equal((await part.arrayBuffer()).byteLength, 200);
+  assert.equal((await (await fetch(BASE + video)).arrayBuffer()).byteLength, size, "and it still plays to the end");
+  if (process.platform === "linux") assert.equal(fs.readdirSync(`/proc/${server.pid}/fd`).filter((f) => { try { return fs.readlinkSync(`/proc/${server.pid}/fd/${f}`).endsWith(".mp4"); } catch { return false; } }).length, 0);
+  assert.equal(errors, "", "nothing in the error log");
+});

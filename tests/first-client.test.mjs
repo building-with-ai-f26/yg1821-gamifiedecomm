@@ -70,7 +70,7 @@ test("names: Hindi, Tamil and other names keep their marks; nothing piles up, no
   assert.equal(ok(await set("Zed" + "\u0301".repeat(30))).name, "Zed\u0301"); assert.equal(ok(await set("कम" + "\u0947".repeat(30))).name, "कम" + "\u0947".repeat(3));
   for (const n of ["\u3164\u3164", "..", "-- --", "\u0301\u0301\u0301", "x"]) assert.equal((await set(n)).status, 400, JSON.stringify(n));
   assert.equal([...ok(await set("க்".repeat(24))).name].length, 48, "24 letters, each with its mark");
-  assert.match((await set("Venkata Satyanarayana Rao")).data.error, /at most 24 letters \(this has 25\)/); // refused, not cut
+  assert.match((await set("Venkata Satyanarayana Rao")).data.error, /at most 24 characters, spaces included \(this has 25\)/); // refused, not cut
   for (const n of ["Maria D'Souza", "రాజ్\u200cకుమార్"]) assert.equal(ok(await set(n)).name, n.normalize("NFC")); assert.equal(ok(await set("Pat O’Brien")).name, "Pat O'Brien");
 });
 test("names: one that looks like another player's, a sample player's or the app's own is refused; a freed one can be taken", async () => {
@@ -81,7 +81,7 @@ test("names: one that looks like another player's, a sample player's or the app'
   for (const n of ["Zara Ilya", "Zaralilyas", "Vikram P", "Vikram I", "Player One"]) ok(await set(b, n));
   ok(await set(a, "Priya L")); ok(await set(b, "Priya I")); assert.equal((await set(a, "Priya l")).status, 409, "a small l looks like a capital I");
   const c = await player("names-4@test.local"); for (const n of ["Player 5I437", "Player 1O234", "Player 1०234"]) assert.equal((await set(c, n)).status, 400, n);
-  ok(await set(a, "Rohan Dcosta")); for (const n of ["R०han Dcosta", "Rohan Dcᴏsta", "Rohan D'Costa"]) assert.equal((await set(c, n)).status, 409, n);
+  ok(await set(a, "Rohan Dcosta")); for (const n of ["R०han Dcosta", "Rohan Dcᴏsta", "Rohan D'Costa", "Rohan D\u02bcCosta"]) assert.equal((await set(c, n)).status, 409, n);
   ok(await set(a, "zara ilyas")); ok(await set(a, "Zed Quill")); ok(await set(c, "Zara Ilyas")); assert.equal((await set(a, "Zara Ilyas")).status, 409);
   for (let i = 0; i < 20; i++) await set(c, "x"); assert.equal((await set(c, "Someone Else")).status, 429, "20 tries in 10 minutes");
 });

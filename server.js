@@ -8,7 +8,6 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
-import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import Anthropic from "@anthropic-ai/sdk";
@@ -1155,7 +1154,9 @@ function refillPool(c, misses = 0) {
   const job = (async () => {
     let ok = false, again = false;
     try {
-      const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question));
+      // Nothing any ready set asks. After a try that gave too few questions only the last 60: a brand with few facts may have no
+      // other questions left, and a pool that never fills would cost three AI calls at every quiz start.
+      const avoid = pool.sets.flatMap((s) => s.questions.map((q) => q.question)).slice(misses ? -60 : 0);
       const questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id, purpose: "pool" });
       if (db.pools[c.id] === pool) { pool.sets.push({ questions, uses: 0, t: Date.now() }); save(); ok = true; }
     } catch (err) {
@@ -1260,8 +1261,10 @@ function endContest(c, how = "manual") {
 async function autoEndContests() {
   expirePrivateDemos(); // first, so an expired demo's contests go with it instead of paying prizes
   const due = () => db.contests.filter((c) => c.status === "live" && c.endsAt && c.endsAt <= Date.now());
-  if (due().length) await store.hear(true); // another copy (a deploy) may have paid it already
-  for (const c of due()) endContest(c, "auto");
+  // Another copy (a deploy) may have paid it already. When that can't be checked, the contest waits for the next minute: it is
+  // closed to points anyway. After 5 minutes it is paid all the same, so a broken connection can't hold prizes back for ever.
+  const sure = !due().length || await store.hear(true);
+  for (const c of due()) if (sure || Date.now() - c.endsAt > 5 * 60_000) endContest(c, "auto");
 }
 // The start-up check runs just before listening (see server.listen below): ending a contest logs events through
 // track(), whose TRACKED table is defined further down, so calling it here crashed start-up whenever a live contest
@@ -2009,7 +2012,7 @@ const routes = {
     refuseUnchecked(u, ctx.brand, { walletOk: true });
     limit(`profile:${u.key}`, 20, 10 * 60_000); // each new name makes every board be worked out again
     const name = cleanName(b.name, 200), keys = nameKeys(name), letters = nameLetters(name);
-    if (letters > 24) fail(400, `Names can have at most 24 letters (this has ${letters})`); // not cut: a name with its end missing isn't theirs
+    if (letters > 24) fail(400, `Names can have at most 24 characters, spaces included (this has ${letters})`); // not cut: a name with its end missing isn't theirs
     if ([...name].length < 2 || !keys[0]) fail(400, "Pick a name of 2–24 letters or numbers");
     if (APP_NAME.test(keys[0])) fail(400, "Pick a name of your own"); // "Player 12345" names are given out by the app
     // No impersonation on leaderboards: a name already shown for another player (real or demo) is taken. Compared with
@@ -3900,7 +3903,11 @@ const NOT_FOUND_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewpor
       const start = m && m[1] ? Number(m[1]) : 0, end = m && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
       if (m && (start > end || start >= st.size)) { res.writeHead(416, { "Content-Range": `bytes */${st.size}` }); return res.end(); }
       res.writeHead(m ? 206 : 200, { "Content-Type": "video/mp4", "Accept-Ranges": "bytes", "Content-Length": end - start + 1, "Cache-Control": "public, max-age=86400", ...(m ? { "Content-Range": `bytes ${start}-${end}/${st.size}` } : {}) });
-      pipeline(fs.createReadStream(full, { start, end }), res, () => {}); // also closes the file when the visitor leaves early (pipe() left it open)
+      if (res.destroyed) return; // the visitor has left already
+      const video = fs.createReadStream(full, { start, end });
+      video.on("error", () => res.destroy());
+      res.on("close", () => video.destroy()); // a visitor who leaves early: the file is closed too
+      video.pipe(res);
     });
   }
   fs.readFile(full, (err, data) => {
