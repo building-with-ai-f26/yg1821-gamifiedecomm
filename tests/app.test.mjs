@@ -4616,9 +4616,9 @@ globalThis.fetch = async (input, init = {}) => {
     const good = await start();
     assert.deepEqual(good.map((r) => r.status), Array(8).fill(200), JSON.stringify(good.map((r) => r.data?.error)));
     assert.equal((await ai()).recent.filter((a) => a.purpose === "play").length, 2, "one good call for all eight");
-    for (let i = 0; i < 60 && (await ai()).calls < 4; i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 60 && (await ai()).calls < 5; i++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 700));
-    assert.equal((await ai()).calls, 4, "the filling stops at the daily limit");
+    assert.equal((await ai()).calls, 5, "the filling stops at the daily limit of 4; the refused call doesn't count");
     const [B1, B2] = await Promise.all([1, 2].map(() => call("/api/admin/quiz-preview", { topic: "mix" }, sadmin, "glowcart", sb)));
     assert.deepEqual([B1.status, B2.status], [429, 429]);
   } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
@@ -4651,6 +4651,53 @@ test("alarm: old and single failures stay quiet; a contest that can't get questi
   const today = [{ ...fail("gone", 0), ok: true }];
   await run(today, { ...KEY, AI_DAILY_LIMIT: "1" }, async ({ status, list }) => { assert.equal(await status(), 503); assert.match((await list())[0], /today's AI limit \(1 calls\) is used up/); });
   await run(today, { ...KEY, AI_DAILY_LIMIT: "2" }, async ({ status }) => assert.equal(await status(), 200));
+});
+
+test("quiz: an AI call that hangs is given up, and players waiting for it get the first set that is ready (Dec 27)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  // Every call with the fact "HANGS" never answers (it only ends when the app gives it up); the others answer at once.
+  const fakeAi = `let n = 0;
+globalThis.fetch = async (input, init = {}) => {
+  if (String(init.body).includes("HANGS")) return new Promise((_, no) => init.signal?.addEventListener("abort", () => no(new DOMException("aborted", "AbortError"))));
+  const call = ++n, q = (cat, i) => ({ question: "call " + call + " " + cat + " " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
+  return new Response(JSON.stringify({ id: "msg_" + call, type: "message", role: "assistant", model: "test", content: [{ type: "text", text: JSON.stringify({ questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("general", 1)] }) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+};`;
+  const side = await sideServer(dir, { env: { ANTHROPIC_API_KEY: "test-not-a-real-key", ANTHROPIC_BASE_URL: "http://ai.test.invalid", AI_TIMEOUT_MS: "3000" }, preload: fakeAi });
+  try {
+    const sb = side.base, sadmin = await side.admin();
+    const B = (await call("/api/admin/overview", null, sadmin, "glowcart", sb)).data.brand;
+    const setFacts = async (fact) => assert.equal((await call("/api/admin/brand", { name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, facts: [fact, "GlowCart ships across India.", "Its best-seller is a serum."] }, sadmin, "glowcart", sb)).status, 200);
+    const players = []; for (const who of ["hang1", "hang2"]) { const p = await player(`${who}@test.local`, sb); assert.equal((await call("/api/join", { contestId: "trivia" }, p, "glowcart", sb)).status, 200); players.push(p); }
+    const start = (p) => call("/api/quiz/start", { contestId: "trivia" }, p, "glowcart", sb);
+    await setFacts("HANGS: founded in 2019.");
+    const first = start(players[0]); await new Promise((r) => setTimeout(r, 200));
+    const from = Date.now(), second = start(players[1]); await new Promise((r) => setTimeout(r, 200));
+    await setFacts("Founded in 2019."); // from now on the AI answers; the first call still hangs
+    assert.equal((await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb)).status, 200);
+    const got = await second; assert.equal(got.status, 200, JSON.stringify(got.data)); assert.ok(Date.now() - from < 5500, `the second player waited ${Date.now() - from} ms for the hanging call`);
+    const gaveUp = await first; assert.equal(gaveUp.status, 502, JSON.stringify(gaveUp.data)); assert.match(gaveUp.data.error, /isn't ready right now/);
+    assert.equal((await call("/api/state", null, players[0], "glowcart", sb)).data.me.joined.trivia.plays, 0, "no play used");
+    assert.equal((await start(players[0])).status, 200, "and the next try works");
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("AI limit and alarm: calls the AI service refused don't use up the day; too few ready sets ring the alarm (Dec 27)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-")), now = Date.now();
+  const line = (extra) => JSON.stringify({ kind: "aiUsage", data: { t: now - 1000, brandId: "glowcart", contestId: "trivia", purpose: "pool", ok: false, error: "refused", ms: 1, ...extra } });
+  fs.writeFileSync(path.join(dir, "db.json.log.jsonl"), [line({ refused: true }), line({ refused: true }), line({ refused: true })].join("\n") + "\n");
+  const fakeAi = `let n = 0;
+globalThis.fetch = async () => { const call = ++n, q = (cat, i) => ({ question: "call " + call + " " + cat + " " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
+  return new Response(JSON.stringify({ id: "msg_" + call, type: "message", role: "assistant", model: "test", content: [{ type: "text", text: JSON.stringify({ questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("general", 1)] }) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } }); };`;
+  const side = await sideServer(dir, { env: { ANTHROPIC_API_KEY: "test-not-a-real-key", ANTHROPIC_BASE_URL: "http://ai.test.invalid", AI_DAILY_LIMIT: "2" }, preload: fakeAi });
+  try {
+    const sb = side.base, sadmin = await side.admin(), sets = async () => (await call("/api/admin/questions?id=trivia", null, sadmin, "glowcart", sb)).data.sets.length;
+    assert.equal((await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb)).status, 200, "three refused calls leave the day's two");
+    for (let i = 0; i < 60 && (await sets()) < 2; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(await sets(), 2);
+    // Two sets and five plays each: a keen player's third play needs the AI, which is used up for today.
+    assert.equal((await fetch(sb + "/api/health/alarm")).status, 503);
+    assert.match((await call("/api/super/overview", null, sadmin, null, sb)).data.alarm.map((a) => a.text).join("\n"), /only 2 ready question sets, and today's AI limit \(2 calls\) is used up/);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // ----- After the Dec 24 fix review: quiz pages across a deploy (R1-2), codes after a stranger's wrong guesses (R1-3) -----

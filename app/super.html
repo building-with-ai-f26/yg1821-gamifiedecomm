@@ -91,6 +91,8 @@ function wireChart(id, rows, key) {
   svg.addEventListener("mouseleave", () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
 }
 
+// League codes only: when a brand's own codes are used, only its store knows.
+const couponUse = (b) => `${num(b.couponsUsed)} / ${num(b.couponsIssued - (b.couponsOwn || 0))}${b.couponsOwn ? ` <small class="mut">+ ${num(b.couponsOwn)} own codes, use not known</small>` : ""}`;
 const COLS = [
   ["Brand", (b) => `<b>${esc(b.name)}</b>${b.paused ? ' <span class="tag paused">paused</span>' : ""}`, (b) => b.name],
   ["Pilot-safe", (b) => b.pilotSafe ? '<span class="tag live">on</span>' : '<span class="mut">off</span>', null],
@@ -105,7 +107,7 @@ const COLS = [
   ["Quiz plays", (b) => num(b.quizPlays), (b) => b.quizPlays, "n"],
   ["Avg score", (b) => b.avgQuizScore == null ? "–" : b.avgQuizScore + "%", (b) => b.avgQuizScore ?? "", "n"],
   ["Earn actions", (b) => num(b.earnActions), (b) => b.earnActions, "n"],
-  ["Coupons used / issued", (b) => `${num(b.couponsUsed)} / ${num(b.couponsIssued)}`, (b) => `${b.couponsUsed}/${b.couponsIssued}`, "n"],
+  ["Coupons used / issued", couponUse, (b) => `${b.couponsUsed}/${b.couponsIssued}`, "n"],
   ["Tracked sales", (b) => money(b.trackedSales, b.currency), (b) => `${b.trackedSales} ${b.currency}`, "n"],
   ["AI calls", (b) => num(b.aiCalls), (b) => b.aiCalls, "n"],
   ["AI cost", (b) => "$" + b.aiCostUSD.toFixed(3), (b) => b.aiCostUSD, "n"],
@@ -170,7 +172,7 @@ async function openBrand(id) {
       <div class="kpi"><small>Active players, ${esc(month)}</small><b>${num(u.activePlayers)}</b></div>
       <div class="kpi"><small>Quiz plays, ${esc(month)}</small><b>${num(u.quizPlays)}</b></div>
       <div class="kpi"><small>Players / active 7 days</small><b>${num(d.players)} / ${num(d.active7d)}</b></div>
-      <div class="kpi"><small>Coupons used / issued</small><b>${num(d.couponsUsed)} / ${num(d.couponsIssued)}</b></div>
+      <div class="kpi"><small>Coupons used / issued</small><b>${couponUse(d)}</b></div>
       <div class="kpi"><small>Tracked sales</small><b>${money(d.trackedSales, d.currency)}</b></div>
       <div class="kpi noprint"><small>AI cost, ${esc(month)}</small><b>$${u.aiCostUSD.toFixed(3)}</b></div>
       <div class="kpi noprint"><small>Errors / rate-limited, 7 days</small><b>${num(d.health.errors7d)} / ${num(d.health.rateLimited7d)}</b></div>
@@ -387,7 +389,7 @@ async function togglePilotSafe(id, on) {
 // CSV: one plain value per column (no "a / b" pairs, which spreadsheets read as dates).
 const CSV_COLS = [["Brand", "name"], ["Brand id", "id"], ["Client's vendor id", "externalId"], ["Live contests", "liveContests"], ["Contests", "contests"], ["Players", "players"], ["New players 7d", "newPlayers7d"],
   ["Active players 7d", "active7d"], ["Active players prior 7d", "activePrev7d"], ["Joins", "joins"], ["Quiz plays", "quizPlays"], ["Avg quiz score %", "avgQuizScore"],
-  ["Earn actions", "earnActions"], ["Coupons issued", "couponsIssued"], ["Coupons used", "couponsUsed"], ["Tracked sales", "trackedSales"], ["Currency", "currency"],
+  ["Earn actions", "earnActions"], ["Coupons issued", "couponsIssued"], ["Coupons used", "couponsUsed"], ["Of those issued: the brand's own codes (use not known here)", "couponsOwn"], ["Tracked sales", "trackedSales"], ["Currency", "currency"],
   ["AI calls", "aiCalls"], ["AI cost USD", "aiCostUSD"],
   ["Plan", (b) => b.usage.plan], ["Month", (b) => b.usage.month], ["Active players this month", (b) => b.usage.activePlayers], ["Quiz plays this month", (b) => b.usage.quizPlays],
   ["AI cost USD this month", (b) => b.usage.aiCostUSD], ["Errors 7d", (b) => b.health.errors7d], ["Rate-limited 7d", (b) => b.health.rateLimited7d], ["Paused", (b) => b.paused ? "yes" : "no"], ["Pilot-safe", (b) => b.pilotSafe ? "yes" : "no"],

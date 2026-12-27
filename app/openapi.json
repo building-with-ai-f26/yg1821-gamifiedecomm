@@ -1306,6 +1306,9 @@
                     "couponsUsed": {
                       "type": "integer"
                     },
+                    "couponsOwn": {
+                      "type": "integer"
+                    },
                     "couponOrders": {
                       "type": "integer"
                     },

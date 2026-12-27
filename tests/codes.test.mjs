@@ -94,7 +94,7 @@ test("shop: an item gives each code once, exactly as pasted; players never learn
 
 test("codes: no repeats across lists, no mixed-up lists, limits, replace, and only the brand's own admin", async () => {
   refused(await addCodes("$20 off", "NEW-1"), /too close to "20% off"/);
-  refused(await addCodes("Other", "SAVE-AA1"), /already added all/);
+  refused(await addCodes("Other", "SAVE-AA1"), /already added these codes, to the list "20% off"/);
   assert.deepEqual((({ added, repeats }) => [added, repeats])(ok(await addCodes("Other", "SAVE-AA1\nOTHER-1"))), [1, 1]);
   refused(await addCodes("Other", "OTHER-2\nOTHER-3,used"), /^Line 2/); assert.equal((await list("Other")).total, 1, "nothing from a refused paste is kept");
   refused(await addCodes("😀", "ZZZ-1"), /name/);
@@ -167,6 +167,78 @@ test("games: the wheel can't take a code kept for a live contest; it lands on Tr
   ok(await call("/api/admin/contest", contestBody("Wheel cup", [{ upTo: 1, coins: 0, note: "10% off", pool }]), admin, "apple"));
   const link = ok(await call("/api/auth/request", { email: "wheel@test.local" })).devLink, p = (await call("/api/auth/verify", { token: new URL(link).searchParams.get("token") }, null, "apple")).cookie;
   for (let i = 0; i < 6; i++) assert.equal(ok(await call("/api/games/play", { game: "spin" }, p, "apple")).prize.kind, "none");
+});
+
+test("codes: a copied column title, a date or a status is never taken for a code", () => {
+  for (const title of ["coupon_code", "Discount code", "discount-codes", "couponcode", "Voucher", "Name", "Codes"]) assert.deepEqual(readCodes(`${title}\nZZ-1`), { codes: ["ZZ-1"], repeats: 0 }, title);
+  for (const no of ["2026-12-27", "active", "Used", "TRUE"]) assert.match(readCodes(`ZZ-1\n${no}`).error, /^Line 2: .*doesn't look like a code/, no);
+});
+
+test("codes: a page opened before a deploy, which knows no code lists, leaves a prize's and an item's list as they are", async () => {
+  ok(await addCodes("Old tab", "OT-1\nOT-2\nOT-3")); const pool = (await list("Old tab")).id;
+  const item = await shopItem("Old tab item", { pool }), prize = { upTo: 1, coins: 0, note: "Old tab prize", kind: "coupon" };
+  ok(await saveContest("Old tab cup", [{ ...prize, pool }])); const id = await contestId("Old tab cup");
+  const now = async () => { const o = await overview(); return [o.contests.find((c) => c.id === id).prizes[0].pool, o.shop.find((i) => i.id === item.id).pool]; };
+  ok(await saveContest("Old tab cup 2", [prize], { id })); ok(await call("/api/admin/shop", { id: item.id, name: "Old tab item", cost: 120 }, admin));
+  assert.deepEqual(await now(), [pool, pool]);
+  ok(await saveContest("Old tab cup 3", [{ ...prize, pool: "" }], { id })); ok(await call("/api/admin/shop", { id: item.id, name: "Old tab item", cost: 120, pool: "" }, admin));
+  assert.deepEqual(await now(), [undefined, undefined], "today's page sends an empty list to take it off");
+});
+
+test("codes: added to the wrong list, they can be taken out and moved, but not while a live contest needs them", async () => {
+  ok(await addCodes("Ten off", "MOVE-1\nMOVE-2")); ok(await addCodes("Twenty off", "TW-1"));
+  const ten = (await list("Ten off")).id;
+  refused(await addCodes("Twenty off", "MOVE-1\nMOVE-2"), /already added these codes, to the list "Ten off"/);
+  refused(await addCodes("Ten off", ""), /No codes found/);
+  ok(await saveContest("Needs ten", [{ upTo: 1, coins: 0, note: "10% off", kind: "coupon", pool: ten }]));
+  refused(await addCodes("Ten off", "", { replace: true }), /live contests need 1 code/);
+  ok(await call("/api/admin/contest/end", { id: await contestId("Needs ten") }, admin));
+  assert.equal(ok(await addCodes("Ten off", "", { replace: true })).removed, 2);
+  assert.equal(ok(await addCodes("Twenty off", "MOVE-1\nMOVE-2")).added, 2);
+});
+
+test("codes: when a redemption can't be saved the shopper is told, keeps the coins, and the code goes to somebody else later", { skip: process.getuid?.() === 0 && "root can write to a read-only file" }, async () => {
+  ok(await addCodes("Fragile", "FR-1\nFR-2")); const pool = (await list("Fragile")).id, item = await shopItem("Fragile item", { pool });
+  const a = await player("fragile-a@test.local"), b = await player("fragile-b@test.local"), before = await me(a), files = [DB_FILE, DB_FILE + ".log.jsonl"];
+  await new Promise((r) => setTimeout(r, 300)); // everything so far is written
+  for (const f of files) fs.chmodSync(f, 0o444);
+  let tries;
+  try { tries = await Promise.all([redeem(a, item.id, "same-tap"), redeem(a, item.id, "same-tap")]); } finally { for (const f of files) fs.chmodSync(f, 0o644); }
+  for (const r of tries) { assert.equal(r.status, 503, r.text.slice(0, 200)); assert.ok(!r.text.includes("FR-"), "the code isn't shown"); assert.match(r.data.error, /nothing was taken/); }
+  const now = await me(a);
+  assert.deepEqual([now.coins, now.coupons.length, now.history.length], [before.coins, before.coupons.length, before.history.length]);
+  assert.deepEqual([now.stats.coinsEarned, now.stats.coinsSpent], [before.stats.coinsEarned, before.stats.coinsSpent]);
+  assert.deepEqual([(await list("Fragile")).given, (await list("Fragile")).free], [0, 2]);
+  const got = [ok(await redeem(b, item.id)).code, ok(await redeem(a, item.id, "same-tap")).code];
+  assert.deepEqual(got.toSorted(), ["FR-1", "FR-2"], "both codes are still there, one each");
+  assert.equal(ok(await call("/api/super/overview", null, admin, null)).ledger.mismatches.length, 0);
+  assert.equal((await me(a)).coins, before.coins - 100);
+  errors = errors.replace(/.*save failed.*\n/g, ""); // expected here
+});
+
+test("codes: when a wheel prize can't be saved the player keeps the coins and the play, and the code stays free", { skip: process.getuid?.() === 0 && "root can write to a read-only file" }, async () => {
+  for (const c of (await overview("apple")).contests.filter((x) => x.name === "Wheel cup")) ok(await call("/api/admin/contest/end", { id: c.id }, admin, "apple"));
+  const link = ok(await call("/api/auth/request", { email: "wheel-2@test.local" })).devLink, p = (await call("/api/auth/verify", { token: new URL(link).searchParams.get("token") }, null, "apple")).cookie;
+  const spin = async () => ok(await call("/api/admin/games", null, admin, "apple")).games.spin, free = async () => (await overview("apple")).codeLists[0].free;
+  const before = await me(p, "apple"), stats = (await spin()).stats, files = [DB_FILE, DB_FILE + ".log.jsonl"];
+  assert.equal(await free(), 1); await new Promise((r) => setTimeout(r, 300));
+  const play = () => call("/api/games/play", { game: "spin" }, p, "apple");
+  let r; for (const f of files) fs.chmodSync(f, 0o444);
+  // The gift is 1000 to 1; the rare "Try again" pays nothing and isn't what is tested here.
+  try { r = await play(); if (r.status === 200) r = await play(); } finally { for (const f of files) fs.chmodSync(f, 0o644); }
+  assert.equal(r.status, 503, r.text.slice(0, 200)); assert.ok(!r.text.includes("WHEEL-01"));
+  const now = await me(p, "apple");
+  assert.ok(before.coins - now.coins <= 1 && now.coupons.length === 0, "nothing taken for the failed play");
+  assert.equal(await free(), 1); assert.equal((await spin()).stats.coupons, stats.coupons);
+  let won; for (let i = 0; i < 5 && !won; i++) won = ok(await play()).prize.code;
+  assert.equal(won, "WHEEL-01-AAA", "the next play wins the same code");
+  assert.equal(ok(await call("/api/super/overview", null, admin, null)).ledger.mismatches.length, 0);
+  errors = errors.replace(/.*save failed.*\n/g, "");
+});
+
+test("codes: staff and the client API see how many coupons are the brand's own codes", async () => {
+  const b = ok(await call("/api/super/overview", null, admin, null)).brands.find((x) => x.id === brand);
+  assert.ok(b.couponsOwn >= 2 && b.couponsOwn <= b.couponsIssued, JSON.stringify([b.couponsOwn, b.couponsIssued]));
 });
 
 test("private demo: real discount codes are refused", async () => {

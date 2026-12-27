@@ -74,7 +74,7 @@ for (const [name, databaseUrl] of [["file", ""], ["Postgres", PG]]) test(`totals
     // A deploy: the old copy writes a line after the new one counted, and the new one writes one too. Each counts once.
     const old = await open(); old.append("events", { t, type: "quiz_started", user: "u2", contestId: "quietquiz", source: "pool" }); await old.sync();
     log({ t, type: "quiz_started", user: "u1", contestId: "quietquiz", source: "pool" }, T); await s.sync();
-    await s.othersLines(COUNTED, NOT_COUNTED, (k, l) => addLine(T, k, l, brandOf(l)));
+    await s.othersLines(COUNTED, (k, l, { counted }) => { if (!counted) addLine(T, k, l, brandOf(l)); });
     assert.equal(brandTotals(T, "quiet").fromPool, 3); assert.equal(activeOn(brandTotals(T, "quiet"), lastDays(1, t)), 2);
   }
 });

@@ -280,17 +280,22 @@ function codesBox() {
      <datalist id="cp-list">${L.map((p) => `<option value="${esc(p.name)}">`).join("")}</datalist>
      <label>Codes, one per line<br><textarea id="cp-codes" class="ph-no-capture" rows="4" style="width:260px" placeholder="SAVE20-7K2Q&#10;SAVE20-9XHB"></textarea></label>
      <div style="margin-top:18px"><button class="btn" onclick="addCodes()">Add codes</button><br><label style="display:block;margin-top:8px"><input type="checkbox" id="cp-replace"> Replace this list's unused codes</label></div></div>
-    <p class="note">Up to 5,000 codes a list. To add more to a list, use its name again. Tick "Replace" when codes have expired or were pasted by mistake: codes players already have stay theirs. Codes are never shown back here; once a player has one, you see its first and last characters. We can't see when your own codes are used: your store shows that.</p>`;
+    <p class="note">Up to 5,000 codes a list. To add more to a list, use its name again. Tick "Replace" when codes have expired or were pasted by mistake: codes players already have stay theirs. With an empty box it only takes the unused ones out. Codes are never shown back here; once a player has one, you see its first and last characters. We can't see when your own codes are used: your store shows that.</p>`;
 }
 async function addCodes() {
-  const name = $("cp-name").value.trim(), list = O.codeLists.find((p) => p.name === name), lines = $("cp-codes").value.split("\n").map((x) => x.trim()).filter((x, i) => x && !(i === 0 && /^"?(discount |coupon |promo )?codes?"?$/i.test(x))), replace = $("cp-replace").checked;
-  if (!name || !lines.length) return toast("Give the list a name and paste your codes", true);
-  if (!confirm(`${replace && list ? `Swap the ${fmt(list.left)} unused codes of` : "Add"} ${replace && list ? `"${name}" for these ${fmt(lines.length)}` : `${fmt(lines.length)} code${lines.length === 1 ? "" : "s"} to "${name}"`}?\n\nFirst: ${lines[0]}\nLast: ${lines.at(-1)}\n\nEach code must already work once in your store.`)) return;
+  const name = $("cp-name").value.trim(), list = O.codeLists.find((p) => p.name === name), lines = $("cp-codes").value.split("\n").map((x) => x.trim()).filter((x, i) => x && !(i === 0 && /^"?(((discount|coupon|promo|voucher|gift)[ _-]?)?codes?|(coupon|voucher|discount|promo|name|title)s?)"?$/i.test(x))), replace = $("cp-replace").checked;
+  const clear = replace && list && !lines.length;
+  if (!name || (!lines.length && !clear)) return toast("Give the list a name and paste your codes", true);
+  if (lines.length > 5000) return toast(`A list holds up to 5,000 codes; you pasted ${fmt(lines.length)}. Split them over more lists`, true);
+  if (clear) { if (!confirm(`Take the ${fmt(list.left)} unused codes out of "${name}"? Codes players already have stay theirs.`)) return; }
+  else if (!confirm(`${replace && list ? `Swap the ${fmt(list.left)} unused codes of` : "Add"} ${replace && list ? `"${name}" for these ${fmt(lines.length)}` : `${fmt(lines.length)} code${lines.length === 1 ? "" : "s"} to "${name}"`}?\n\nFirst: ${lines[0]}\nLast: ${lines.at(-1)}\n\nEach code must already work once in your store.`)) return;
   try {
     const r = await api("/api/admin/codes", { name, poolId: list?.id, codes: $("cp-codes").value, replace });
     $("cp-codes").value = "";
+    if (editingItem) Object.assign(editingItem, itemBody()); // the redraw below keeps what was typed in an open form
+    if (editingContest) Object.assign(editingContest, contestBody());
     await refresh();
-    toast(`${fmt(r.added)} added${r.removed ? `, ${fmt(r.removed)} unused removed` : ""}${r.repeats ? `, ${fmt(r.repeats)} skipped (already added)` : ""}${r.sent ? `. ${r.sent} waiting winner${r.sent === 1 ? "" : "s"} got theirs` : ""}`);
+    toast(`${r.added ? `${fmt(r.added)} added` : "Done"}${r.removed ? `, ${fmt(r.removed)} unused removed` : ""}${r.repeats ? `, ${fmt(r.repeats)} skipped (already added)` : ""}${r.sent ? `. ${r.sent} waiting winner${r.sent === 1 ? "" : "s"} got theirs` : ""}`);
   } catch (e) { toast(e.message, true); }
 }
 // What needs codes now, shown on Overview: a waiting winner, or a shop list that has run out or is about to.
@@ -356,6 +361,7 @@ let R = null; // Reports data, loaded only when the Reports screen is open
 async function refresh() {
   try {
     O = await api("/api/admin/overview");
+    O.codeLists ??= []; // a server from before the code lists (after a roll back)
     tried(false);
     if ($("s-reports").classList.contains("on")) R = await api("/api/admin/reports");
     render();
@@ -750,16 +756,20 @@ function closeContestForm(saved = false) {
   else if (saved) refresh();
   else render();
 }
-async function saveContest(ev) {
-  ev.preventDefault();
+// What the open contest form holds now.
+function contestBody() {
   const v = (id) => $(id).value;
-  const body = {
+  return {
     id: editingContest.id, name: v("f-name"), desc: v("f-desc"), days: v("f-days") || undefined,
     entry: { type: v("f-entry"), fee: v("f-fee") },
     scoring: Object.fromEntries(Object.keys(O.actions).map((k) => [k, v("f-s-" + k)])),
     quiz: { enabled: $("f-q-on").checked, topic: v("f-q-topic"), difficulty: v("f-q-diff"), questions: v("f-q-n"), maxPlays: v("f-q-plays") },
     prizes: [0, 1, 2, 3, 4].map((i) => ({ upTo: v("f-p-up-" + i), coins: v("f-p-c-" + i), note: v("f-p-n-" + i), kind: v("f-p-k-" + i), pool: v("f-p-l-" + i) })).filter((p) => p.upTo),
   };
+}
+async function saveContest(ev) {
+  ev.preventDefault();
+  const body = contestBody();
   Object.assign(editingContest, body); // kept if it is refused: adding codes in Rewards Shop redraws this form
   try { await api("/api/admin/contest", body); toast(body.id ? "Contest updated" : "Contest launched — it's live in the player app"); closeContestForm(true); } catch (e) { toast(e.message, true); }
 }
@@ -782,9 +792,10 @@ function itemForm(i) {
    <p class="mut" style="margin:8px 0 0">${LEAGUE_NOTE()}${O.codeLists.length ? "" : " To give your own discount codes, add them in the box below first."}</p>
    <div class="row" style="justify-content:flex-start;gap:8px;margin-top:10px"><button class="btn">${i.id ? "Save" : "Add to shop"}</button><button type="button" class="btn ghost" onclick="editingItem=null;render()">Cancel</button></div></form></div>`;
 }
+const itemBody = () => ({ id: editingItem.id, name: $("i-name").value, category: $("i-cat").value, emoji: $("i-emoji").value, cost: $("i-cost").value, stock: $("i-stock").value, pool: $("i-pool").value, grantsPass: Boolean($("i-pass").checked) });
 async function saveItem(ev) {
   ev.preventDefault();
-  const body = { id: editingItem.id, name: $("i-name").value, category: $("i-cat").value, emoji: $("i-emoji").value, cost: $("i-cost").value, stock: $("i-stock").value, pool: $("i-pool").value, grantsPass: Boolean($("i-pass").checked) };
+  const body = itemBody();
   try { await api("/api/admin/shop", body); toast(body.id ? "Item saved" : "Item added to the Rewards Shop"); editingItem = null; refresh(); } catch (e) { toast(e.message, true); }
 }
 async function deleteItem(id) {

@@ -853,7 +853,7 @@ function render() {
 let PH = null; // the player's game history from /api/me/history
 async function loadHistory() {
   if (!D || !D.me) { PH = null; renderProfile(); return; }
-  try { PH = (await api("/api/me/history")).items; } catch (e) { PH = []; }
+  try { PH = (await api("/api/me/history")).items; } catch (e) { PH = "error"; }
   renderProfile();
 }
 const agoText = (t) => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
@@ -890,7 +890,7 @@ function renderProfile() {
       ${D.brand.pilotSafe ? "" : `<tr><td>🛒 Coupon purchases</td><td><b>${fmt(st.purchases)}</b></td></tr>`}<tr><td>📺 Ads watched</td><td><b>${fmt(st.adsWatched || 0)}</b></td></tr>
       <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(st.prizeCoins ?? Math.max(0, (st.coinsEarned || 0) - 500))}</b></td></tr></table></div>
   </div>
-  <div class="card"><h2 style="margin-top:0">🕹️ Game history</h2>${PH == null ? '<p class="mut">Loading…</p>' : PH.length ? `<ul class="tl">${PH.map((h) => `<li><span class="ic">${h.icon}</span><span class="tx">${esc(h.text)}${h.contest && h.type === "points" ? ` <span class="mut">in ${esc(h.contest)}</span>` : ""}<small>${agoText(h.t)}</small></span>${h.points ? `<span class="amt up">+${fmt(h.points)} pts</span>` : h.coins ? `<span class="amt ${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : "−"}${fmt(Math.abs(h.coins))} 🪙</span>` : ""}</li>`).join("")}</ul>` : '<p class="mut">Nothing yet. Join a contest and play!</p>'}</div>`;
+  <div class="card"><h2 style="margin-top:0">🕹️ Game history</h2>${PH == null ? '<p class="mut">Loading…</p>' : PH === "error" ? '<p class="mut">Your history can\'t be loaded right now. Your points and coins are safe.</p>' : PH.length ? `<ul class="tl">${PH.map((h) => `<li><span class="ic">${h.icon}</span><span class="tx">${esc(h.text)}${h.contest && h.type === "points" ? ` <span class="mut">in ${esc(h.contest)}</span>` : ""}<small>${agoText(h.t)}</small></span>${h.points ? `<span class="amt up">+${fmt(h.points)} pts</span>` : h.coins ? `<span class="amt ${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : "−"}${fmt(Math.abs(h.coins))} 🪙</span>` : ""}</li>`).join("")}</ul>` : '<p class="mut">Nothing yet. Join a contest and play!</p>'}</div>`;
 }
 
 // ---------- Ads (Build 5, simulated): watch to the end for points in contests that score ads ----------

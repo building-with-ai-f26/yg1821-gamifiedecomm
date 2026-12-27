@@ -425,9 +425,9 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 
 <h2 id="stats"><span class="ep GET">GET</span>/brand/stats <span class="tag opt">Level 3: optional</span></h2>
 <pre><code>{ "currency": "USD", "players": 1840, "contests": 4, "liveContests": 2, "joins": 2603,
-  "couponsIssued": 412, "couponsUsed": 233, "couponOrders": 233, "couponSales": 18450.75,
+  "couponsIssued": 412, "couponsUsed": 233, "couponsOwn": 0, "couponOrders": 233, "couponSales": 18450.75,
   "purchases": 961, "purchaseValue": 70210.4 }</code></pre>
-<p class="mut"><code>couponOrders</code> and <code>couponSales</code> count coupons redeemed through the API with an amount; <code>purchases</code> and <code>purchaseValue</code> count order lines you reported.</p>
+<p class="mut"><code>couponsOwn</code>: how many of the issued coupons are your own discount codes. Only your store can see when those are used, so they never count in <code>couponsUsed</code>. <code>couponOrders</code> and <code>couponSales</code> count coupons redeemed through the API with an amount; <code>purchases</code> and <code>purchaseValue</code> count order lines you reported.</p>
 
 <h2 id="webhooks">Receiving events by webhook <span class="tag req">Level 2: this or the events feed</span></h2>
 <p>In <b>Admin → 🔌 Developers</b>, set an https URL and tick the events you want (by default: <code>player.registered</code>, <code>contest.joined</code>, <code>prize.won</code>, <code>coupon.issued</code>, <code>coupon.used</code>, <code>purchase.recorded</code>, <code>contest.ended</code>). Each event is POSTed as it happens, with the same body as in the events feed, <code>brandExternalId</code> and <code>context</code> included:</p>

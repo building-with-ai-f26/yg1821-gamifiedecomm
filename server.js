@@ -9,6 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
@@ -47,6 +48,9 @@ const ADMIN_EMAILS = new Set(String(process.env.ADMIN_EMAILS || "").split(",").m
 const TRUST_PROXY = /^\d+$/.test(process.env.TRUST_PROXY || "") ? Number(process.env.TRUST_PROXY) : IS_PROD ? 3 : 0;
 // Safety cap on AI spend: max quiz generations per day across all players.
 const AI_DAILY_LIMIT = Number(process.env.AI_DAILY_LIMIT) || 300;
+const AI_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS) || 120_000; // one AI call is given up after this (shorter in tests)
+const POOL_LOOK_MS = 3000; // how often a waiting player looks in the question pool again
+const OTHER_COPY_MS = Number(process.env.OTHER_COPY_MS) || 5 * 60_000; // by then the copy a deploy replaces has stopped (shorter in tests)
 const MODEL = process.env.ANTHROPIC_MODEL || "claude-haiku-5-5";
 
 // USD per million tokens [input, output]. Used to show cost per quiz in the admin panel.
@@ -464,7 +468,8 @@ function notifyLive() {
 // A comment line every 25 s keeps proxies from closing quiet connections.
 setInterval(() => { for (const c of liveClients) c.res.write(": ping\n\n"); }, 25_000).unref();
 await load();
-await countLogs();
+// One dropped connection while reading the log must not keep the site closed.
+for (let left = 2; ; left--) try { await countLogs(); break; } catch (err) { if (!left) throw err; console.error("[totals] couldn't read the log, trying again:", err.message); await sleep(2000); }
 // Deploys overlap the old and new copy of the app for a minute or so (Render starts the new one before stopping the old).
 // Each copy hears which rows the other saved (Postgres NOTIFY) and takes them in, so neither works from stale rows.
 // Objects are updated in place, so a request in progress keeps working on the same player, brand or contest.
@@ -929,15 +934,16 @@ function brandBrief(B) {
 let client = null;
 function claude() {
   if (!process.env.ANTHROPIC_API_KEY) fail(503, "AI quiz is not set up yet: add ANTHROPIC_API_KEY to the .env file and restart the server.");
-  client ??= new Anthropic();
+  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 }); // a call normally takes about 17 s; one that hangs must not keep players waiting (the SDK's own limit is 10 minutes, tried three times)
   return client;
 }
 
-// AI calls made today, failed ones included (the server's own day: UTC on Render).
+// AI calls made today, failed ones included (the server's own day: UTC on Render). Calls the service refused (a dead key, no
+// credit) cost nothing and are left out: they used up the day, so quizzes stayed down after the key was replaced.
 let aiRunning = 0; // calls on their way: they are in the log only once they are answered, and must count before that
 function aiLimitReached() {
   const dayStart = new Date().setHours(0, 0, 0, 0);
-  return db.aiUsage.filter((a) => a.t >= dayStart).length + aiRunning >= AI_DAILY_LIMIT;
+  return db.aiUsage.filter((a) => a.t >= dayStart && !a.refused).length + aiRunning >= AI_DAILY_LIMIT;
 }
 
 async function generateQuiz({ brand, topic, difficulty, count, avoid = [], contestId = null, purpose = "play" }) {
@@ -1097,9 +1103,11 @@ function needsAttention(now = Date.now()) {
   const limitReached = aiLimitReached();
   for (const c of quizzes) {
     const B = brandOf(c), f = failing.get(c.id), ready = db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0;
-    if (ready || isPrivateDemo(B)) continue; // /super lists each private demo with its ready sets
-    if (f && f.n >= 2 && now - f.first >= POOL_GRACE_MS && now - f.last < OLD_FAILURE_MS) add(`${B.name}, "${c.name}": no ready questions, and the last ${f.n} AI calls for it failed. Fill its question pool in admin → Contests.`, f.first);
-    else if (limitReached) add(`${B.name}, "${c.name}": no ready questions, and today's AI limit (${AI_DAILY_LIMIT} calls) is used up. It starts again at midnight UTC.`);
+    // A player can use each set once, so with fewer sets than plays the next play needs the AI.
+    if (ready >= Math.min(c.quiz.maxPlays, POOL_TARGET) || isPrivateDemo(B)) continue; // /super lists each private demo with its ready sets
+    const few = ready ? `only ${ready} ready question set${ready === 1 ? "" : "s"}` : "no ready questions";
+    if (f && f.n >= 2 && now - f.first >= POOL_GRACE_MS && now - f.last < OLD_FAILURE_MS) add(`${B.name}, "${c.name}": ${few}, and the last ${f.n} AI calls for it failed. Fill its question pool in admin → Contests.`, f.first);
+    else if (limitReached) add(`${B.name}, "${c.name}": ${few}, and today's AI limit (${AI_DAILY_LIMIT} calls) is used up. It starts again at midnight UTC.`);
   }
   return list;
 }
@@ -1307,6 +1315,24 @@ function takeCode(B, id) {
   while (p && p.given < p.codes.length) { const code = p.codes[p.given++]; if (!brandPlayers(B).some((u) => u.wallets[B.id].coupons.some((k) => k.code === code))) return code; }
   return null;
 }
+// One of the brand's own codes is shown to a player only once it is saved: after a crash the next player would otherwise get
+// the same one. If it can't be saved, everything is put back (undo) and the player is told.
+async function savedOrUndone(undo) {
+  try { await save({ waitForWrite: true }); } catch { undo(); save(); fail(503, "We couldn't save this just now, so nothing was taken. Please try again in a few minutes."); }
+}
+// Takes back a coupon that couldn't be saved: the code goes to the end of its list, the coins (spent: their history line)
+// return. The coin ledger keeps both lines.
+function takeBack(u, B, { coupon, list, cost, spent, kind, what }) {
+  const W = u.wallets[B.id], p = poolOf(B, list), i = p ? p.codes.indexOf(coupon.code) : -1;
+  if (i >= 0 && i < p.given) { p.codes.push(...p.codes.splice(i, 1)); p.given--; }
+  W.coupons = W.coupons.filter((k) => k !== coupon);
+  if (cost) {
+    moveCoins(u, B, cost, kind, what);
+    u.stats.coinsEarned -= cost; u.stats.coinsSpent -= cost;
+    W.history = W.history.slice(1).filter((h) => h !== spent);
+  }
+  markUser(u);
+}
 // Winners whose contest ended while the list was empty get theirs as soon as codes are added. Returns how many did.
 function giveWaiting(B, id) {
   let n = 0;
@@ -1475,7 +1501,7 @@ const v1Routes = {
     const coupons = players.flatMap((u) => u.wallets[B.id].coupons).filter(isCoupon);
     return { currency: B.currency, players: players.length, contests: brandContests(B).length, liveContests: brandContests(B).filter((c) => c.status === "live").length,
       joins: players.reduce((n, u) => n + Object.keys(u.joined).filter((id) => db.contests.find((c) => c.id === id)?.brandId === B.id).length, 0),
-      couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, ...B.api.totals };
+      couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, couponsOwn: coupons.filter((k) => isOwnCode(k.code)).length, ...B.api.totals };
   },
 
   // Sign a shopper in from the brand's store: returns a one-time link (15 min) that opens the brand's League signed in.
@@ -2083,7 +2109,9 @@ const routes = {
     };
     const lines = brandEvents(B).filter((e) => e.user === u.key && text[e.type]).slice(-60).reverse();
     const before = db.events[0]?.t ?? Date.now(); // memory has every line since then
-    if (lines.length < 60 && !(u.wallets?.[B.id]?.openedAt > before)) lines.push(...await store.linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id), before }, 60 - lines.length));
+    // The database doesn't answer: show what is in memory. With nothing there, say so instead of "Nothing yet".
+    const linesOf = (...q) => store.linesOf(...q).catch((err) => { console.error("[history]", err.message); return lines.length ? [] : fail(503, "Your history can't be loaded right now"); });
+    if (lines.length < 60 && !(u.wallets?.[B.id]?.openedAt > before)) lines.push(...await linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id), before }, 60 - lines.length));
     return { items: lines.map((e) => ({ t: e.t, type: e.type, ...text[e.type](e) })) };
   },
 
@@ -2096,7 +2124,11 @@ const routes = {
     // twice) answers with the coupon it already bought and takes no coins (B1-5).
     const requestId = b.requestId ? cleanText(String(b.requestId), 40) : null;
     const bought = requestId && W.coupons.find((k) => k.requestId === requestId && k.itemId === item.id);
-    if (bought) return { me: publicUser(u, B), code: bought.code, repeat: true };
+    if (bought) {
+      if (isOwnCode(bought.code)) await save({ waitForWrite: true }).catch(() => {}); // the first request may still be saving it
+      if (!u.wallets[B.id].coupons.includes(bought)) fail(503, "We couldn't save this just now, so nothing was taken. Please try again in a few minutes.");
+      return { me: publicUser(u, B), code: bought.code, repeat: true };
+    }
     if (isPilotSafe(B) && item.grantsPass) fail(400, "Contest passes aren't available here: every contest is free to enter");
     if (item.grantsPass && W.hasVipPass) fail(400, "You already have a VIP pass: it isn't used up, so one is enough"); // B1-5
     if (stockOf(B, item) <= 0) fail(400, "Out of stock");
@@ -2104,12 +2136,14 @@ const routes = {
     // Nothing waits between the checks above and here, so the last code goes to one player and the next gets "Out of stock".
     const code = item.pool ? takeCode(B, item.pool) || fail(400, "Out of stock") : newCouponCode(B, "CRX");
     moveCoins(u, B, -item.cost, "redeem", `Redeemed: ${item.name}`, code);
+    const spent = W.history[0], coupon = { code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued", ...(requestId ? { requestId } : {}) };
     if (!item.pool) item.stock--;
-    W.coupons.unshift({ code, name: item.name, itemId: item.id, cost: item.cost, t: Date.now(), status: "issued", ...(requestId ? { requestId } : {}) });
+    W.coupons.unshift(coupon);
     if (item.grantsPass) W.hasVipPass = true;
-    log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, item: item.name, coins: item.cost, code });
-    // A real store code is shown only once it is saved: after a crash the same code would otherwise go to the next shopper too.
-    if (item.pool) await save({ waitForWrite: true }).catch(() => {}); else save();
+    const list = item.pool; // the item may be edited while we wait
+    if (list) await savedOrUndone(() => takeBack(u, B, { coupon, list, cost: item.cost, spent, kind: "redeem", what: `Returned: ${item.name}` }));
+    log("redeemed", { user: u.key, brandId: B.id, itemId: item.id, item: item.name, coins: coupon.cost, code });
+    save();
     return { me: publicUser(u, B), code };
   },
 };
@@ -2165,12 +2199,12 @@ function brandEvents(B) {
   const ids = new Set(brandContests(B).map((c) => c.id));
   return db.events.filter((e) => (e.contestId ? ids.has(e.contestId) : e.brandId === B.id));
 }
-// One contest's and one brand's all-time numbers, from the rows of its players and contests (as in Reports). Never from
+// One contest's and one brand's all-time numbers, from the rows of its players and contests. Never from
 // db.events: it holds only the newest 5,000 lines of all brands, so a quiet brand's numbers shrank while others were busy.
 function contestSums(c) {
   const js = contestPlayers(c).map((u) => u.joined[c.id]);
   return { joins: js.length, quizPlays: js.reduce((s, j) => s + (j.plays || 0), 0),
-    points: Object.values(c.tally || {}).reduce((s, t) => s + t.points, 0), coinsPaid: (c.winners || []).reduce((s, w) => s + (w.coins || 0), 0) };
+    points: js.reduce((s, j) => s + (j.points || 0), 0), coinsPaid: (c.winners || []).reduce((s, w) => s + (w.coins || 0), 0) };
 }
 function brandSums(B) {
   const out = { joins: 0, quizPlays: 0, points: 0, coinsPaid: 0, coinsRedeemed: 0, reviews: 0 };
@@ -2195,7 +2229,7 @@ function brandSummary(B, now = Date.now()) {
     active7d: activeOn(T, lastDays(7, now)), activePrev7d: activeOn(T, lastDays(7, now - 7 * DAY)), // whole UTC days, today included
     joins: sums.joins, quizPlays: sums.quizPlays,
     avgQuizScore: avgScore(T), earnActions: T.earnActions,
-    couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length,
+    couponsIssued: coupons.length, couponsUsed: coupons.filter((k) => k.status === "used").length, couponsOwn: coupons.filter((k) => isOwnCode(k.code)).length, // own: the brand's codes, used only where its store can see it
     trackedSales: Math.round(((t.couponSales || 0) + (t.purchaseValue || 0)) * 100) / 100,
     aiCalls: T.ai.calls, aiCostUSD: Math.round(T.ai.costUSD * 10000) / 10000,
     lastActivity: T.lastActivity,
@@ -2663,7 +2697,7 @@ function superGames() {
 }
 
 Object.assign(routes, {
-  "POST /api/games/play": (_, b, ctx) => {
+  "POST /api/games/play": async (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand, id = String(b.game || "");
     const g = Object.hasOwn(GAMES, id) ? B.games?.[id] : null;
     if (!g?.on || isPilotSafe(B)) fail(404, "This game isn't available here");
@@ -2675,6 +2709,7 @@ Object.assign(routes, {
     if (played >= g.daily) fail(400, `No ${GAMES[id]} plays left today. Come back tomorrow!`);
     if (W.coins < g.cost) fail(400, `You need ${g.cost - W.coins} more coin${g.cost - W.coins === 1 ? "" : "s"} to play`);
     moveCoins(u, B, -g.cost, "game_cost", `${GAMES[id]} play`);
+    const spent = g.cost ? W.history[0] : null;
     W.games[id] = played + 1;
     if (B.gameDay?.day !== today) B.gameDay = { day: today, coins: {} };
     const paidToday = B.gameDay.coins[id] || 0;
@@ -2698,6 +2733,15 @@ Object.assign(routes, {
       st.coupons++;
     }
     if (seg.kind !== "none" && seg.stock !== null) seg.stock--;
+    if (own) {
+      const coupon = W.coupons[0], cost = g.cost, list = seg.pool;
+      await savedOrUndone(() => {
+        takeBack(u, B, { coupon, list, cost, spent, kind: "game_cost", what: `Returned: ${GAMES[id]} play` });
+        if (W.games?.day === today) W.games[id]--;
+        st.plays--; st.coinsIn -= cost; st.coupons--;
+        if (seg.stock !== null) seg.stock++;
+      });
+    }
     log("game_played", { user: u.key, brandId: B.id, game: id, cost: g.cost, prize: seg.label, kind: seg.kind, coins: seg.coins || 0, ...(code ? { code, reward: seg.coupon } : {}) });
     save();
     return { index, prize: { label: seg.label, kind: seg.kind, coins: seg.coins || 0, ...(code ? { code, coupon: seg.coupon } : {}) }, me: publicUser(u, B), games: publicGames(B, u) };
@@ -2720,7 +2764,8 @@ Object.assign(routes, {
   },
   // The brand's own discount codes, pasted in one per line: for Rewards Shop items, contest prizes and game prizes. Up to 20
   // lists of 5,000 codes, 20,000 in all: they sit in the brand's row, which is written again with every redemption.
-  // replace: the codes nobody has yet are swapped for the new ones (a wrong paste, or codes that ran out in the store).
+  // replace: the codes nobody has yet are swapped for the new ones (a wrong paste, or codes that ran out in the store), or
+  // only taken out when none are sent and no live contest needs them.
   "POST /api/admin/codes": (_, b, ctx) => {
     const B = ctx.brand, name = cleanText(String(b.name || "").trim(), 40);
     refusePrivateDemo(B, "real discount codes: anyone with its link could take them");
@@ -2731,7 +2776,11 @@ Object.assign(routes, {
     const keep = known ? (b.replace ? known.codes.slice(0, known.given) : known.codes) : [];
     const { codes: add, repeats, error } = readCodes(b.codes, [...others, ...keep]);
     if (error) fail(400, error);
-    if (!add.length) fail(400, repeats ? "You have already added all of these codes" : "No codes found. Paste one code per line.");
+    const empty = Boolean(b.replace && known && !add.length && !repeats && known.given < known.codes.length);
+    if (!add.length && !empty) {
+      const there = repeats && Object.entries(B.codePools || {}).find(([x, p]) => x !== id && p.codes.some((k) => readCodes(b.codes, [k]).repeats))?.[1].name;
+      fail(400, there ? `You have already added these codes, to the list "${there}". To move them, take them out there first: tick Replace and leave the box empty.` : repeats ? "You have already added all of these codes" : "No codes found. Paste one code per line.");
+    }
     if (keep.length + add.length > 5000) fail(400, `A code list holds up to 5,000 codes; this one ${b.replace ? "would have" : "already has"} ${b.replace ? keep.length + add.length : keep.length}`);
     if (others.length + keep.length + add.length > 20_000) fail(400, `A brand can add up to 20,000 codes in all; you have ${others.length + keep.length}`);
     const promised = known ? known.codes.length - known.given - freeCodes(B, id) : 0;
@@ -2762,9 +2811,11 @@ Object.assign(routes, {
 });
 
 // ---------- Admin API (Credexon staff and brand admins; brand limits enforced in the HTTP handler) ----------
+const failedCost = (rows) => rows.reduce((s, r) => s + r.ai.costUSD - r.ai.okCostUSD, 0);
 // The AI panel: a brand admin's counts only their brand's calls, staff see the all-time platform totals (db.aiTotals).
 // recent: the last calls still in memory. Why a call failed (our key, our credit) is not a brand's business.
-const aiPanel = ({ calls, ok, costUSD, okMs }, recent, staff) => ({ calls, ok, failed: calls - ok, totalCostUSD: costUSD,
+// costUSD: the calls that worked; failedCostUSD: those that cost money and gave nothing (a cut-off answer).
+const aiPanel = ({ calls, ok, costUSD, failedCostUSD, okMs }, recent, staff) => ({ calls, ok, failed: calls - ok, totalCostUSD: costUSD + failedCostUSD,
   avgCostUSD: ok ? costUSD / ok : null, avgMs: ok ? Math.round(okMs / ok) : null,
   recent: recent.slice(-10).reverse().map(({ refused, ...a }) => (a.error && !staff ? { ...a, error: "No usable questions this time" } : a)) });
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
@@ -2809,7 +2860,7 @@ Object.assign(routes, {
         const firstReal = lb.find((p) => p.user);
         return {
           ...c, scoring: scoringOf(c), seedPlayers: undefined, winners: c.winners?.map(adminWinner),
-          realPlayers: users.filter((u) => u.joined[c.id]).length,
+          realPlayers: realPlayers(c), // as on the board and in /super: not those refused for their age
           quizPlays: sum.quizPlays, pointsAwarded: sum.points, coinsPaid: sum.coinsPaid,
           leader: adminStanding(lb[0]), bestRealPlayer: adminStanding(firstReal) || null,
           pool: { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0, target: POOL_TARGET, fromPool: contestTotals(totals, c.id).fromPool },
@@ -2825,7 +2876,7 @@ Object.assign(routes, {
       ads: B.ads.map((a) => ({ ...a, estRevenueUSD: a.source === "network" ? (a.stats.completions * a.ecpm) / 1000 : 0,
         completionRate: a.stats.plays ? a.stats.completions / a.stats.plays : null, ctr: a.stats.impressions ? a.stats.clicks / a.stats.impressions : null })),
       adDailyCap: AD_DAILY_CAP,
-      ai: aiPanel(ctx.staff ? db.aiTotals : { ...T.ai, costUSD: T.ai.okCostUSD }, ai, ctx.staff),
+      ai: aiPanel(ctx.staff ? { ...db.aiTotals, failedCostUSD: failedCost([...totals.brands.values()]) } : { ...T.ai, costUSD: T.ai.okCostUSD, failedCostUSD: failedCost([T]) }, ai, ctx.staff),
       recentEvents: (ev.length < T.recent.length ? T.recent : ev).slice(-25).reverse().map(adminEvent), // T.recent: busier brands pushed this one's lines out of memory
       topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
       brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name + (isPrivateDemo(db.brands[id]) ? " (private demo)" : "") })),
@@ -2845,7 +2896,9 @@ Object.assign(routes, {
     const entryType = ["free", "coins", "pass"].includes(b.entry?.type) ? b.entry.type : "free";
     if (isPilotSafe(ctx.brand) && entryType !== "free") fail(400, "Contests for this brand are free to enter (pilot-safe mode)");
     const prizes = (Array.isArray(b.prizes) ? b.prizes : []).map((p) => ({ upTo: num(p.upTo, 1) || 1, coins: num(p.coins), note: cleanText(prizeNote(p.note), 60),
-      ...(p.note && Object.hasOwn(PRIZE_KINDS, String(p.kind)) ? { kind: p.kind } : {}), ...(p.pool ? { pool: String(p.pool) } : {}) }))
+      ...(p.note && Object.hasOwn(PRIZE_KINDS, String(p.kind)) ? { kind: p.kind } : {}), ...(p.pool ? { pool: String(p.pool) } : {}), sent: p.pool !== undefined }))
+      // A page opened before a deploy doesn't know code lists and sends none: the prize keeps the one it has.
+      .map(({ sent, ...p }) => { const was = !sent && c?.prizes.find((x) => x.pool && x.upTo === p.upTo && x.note === p.note); return was ? { ...p, pool: was.pool } : p; })
       .filter((p) => p.coins > 0 || p.note || p.pool).sort((a, x) => a.upTo - x.upTo);
     // A coupon prize that gives the brand's own codes. There must be a code for every rank that wins one: from here on they
     // are kept for this contest (freeCodes), so the shop can't use them up before it ends.
@@ -3049,12 +3102,13 @@ Object.assign(routes, {
     const name = cleanText(String(b.name || "").trim()) || fail(400, "Item needs a name");
     const fields = { name, category: cleanText(b.category || "Products", 20), emoji: cleanText(b.emoji || "🎁", 4), cost: num(b.cost, 100) || 1, stock: num(b.stock, 10), grantsPass: Boolean(b.grantsPass) };
     if (isPilotSafe(B) && fields.grantsPass) fail(400, "Contest passes are off for this brand (pilot-safe mode)");
-    fields.pool = b.pool ? String(b.pool) : undefined; // gives the brand's own codes: its stock is then the free codes (stockOf)
+    const was = b.id ? B.shop.find((x) => x.id === b.id) || fail(404, "Item not found") : null;
+    fields.pool = (b.pool === undefined ? was?.pool : String(b.pool || "")) || undefined; // (not sent: a page opened before a deploy, which doesn't know code lists) gives the brand's own codes: its stock is then the free codes (stockOf)
     if (fields.pool) fields.stock = 0; // so an older release would say "Sold out", never hand out a CRX- code instead
     if (fields.pool && !poolOf(B, fields.pool)) fail(400, "That code list isn't there. Add its codes first.");
     if (fields.pool && fields.grantsPass) fail(400, "A contest pass doesn't come with a store code");
     refuseMoney(B, name);
-    if (b.id) Object.assign(B.shop.find((x) => x.id === b.id) || fail(404, "Item not found"), fields);
+    if (was) Object.assign(was, fields);
     else B.shop.push({ id: "s" + crypto.randomBytes(3).toString("hex"), ...fields });
     log(b.id ? "shop_item_updated" : "shop_item_added", { brandId: B.id, item: name });
     save();
@@ -3270,7 +3324,13 @@ async function startQuiz(u, c, ctx) {
   // Waiting for questions can take a minute: meanwhile the contest may have ended, gone with its private demo, or its
   // brand may have been paused. Checked after each wait, before a play is used.
   const stillOpen = () => { if (!isLive(c) || !db.contests.includes(c)) fail(400, "This contest has ended"); refusePaused(brandOf(c)); };
-  for (let wait; !questions && (wait = refilling.get(c.id) || writing.get(c.id));) { await wait; stillOpen(); questions = takeFromPool(c, avoid); }
+  // Looked at again every few seconds, so one hanging call holds nobody up once the pool has a set. If the pool then has sets
+  // but none new for this player (they have played before), one is written for them, below.
+  for (let wait, waited = false; !questions && !(waited && poolFor(c).sets.length) && (wait = refilling.get(c.id) || writing.get(c.id)); waited = true) {
+    await Promise.race([wait, sleep(POOL_LOOK_MS)]);
+    stillOpen();
+    questions = takeFromPool(c, avoid);
+  }
   const source = questions ? "pool" : "live";
   if (!questions) {
     // The pool this set is written for. If the brand's facts or catalog change while the AI writes (about 17 s), the
@@ -3279,7 +3339,7 @@ async function startQuiz(u, c, ctx) {
     const pool = poolFor(c);
     const job = generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
     writing.set(c.id, job);
-    try { questions = await job; } finally { writing.delete(c.id); }
+    try { questions = await job; } finally { if (writing.get(c.id) === job) writing.delete(c.id); }
     if (isLive(c) && db.pools[c.id] === pool && pool.key === poolKey(c)) { addToPool(c, questions); save(); }
     stillOpen();
   }
@@ -3515,9 +3575,16 @@ server.on("error", (err) => {
 // Take in the rows the other copy saved while this one started up (a deploy overlaps the two; the store has listened
 // since load(), B3-4), then hear its changes from now on. Before the first auto-end and the first request.
 await store.listen(takeInOtherCopy);
-// Five minutes later that copy has stopped: add the lines it wrote after countLogs().
-setTimeout(() => store.othersLines(COUNTED, NOT_COUNTED, (kind, line) => addLine(totals, kind, line, brandOfLine(line)))
-  .catch((err) => console.error("[totals] couldn't read the other copy's lines:", err.message)), 5 * 60_000).unref();
+// Five minutes later that copy has stopped: take in the lines it wrote, for the totals and for the newest lines in memory
+// (the coin ledger check, the brands' event feed, recent activity), which are kept in time order.
+setTimeout(async () => {
+  const more = new Set();
+  await store.othersLines(LOG_KINDS, (kind, line, { counted, inMemory }) => {
+    if (!counted && COUNTED.includes(kind)) addLine(totals, kind, line, brandOfLine(line));
+    if (!inMemory) { db[kind].push(line); more.add(kind); }
+  });
+  for (const kind of more) { db[kind].sort((a, b) => a.t - b.t); db[kind].splice(0, db[kind].length - keepFor(kind)); }
+}, OTHER_COPY_MS).unref();
 autoEndContests();
 server.listen(PORT, HOST, () => {
   console.log(`Credexon League running (${IS_PROD ? "production" : "development"}, storage: ${store.kind}):\n  Player app:  ${APP_URL}\n  Brand admin: ${APP_URL}/admin`);

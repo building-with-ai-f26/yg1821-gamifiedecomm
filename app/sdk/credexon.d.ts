@@ -267,6 +267,8 @@ export interface Stats {
   joins: number;
   couponsIssued: number;
   couponsUsed: number;
+  /** How many of couponsIssued are your own discount codes: only your store sees when those are used. */
+  couponsOwn: number;
   couponOrders: number;
   couponSales: number;
   purchases: number;

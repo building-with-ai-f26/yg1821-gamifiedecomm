@@ -125,7 +125,8 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] One player starting the same quiz from three tabs, when an answer fails, can use two plays.
 - [ ] A cut-off AI answer is logged without its tokens and cost.
 - [ ] Pressing the pool button right after a facts or catalog change does nothing while an older set is still being written; press it again a minute later.
-- [ ] An AI call that hangs keeps the pool from filling until it times out.
+- [x] An AI call that hangs keeps the pool from filling until it times out: now given up after 2 minutes (it was 10), and players who wait look in the pool again every 3 seconds (Dec 27).
+- [ ] **Two copies, one code:** while a deploy runs, the old and new copy can each give out the same discount code within about a quarter of a second. Claim the code in the database itself. Until then, deploy at a quiet time.
 
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.
