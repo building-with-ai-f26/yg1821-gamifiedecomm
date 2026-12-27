@@ -159,6 +159,13 @@ To check it again (for example if Render changes its network):
 
 Change `TRUST_PROXY` in Render only after such a check (an environment variable: ask the owner first), and never raise a limit to make a 429 go away; a wrong hop count is the likely cause.
 
+### First-client batch (Dec 27)
+- **Brand facts stay with the brand.** `/api/state` used to send every visitor the brand's full fact list, which holds the quiz answers. Now only the brand's admins and its own API key get it.
+- **Look-alike names.** A name that only looks like another player's (letters of another alphabet, dots, double spaces, a small l for a capital I) counts as taken, and the app's own "Player 12345" names can't be copied.
+- **Requests that can't be read** (address, headers, cookies, a body that isn't an object, a connection that drops) get a 400 and no line in the error log.
+- **Numbers an admin types** stop at a million; a contest can't be edited once its end time has passed.
+- **During a deploy** a copy that is being stopped refuses changes with a 503 instead of confirming something it can't save, and each copy takes in what the other saved before it changes anything.
+
 ## What is left
 
 - **Sender address:** move sign-in emails from my NYU address to a sender Brevo can send as directly (Gmail now; `league@credexon.com` after verifying the domain) so they stop landing in spam.
@@ -173,5 +180,5 @@ Change `TRUST_PROXY` in Render only after such a check (an environment variable:
 - **Brands' own ads load images and videos from any https address** (Build 5: CSP `img-src`/`media-src https:`). Only signed-in admins can set those links, and the server accepts https links only; a stricter list of allowed hosts can come with a storage service for uploaded ad files.
 - **Content-Security-Policy still allows inline scripts** (the pages use inline click handlers and the PostHog snippet). Moving them into files would allow a stricter policy.
 - **A separate Neon `dev` branch:** local runs use a file today; a Neon `dev` branch would let me test Postgres-specific behaviour without touching production.
-- **Question pools are shared:** one ready-made set can be served to up to 60 players (`POOL_MAX_USES`; this line said 25 before Dec 24), so friends could share answers. Each set is retired after 60 plays and no player ever sees a question twice; per-player sets would cost more. Sets are handed out in the same order, so one person with a second email can play it first and learn the answers to their main account's next play (B1-4, open).
+- **Question pools are shared:** one ready-made set can be served to up to 60 players (`POOL_MAX_USES`; this line said 25 before Dec 24), so friends could share answers. Each set is retired after 60 plays and no player ever sees a question twice; per-player sets would cost more. Since Dec 27 a player gets a random one of the sets they haven't seen, so a second email no longer shows the next set in advance; with few sets left it can still happen.
 - **AI quiz content** isn't reviewed by a person before players see it; Build 4's accuracy eval and an admin review queue are planned (see `BACKLOG.md`).
