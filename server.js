@@ -981,9 +981,9 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
     const spendLimit = err?.errorCode === "enforced_spend_limit_reached";
     if (spendLimit || (err?.status >= 400 && err.status <= 404)) record.refused = true;
     let msg = "The AI service is unavailable right now. Please try again.";
-    if (err instanceof Anthropic.AuthenticationError) msg = "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env.";
-    else if (err instanceof Anthropic.PermissionDeniedError) msg = "This API key can't use the selected model. Check ANTHROPIC_MODEL in .env.";
-    else if (err instanceof Anthropic.NotFoundError) msg = `Model "${MODEL}" was not found. Check ANTHROPIC_MODEL in .env.`;
+    if (err instanceof Anthropic.AuthenticationError) msg = "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY (in Render on the live site, in .env locally).";
+    else if (err instanceof Anthropic.PermissionDeniedError) msg = "This API key can't use the selected model. Check ANTHROPIC_MODEL (in Render on the live site, in .env locally).";
+    else if (err instanceof Anthropic.NotFoundError) msg = `Model "${MODEL}" was not found. Check ANTHROPIC_MODEL (in Render on the live site, in .env locally).`;
     else if (spendLimit || err?.status === 402 || (err instanceof Anthropic.BadRequestError && /credit|billing|usage limit/i.test(err.message)))
       msg = "The Anthropic account is out of API credit or has reached its spend limit. Check billing and limits in the Console.";
     else if (err instanceof Anthropic.RateLimitError) msg = "Too many quiz requests right now. Wait a moment and try again.";
@@ -2082,7 +2082,8 @@ const routes = {
       wallet_opened: (e) => ({ icon: "👋", text: `Welcome to ${B.name} League: +${e.coins} welcome coins`, coins: e.coins }),
     };
     const lines = brandEvents(B).filter((e) => e.user === u.key && text[e.type]).slice(-60).reverse();
-    if (lines.length < 60) lines.push(...await store.linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id), before: db.events[0]?.t ?? Date.now() }, 60 - lines.length));
+    const before = db.events[0]?.t ?? Date.now(); // memory has every line since then
+    if (lines.length < 60 && !(u.wallets?.[B.id]?.openedAt > before)) lines.push(...await store.linesOf(u.key, Object.keys(text), { brandId: B.id, contestIds: brandContests(B).map((c) => c.id), before }, 60 - lines.length));
     return { items: lines.map((e) => ({ t: e.t, type: e.type, ...text[e.type](e) })) };
   },
 

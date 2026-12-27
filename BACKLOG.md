@@ -117,7 +117,7 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **Someone refused at one brand after passing at another** drops off the boards and gets no prize there, and can no longer open the coins and coupons they had. Decide with the lawyer whether they keep them.
 - [ ] **A wrong birth date can't be undone.** The form reads the answers back before sending, but there is no staff action to clear a mistake. Decide if `/super` should have one (with a reason).
 - [ ] **Store sign-ins and the check:** ask for an emailed code before the check in a store session? It would stop a brand from answering for a shopper, at the cost of one more step for everyone coming from a store.
-- [ ] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it, and the pool has no error handler. Reconnect with a delay and log pool errors.
+- [ ] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it. Reconnect with a delay. (A lost pool connection is logged and replaced since Dec 27; before, it could stop the app.)
 - [ ] **Try the Shopify guide on a real store** (a free Shopify development store is enough): `/shopify.html` step by step, then a real product export through `scripts/load-products.mjs`. Correct both, take away the "Not yet tested" box and the noindex line, and link the guide from `/developers#embed`.
 
 ## Quiz: found while testing the Dec 27 fix (all older than it)
