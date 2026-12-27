@@ -97,7 +97,7 @@ test("private demo: made in /super with its own products; hidden address, note, 
   assert.match((await call(`/play?brand=${d.id}%20`)).robots || "", /noindex/, "a padded address shows it too");
   for (const p of ["/b/apple", "/embed/apple", "/", "/play"]) assert.equal((await call(p)).robots, null, p);
   // Not named on any page or answer a visitor can open without the address.
-  for (const p of ["/", "/play", "/b/apple", "/developers", "/api/state", "/api/state?brand=apple", "/api/places", "/api/health"]) assert.ok(!/zephyr/i.test((await call(p)).text), p);
+  for (const p of ["/", "/play", "/b/apple", "/developers", "/api/state", "/api/state?brand=apple", "/api/places", "/api/health", "/api/health/alarm"]) assert.ok(!/zephyr/i.test((await call(p)).text), p);
   for (const f of ["index.html", "embed.html", "admin.html"]) assert.match(fs.readFileSync(path.join(ROOT, "app", f), "utf8"), /Private demo, not affiliated with or endorsed by \$\{/, f);
   // The same brand name can be used again, and even a name one of our demos has.
   const again = await make(), nike = await make({ name: "Nike" });

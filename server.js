@@ -912,14 +912,21 @@ function claude() {
   return client;
 }
 
+// AI calls made today, failed ones included (the server's own day: UTC on Render).
+let aiRunning = 0; // calls on their way: they are in the log only once they are answered, and must count before that
+function aiLimitReached() {
+  const dayStart = new Date().setHours(0, 0, 0, 0);
+  return db.aiUsage.filter((a) => a.t >= dayStart).length + aiRunning >= AI_DAILY_LIMIT;
+}
+
 async function generateQuiz({ brand, topic, difficulty, count, avoid = [], contestId = null, purpose = "play" }) {
   const anthropic = claude();
-  const dayStart = new Date().setHours(0, 0, 0, 0);
-  if (db.aiUsage.filter((a) => a.t >= dayStart).length >= AI_DAILY_LIMIT) fail(429, "The quiz is very popular today; please try again tomorrow.");
+  if (aiLimitReached()) fail(429, "The quiz is very popular today; please try again tomorrow.");
   const { system, user: userMsg, quota } = buildQuizPrompt({ brief: brandBrief(brand), topic, difficulty, count, avoid, version: PROMPT_VERSION });
 
   const started = Date.now();
   const record = { t: started, model: MODEL, prompt: PROMPT_VERSION, purpose, brandId: brand.id, contestId, topic, difficulty, count, ok: false };
+  aiRunning++;
   try {
     const response = await anthropic.messages.parse({
       model: MODEL,
@@ -949,17 +956,23 @@ async function generateQuiz({ brand, topic, difficulty, count, avoid = [], conte
     // key, no credit or an AI service that is down stays that way, so those are not worth another try.
     const badReply = !(err instanceof Anthropic.APIError);
     if (err instanceof HttpError) { record.error = err.message; err.badReply = badReply; throw err; }
+    // Refused for a reason that lasts (key, credit, spend limit, model): someone has to fix it (needsAttention).
+    const spendLimit = err?.errorCode === "enforced_spend_limit_reached";
+    if (spendLimit || (err?.status >= 400 && err.status <= 404)) record.refused = true;
     let msg = "The AI service is unavailable right now. Please try again.";
     if (err instanceof Anthropic.AuthenticationError) msg = "The Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env.";
     else if (err instanceof Anthropic.PermissionDeniedError) msg = "This API key can't use the selected model. Check ANTHROPIC_MODEL in .env.";
     else if (err instanceof Anthropic.NotFoundError) msg = `Model "${MODEL}" was not found. Check ANTHROPIC_MODEL in .env.`;
+    else if (spendLimit || err?.status === 402 || (err instanceof Anthropic.BadRequestError && /credit|billing|usage limit/i.test(err.message)))
+      msg = "The Anthropic account is out of API credit or has reached its spend limit. Check billing and limits in the Console.";
     else if (err instanceof Anthropic.RateLimitError) msg = "Too many quiz requests right now. Wait a moment and try again.";
-    else if (err instanceof Anthropic.BadRequestError) msg = /credit|billing/i.test(err.message) ? "Your Anthropic account is out of API credit. Add credit in the Console billing page." : "The quiz request was rejected by the AI service.";
+    else if (err instanceof Anthropic.BadRequestError) msg = "The quiz request was rejected by the AI service.";
     else if (err instanceof Anthropic.APIConnectionError) msg = "Couldn't reach the AI service. Check your internet connection.";
     record.error = msg;
     console.error("[quiz] generation failed:", err?.status ?? "", err?.message ?? err);
     throw Object.assign(new HttpError(502, msg), { badReply });
   } finally {
+    aiRunning--;
     keepLog("aiUsage", record);
     const t = db.aiTotals;
     t.calls++; if (record.ok) { t.ok++; t.costUSD += record.costUSD || 0; t.okMs += record.ms || 0; }
@@ -1001,6 +1014,7 @@ function addToPool(c, questions) {
   if (pool.sets.length < POOL_TARGET) pool.sets.push({ questions, uses: 1, t: Date.now() });
 }
 const refilling = new Map(); // contestId -> the refill in progress (one AI call per contest at a time)
+const writing = new Map(); // contestId -> the set being written for a player who found the pool empty (startQuiz)
 // Adds sets in the background until the pool is full (never makes a player wait unless the pool is empty).
 // Counts toward AI_DAILY_LIMIT and is logged in db.aiUsage. Returns the refill in progress, so callers can wait for it.
 function refillPool(c, misses = 0) {
@@ -1033,6 +1047,42 @@ function refillPool(c, misses = 0) {
 // A brand's facts or catalog changed: its old questions may be wrong now, so start that brand's pools again.
 // Other brands' pools are left alone.
 function clearPools(B) { for (const c of brandContests(B)) delete db.pools[c.id]; }
+
+// ---------- Needs attention (Dec 27) ----------
+// What someone at Credexon should look at now: quizzes that can't be written, and changes that aren't being saved. It never
+// calls the AI: it reads the log of real calls, so a dead key is noticed at the first call after it died. No ready sets is
+// not a problem by itself (a new contest starts that way, and the first player's quiz is written on the spot).
+const POOL_GRACE_MS = 10 * 60_000, SAVE_GRACE_MS = 2 * 60_000, OLD_FAILURE_MS = 24 * 60 * 60_000;
+function needsAttention(now = Date.now()) {
+  const list = [], add = (text, since = null) => list.push({ text, since });
+  const { failingSince, setAside } = store.stats;
+  if (failingSince && now - failingSince >= SAVE_GRACE_MS) add("Changes aren't being saved to the database. They are kept in memory and tried again, but a restart now would lose them. Check Neon and Render's log.", failingSince);
+  if (setAside) add(`The database refused data ${setAside} time${setAside === 1 ? "" : "s"} since the server started (the same row can count twice). Find "[store] set aside" in Render's log and fix that row; a restart then clears this line.`);
+  const quizzes = db.contests.filter((c) => isLive(c) && c.quiz?.enabled && !brandOf(c).paused);
+  if (!quizzes.length) return list;
+  if (!process.env.ANTHROPIC_API_KEY) { // staging and local copies have none on purpose; they keep their data in a file
+    if (IS_PROD && store.kind === "postgres") add("No AI key is set, so no quiz questions can be written. Set ANTHROPIC_API_KEY in Render.");
+    return list;
+  }
+  let refused = null;
+  const failing = new Map(); // contestId -> its failed AI calls since the last good one: how many, the first and the last
+  for (const a of db.aiUsage) {
+    if (a.ok) { refused = null; failing.delete(a.contestId); continue; }
+    if (a.refused) refused = { error: a.error, since: refused?.since ?? a.t };
+    const f = failing.get(a.contestId);
+    failing.set(a.contestId, { n: (f?.n || 0) + 1, first: f?.first ?? a.t, last: a.t });
+  }
+  if (refused) add(`The AI service refuses our calls: ${refused.error} This line goes once an AI call works: fill a question pool, or use "Preview a quiz" in admin.`, refused.since);
+  const limitReached = aiLimitReached();
+  for (const c of quizzes) {
+    const B = brandOf(c), f = failing.get(c.id), ready = db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0;
+    if (ready || isPrivateDemo(B)) continue; // /super lists each private demo with its ready sets
+    if (f && f.n >= 2 && now - f.first >= POOL_GRACE_MS && now - f.last < OLD_FAILURE_MS) add(`${B.name}, "${c.name}": no ready questions, and the last ${f.n} AI calls for it failed. Fill its question pool in admin → Contests.`, f.first);
+    else if (limitReached) add(`${B.name}, "${c.name}": no ready questions, and today's AI limit (${AI_DAILY_LIMIT} calls) is used up. It starts again at midnight UTC.`);
+  }
+  return list;
+}
+const alarm = () => (needsAttention().length ? fail(503, "Needs attention") : { ok: true });
 
 // ---------- Contest end (manual or automatic) ----------
 // Pays coin prizes to real players by rank (seeded demo players hold ranks but get nothing).
@@ -1482,8 +1532,13 @@ const v1Routes = {
 const routes = {
   // failedSaves: saves the database refused since start (all tried again); rowsSetAside: rows or log lines it refused for
   // good (each is logged by kind and id). Both should stay 0: anything else needs a look at the log (B3-1).
+  // Always 200 while the app runs: Render restarts the app by it. What needs a person goes to /api/health/alarm.
   "GET /api/health": () => ({ ok: true, storage: store.kind, failedSaves: store.stats.failed, rowsSetAside: store.stats.setAside,
     ...(STORE_VERIFY ? { unmarked: store.stats.unmarked, staleBoards } : {}) }),
+  // For an outside monitor: 503 when someone should look, never saying what is wrong (anyone can open it; /super says).
+  // HEAD: some monitors ask that way.
+  "GET /api/health/alarm": alarm,
+  "HEAD /api/health/alarm": alarm,
 
   // The countries and states the age and place check offers (lib/places.js).
   "GET /api/places": () => ({ countries: Object.entries(COUNTRIES).map(([code, c]) => ({ code, name: c.name, regions: c.regions })), other: OTHER }),
@@ -2509,6 +2564,7 @@ const superRoutes = {
       healthSince, unbranded: healthOf("none", now),
       ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
       ledger: checkLedger(), // coins in every wallet vs the coin ledger
+      alarm: needsAttention(now), // why GET /api/health/alarm answers 503: [{ text, since }]
       brands: Object.values(db.brands).filter((B) => !isPrivateDemo(B)).map((B) => brandSummary(B, now)),
       privateDemos: Object.values(db.brands).filter(isPrivateDemo).map((B) => privateDemoView(B, now)).sort((a, b) => a.expiresAt - b.expiresAt), // never in the client totals
     };
@@ -2710,7 +2766,8 @@ Object.assign(routes, {
 // A brand admin's AI panel counts only their brand's calls (the in-memory log; staff see the all-time platform totals).
 function brandAiTotals(ai) {
   const ok = ai.filter((a) => a.ok), cost = ok.reduce((s, a) => s + (a.costUSD || 0), 0), ms = ok.reduce((s, a) => s + (a.ms || 0), 0);
-  return { calls: ai.length, ok: ok.length, failed: ai.length - ok.length, totalCostUSD: cost, avgCostUSD: ok.length ? cost / ok.length : null, avgMs: ok.length ? Math.round(ms / ok.length) : null, recent: ai.slice(-10).reverse() };
+  return { calls: ai.length, ok: ok.length, failed: ai.length - ok.length, totalCostUSD: cost, avgCostUSD: ok.length ? cost / ok.length : null, avgMs: ok.length ? Math.round(ms / ok.length) : null,
+    recent: ai.slice(-10).reverse().map(({ refused, ...a }) => (a.error ? { ...a, error: "No usable questions this time" } : a)) }; // our key and credit are not a brand's business
 }
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : d);
 
@@ -3197,7 +3254,8 @@ Object.assign(routes, {
     limit(`preview:${ctx.user.key}`, 10, 60 * 60_000);
     const topic = Object.hasOwn(TOPICS, String(b.topic)) ? b.topic : DEFAULT_TOPIC;
     const difficulty = DIFFICULTIES.includes(b.difficulty) ? b.difficulty : "mixed";
-    const questions = await generateQuiz({ brand: ctx.brand, topic, difficulty, count: Math.min(10, Math.max(3, num(b.questions, 5))), purpose: "admin_preview" });
+    const questions = await generateQuiz({ brand: ctx.brand, topic, difficulty, count: Math.min(10, Math.max(3, num(b.questions, 5))), purpose: "admin_preview" })
+      .catch((err) => { if (err.status >= 500 && !isStaff(ctx.user)) fail(502, "The quiz isn't ready right now. Please try again in a few minutes."); throw err; }); // our key and credit are not a brand's business
     return { questions };
   },
 
@@ -3232,18 +3290,21 @@ async function startQuiz(u, c, ctx) {
   const avoid = (u.seen[c.id] || []).slice(-60); // every question this player saw in this contest (5 plays x 5 = 25)
   // Fast path: a ready-made set this player hasn't seen. Otherwise write one now (and keep it for other players).
   let questions = takeFromPool(c, avoid);
-  // Pool empty but a set is being written right now: wait for it instead of starting another AI call.
+  // Pool empty but a set is being written right now, for the pool or for another player: wait for it instead of starting
+  // another AI call, so a crowd costs one call. If that call fails, everyone who waited for it hears so at once.
   // Waiting for questions can take a minute: meanwhile the contest may have ended, gone with its private demo, or its
   // brand may have been paused. Checked after each wait, before a play is used.
   const stillOpen = () => { if (!isLive(c) || !db.contests.includes(c)) fail(400, "This contest has ended"); refusePaused(brandOf(c)); };
-  if (!questions && refilling.has(c.id)) { await refilling.get(c.id); stillOpen(); questions = takeFromPool(c, avoid); }
+  for (let wait; !questions && (wait = refilling.get(c.id) || writing.get(c.id));) { await wait; stillOpen(); questions = takeFromPool(c, avoid); }
   const source = questions ? "pool" : "live";
   if (!questions) {
     // The pool this set is written for. If the brand's facts or catalog change while the AI writes (about 17 s), the
     // pool is cleared and a new one replaces it; a quiz setting change gives it a new key. Either way the set is from
     // old facts or settings and stays out of the new pool, as in refillPool (B3-3). This player still gets it.
     const pool = poolFor(c);
-    questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
+    const job = generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
+    writing.set(c.id, job);
+    try { questions = await job; } finally { writing.delete(c.id); }
     if (isLive(c) && db.pools[c.id] === pool && pool.key === poolKey(c)) { addToPool(c, questions); save(); }
     stillOpen();
   }

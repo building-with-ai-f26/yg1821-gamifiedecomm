@@ -124,6 +124,8 @@ function render() {
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
     Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, switching pilot-safe mode, pausing a brand, and making or deleting private demos.</p>
+  ${(O.alarm || []).length ? `<div class="card" id="alarm" role="alert" style="border-color:var(--red)"><h2 style="margin-top:0">⚠️ Needs attention</h2>
+    ${O.alarm.map((a) => `<p style="margin:6px 0">${esc(a.text)}${a.since ? ` <span class="mut">Since ${new Date(a.since).toLocaleString()}.</span>` : ""}</p>`).join("")}</div>` : ""}
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>

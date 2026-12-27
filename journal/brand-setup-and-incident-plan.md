@@ -33,7 +33,7 @@ Record the first observed time in UTC, environment, affected brand, symptom, sco
 | Signal | Who to tell | First action |
 | --- | --- | --- |
 | Suspected exposure of data or access to another brand | Technical owner, product owner and privacy lead immediately | Stop the affected workflow. Preserve evidence privately. A pause still allows reading. |
-| Site down or several brands affected | Technical owner and product owner immediately | Check `/api/health`, Render service status and logs around the incident time. Report the scope. |
+| Site down or several brands affected | Technical owner and product owner immediately | Check `/api/health`, `/api/health/alarm`, the "Needs attention" box in `/super`, Render service status and logs around the incident time. Report the scope. |
 | Incorrect points, coins, prizes or redemptions | Super admin, technical owner and affected brand lead immediately | Pause the affected brand if more harm is possible. Check **Coin ledger check**, contest end times and **Reports**. Flag imminent payouts urgently. |
 | Sign-in, quiz or store failure | Technical owner and affected brand lead | Check Brevo delivery, quiz pool and AI daily cap, or recent webhook attempts as applicable. Check errors and rate limits in `/super`. |
 

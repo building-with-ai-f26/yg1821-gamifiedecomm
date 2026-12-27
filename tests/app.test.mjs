@@ -4045,6 +4045,7 @@ test("data safety: a row the database refuses is set aside alone; every other ro
   await s.sync();
   assert.deepEqual(writes.sort(), ["log:events", "user:u_ok", "user:u_ok2"], "the good rows and log line are saved");
   assert.equal(s.stats.failed, 1); assert.equal(s.stats.setAside, 2, "the bad row and the bad log line are set aside");
+  assert.equal(s.stats.failingSince, null, "everything that can be stored is stored");
   writes.length = 0;
   s.mark("user", "u_ok"); db.users.u_ok.n = 2;
   await s.sync();
@@ -4054,8 +4055,10 @@ test("data safety: a row the database refuses is set aside alone; every other ro
   db.users.u_ok2.n = 2; s.mark("user", "u_ok2");
   await s.sync();
   assert.equal(s.stats.setAside, 2, "nothing more set aside");
+  assert.ok(Date.now() - s.stats.failingSince < 5000, "failing since now");
   down = false;
   await s.sync();
+  assert.equal(s.stats.failingSince, null);
   assert.deepEqual(writes, ["user:u_ok2"], "saved once the database is back");
 });
 
@@ -4491,18 +4494,97 @@ globalThis.fetch = async (input, init = {}) => {
     assert.equal((await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb)).status, 200);
     for (let i = 0; i < 100 && (await sets()) < 12; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(await sets(), 12, "two cut-off answers in a row don't leave the pool half full");
+    assert.deepEqual([(await fetch(sb + "/api/health/alarm")).status, (await call("/api/super/overview", null, sadmin, null, sb)).data.alarm], [200, []], "cut-off answers alone raise no alarm");
     const B = (await call("/api/admin/overview", null, sadmin, "glowcart", sb)).data.brand;
     await call("/api/admin/brand", { name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone,
       facts: ["KEY-REFUSED: GlowCart was founded in 2019.", "GlowCart ships across India.", "GlowCart's best-seller is its serum."] }, sadmin, "glowcart", sb);
     const r = await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb);
     assert.deepEqual([r.status, r.data.sets], [200, 0], "a refused key ends the filling at once");
+    // The outside monitor hears that something is wrong, not what; /super says what; a brand's own admin doesn't see our key's state.
+    const bell = await fetch(sb + "/api/health/alarm");
+    assert.deepEqual([bell.status, await bell.json()], [503, { error: "Needs attention" }]);
+    assert.equal((await fetch(sb + "/api/health/alarm", { method: "HEAD" })).status, 503);
+    assert.deepEqual([(await fetch(sb + "/api/health")).status, (await call("/api/health", null, null, null, sb)).data.ok], [200, true], "Render restarts the app by this one");
+    const alarm = async () => (await call("/api/super/overview", null, sadmin, null, sb)).data.alarm;
+    assert.match((await alarm())[0].text, /API key was rejected/); assert.equal((await alarm()).length, 1);
+    assert.equal((await call("/api/super/admins/invite", { email: "glow@test.local", brandId: "glowcart" }, sadmin, null, sb)).status, 200);
+    const glow = await player("glow@test.local", sb), seen = (await call("/api/admin/overview", null, glow, "glowcart", sb)).data.ai;
+    assert.ok(seen.recent.length && !/refused|Anthropic|API key/.test(JSON.stringify(seen)), JSON.stringify(seen.recent[0]));
+    assert.equal((await call("/api/admin/quiz-preview", { topic: "mix" }, glow, "glowcart", sb)).data.error, "The quiz isn't ready right now. Please try again in a few minutes.");
+    assert.match((await call("/api/admin/quiz-preview", { topic: "mix" }, sadmin, "glowcart", sb)).data.error, /API key was rejected/, "staff see why");
     const p = await player("nokey@test.local", sb);
     assert.equal((await call("/api/join", { contestId: "trivia" }, p, "glowcart", sb)).status, 200);
     const s = await call("/api/quiz/start", { contestId: "trivia" }, p, "glowcart", sb);
     assert.equal(s.status, 502);
     assert.equal(s.data.error, "The quiz isn't ready right now. Please try again in a few minutes.");
     assert.equal((await call("/api/state", null, p, "glowcart", sb)).data.me.joined.trivia.plays, 0, "no play used");
+    await call("/api/admin/brand", { name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, facts: B.facts }, sadmin, "glowcart", sb);
+    assert.equal((await call("/api/admin/pool/refill", { id: "trivia" }, sadmin, "glowcart", sb)).data.sets, 1);
+    assert.deepEqual([(await fetch(sb + "/api/health/alarm")).status, await alarm()], [200, []], "it clears by itself once an AI call works");
   } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("quiz: a crowd on an empty pool costs one AI call, not one each, and never goes past the daily AI limit (Dec 27)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+  const fakeAi = `let n = 0;
+globalThis.fetch = async (input, init = {}) => {
+  const call = ++n, q = (cat, i) => ({ question: "call " + call + " " + cat + " " + i + "?", options: ["A", "B", "C", "D"], correct_index: 0, explanation: "x", difficulty: "medium", category: cat });
+  await new Promise((r) => setTimeout(r, 300));
+  const reply = (body, status) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  if (String(init.body).includes("KEY-REFUSED")) return reply({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, 401);
+  return reply({ id: "msg_" + call, type: "message", role: "assistant", model: "test", content: [{ type: "text", text: JSON.stringify({ questions: [q("brand", 1), q("brand", 2), q("brand", 3), q("industry", 1), q("general", 1)] }) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }, 200);
+};`;
+  const side = await sideServer(dir, { env: { ANTHROPIC_API_KEY: "test-not-a-real-key", ANTHROPIC_BASE_URL: "http://ai.test.invalid", AI_DAILY_LIMIT: "4" }, preload: fakeAi });
+  try {
+    const sb = side.base, sadmin = await side.admin(), crowd = [];
+    for (let i = 0; i < 8; i++) { const p = await player(`crowd${i}@test.local`, sb); assert.equal((await call("/api/join", { contestId: "trivia" }, p, "glowcart", sb)).status, 200); crowd.push(p); }
+    const ai = async () => (await call("/api/admin/overview", null, sadmin, "glowcart", sb)).data.ai;
+    const setFacts = async (fact) => { const B = (await call("/api/admin/overview", null, sadmin, "glowcart", sb)).data.brand;
+      assert.equal((await call("/api/admin/brand", { name: B.name, industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, facts: [fact, "GlowCart ships across India.", "Its best-seller is a serum."] }, sadmin, "glowcart", sb)).status, 200); };
+    const start = () => Promise.all(crowd.map((p) => call("/api/quiz/start", { contestId: "trivia" }, p, "glowcart", sb)));
+    await setFacts("KEY-REFUSED: founded in 2019.");
+    const failed = await start();
+    assert.ok(failed.every((r) => r.status === 502 && r.data.error === "The quiz isn't ready right now. Please try again in a few minutes."), JSON.stringify(failed.map((r) => r.data)));
+    assert.equal((await ai()).calls, 1, "one failed call for all eight");
+    await setFacts("Founded in 2019.");
+    const good = await start();
+    assert.deepEqual(good.map((r) => r.status), Array(8).fill(200), JSON.stringify(good.map((r) => r.data?.error)));
+    assert.equal((await ai()).recent.filter((a) => a.purpose === "play").length, 2, "one good call for all eight");
+    for (let i = 0; i < 60 && (await ai()).calls < 4; i++) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal((await ai()).calls, 4, "the filling stops at the daily limit");
+    const [B1, B2] = await Promise.all([1, 2].map(() => call("/api/admin/quiz-preview", { topic: "mix" }, sadmin, "glowcart", sb)));
+    assert.deepEqual([B1.status, B2.status], [429, 429]);
+  } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("alarm: old and single failures stay quiet; a contest that can't get questions, or a used-up limit, doesn't (Dec 27)", async () => {
+  const MIN = 60_000, now = Date.now(), fail = (contestId, minutes) => ({ t: now - minutes * MIN, brandId: "glowcart", contestId, purpose: "pool", ok: false, error: "cut off", ms: 1 });
+  // One start of the app on its own data, with these AI calls already in its log. Nothing reaches the AI service.
+  const run = async (lines, env, check) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "credexon-side-"));
+    fs.writeFileSync(path.join(dir, "db.json.log.jsonl"), lines.map((data) => JSON.stringify({ kind: "aiUsage", data })).join("\n") + (lines.length ? "\n" : ""));
+    const side = await sideServer(dir, { env, preload: 'globalThis.fetch = async () => { throw new Error("no network in tests"); };' });
+    try {
+      const status = async () => (await fetch(side.base + "/api/health/alarm")).status;
+      await check({ status, sb: side.base, list: async () => (await call("/api/super/overview", null, await side.admin(), null, side.base)).data.alarm.map((a) => a.text), admin: side.admin });
+    } finally { await side.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  const KEY = { ANTHROPIC_API_KEY: "test-not-a-real-key" };
+  const two = [fail("trivia", 11), fail("trivia", 10.5)];
+  await run(two, {}, async ({ status }) => assert.equal(await status(), 200, "no key on purpose (local, staging)"));
+  for (const [why, lines] of [["one failure", [fail("trivia", 11)]], ["over a day old", [fail("trivia", 1501), fail("trivia", 1500)]], ["just started failing", [fail("trivia", 3), fail("trivia", 2)]],
+    ["a good call since", [...two, { ...fail("trivia", 5), ok: true }]], ["a contest that isn't there", [fail("gone", 11), fail("gone", 10.5)]]])
+    await run(lines, KEY, async ({ status, list }) => assert.deepEqual([await status(), await list()], [200, []], why));
+  await run(two, KEY, async ({ status, list, sb, admin }) => {
+    const [text, ...more] = await list(); assert.match(text, /^GlowCart, ".+": no ready questions, and the last 2 AI calls/); assert.equal(more.length, 0); assert.equal(await status(), 503);
+    const a = await admin(), pause = (paused) => call("/api/super/brand/pause", { id: "glowcart", paused, reason: "test" }, a, null, sb);
+    await pause(true); assert.equal(await status(), 200, "a paused brand has no quiz to miss"); await pause(false); assert.equal(await status(), 503);
+    await call("/api/admin/contest/end", { id: "trivia" }, a, "glowcart", sb); assert.equal(await status(), 200, "nor has an ended contest");
+  });
+  const today = [{ ...fail("gone", 0), ok: true }];
+  await run(today, { ...KEY, AI_DAILY_LIMIT: "1" }, async ({ status, list }) => { assert.equal(await status(), 503); assert.match((await list())[0], /today's AI limit \(1 calls\) is used up/); });
+  await run(today, { ...KEY, AI_DAILY_LIMIT: "2" }, async ({ status }) => assert.equal(await status(), 200));
 });
 
 // ----- After the Dec 24 fix review: quiz pages across a deploy (R1-2), codes after a stranger's wrong guesses (R1-3) -----
