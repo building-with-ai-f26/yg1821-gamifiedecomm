@@ -80,6 +80,7 @@ fieldset{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12p
  <div class="side-foot"><a href="/play">← Player app</a> · <a href="/">Website</a> · <a href="#" onclick="adminSignOut(event)">Sign out</a><span id="pwlink" style="display:none"> · <a href="#" onclick="setPassword(event)">Set password</a></span><br><br>Signed-in brand admins only.<br><br><button id="resetbtn" class="btn danger" style="display:none" onclick="resetDemo()" title="Works locally only; disabled on the live site">Reset demo data</button></div>
 </aside>
 <main>
+<div id="pdnote" role="note" hidden style="background:#ffc24b;color:#241700;font-weight:700;font-size:13px;border-radius:10px;padding:8px 14px;margin-bottom:14px"></div>
 
 <section class="screen on" id="s-overview">
  <h1>📊 Overview</h1><p class="mut">How shoppers are engaging with your contests and Rewards Shop.</p>
@@ -641,6 +642,9 @@ function render() {
     $("pv-diff").innerHTML = O.difficulties.map((d) => `<option>${d}</option>`).join("");
   }
   $("brandsub").textContent = O.brand.name;
+  $("pdnote").hidden = !O.brand.privateDemo;
+  $("pdnote").textContent = O.brand.privateDemo ? `Private demo, not affiliated with or endorsed by ${O.brand.name}` : "";
+  document.querySelector('[data-s="dev"]').style.display = O.brand.privateDemo ? "none" : ""; // no API keys or webhooks there
   $("newbrandbtn").style.display = O.staff ? "" : "none";
   $("resetbtn").style.display = O.staff ? "" : "none";
   $("pwlink").style.display = O.canSetPassword ? "" : "none";

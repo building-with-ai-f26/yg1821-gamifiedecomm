@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { QuizSchema, buildQuizPrompt, pickQuestions, norm, PROMPT_VERSIONS } from "./lib/quiz.js";
-import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
+import { seedBrands, glowcartBrand, glowcartProfile, seedAds, TIME_ZONES, NEW_DEMO_BRANDS, demoContests, privateDemoContests, privateDemoShop, appleBrand, BRAND_LOOKS } from "./lib/brands.js";
 import { createStore, LOG_KINDS } from "./lib/store.js";
 import { cleanText } from "./lib/text.js";
 import * as auth from "./lib/auth.js";
@@ -580,6 +580,13 @@ const brandContests = (B) => db.contests.filter((c) => c.brandId === B.id);
 // footer; a client brand added from /super doesn't (Dec 9 QA, L-10).
 const DEMO_BRANDS = new Set(Object.keys(seedBrands()));
 const storeConnected = (B) => (B.api?.keys || []).some((k) => !k.test); // has a live client API key
+// Private demos (Dec 27): a League with a prospect's own products, made in /super for one booked call. B.privateDemo =
+// { at, by, expiresAt }; the address is a long random id, so it can't be guessed and doesn't say whose demo it is. Deleted
+// by itself after PRIVATE_DEMO_DAYS (see deletePrivateDemo). Both the flag and the id must match, so no other brand can
+// ever count as one: a client brand's id is at most 30 characters and this one is 35.
+const PRIVATE_DEMO_DAYS = 7, PRIVATE_DEMO_ID = /^pd-[0-9a-f]{32}$/;
+const isPrivateDemo = (B) => Boolean(B?.privateDemo) && PRIVATE_DEMO_ID.test(B.id) && !DEMO_BRANDS.has(B.id);
+const refusePrivateDemo = (B, what) => { if (isPrivateDemo(B)) fail(400, `A private demo can't have ${what}`); };
 // Pilot-safe brands (Dec 13, approved by the owner): a real brand's League leaves out what contest law makes risky. No
 // points for purchases, referrals or photo reviews (the last two are simulated), free entry only (no coin fee, no VIP
 // pass), no instant games, no simulated network ads. B.pilotSafe = { on, at, by, reason }: on for every new brand, off
@@ -599,12 +606,15 @@ const shopFor = (B) => isPilotSafe(B) ? B.shop.filter((i) => !i.grantsPass) : B.
 // Under age: refused at every client brand (u.tooYoung), with no second try. Each brand asks again even if another brand
 // already did: a store can open a session for any email, so skipping the question would show that shopper plays elsewhere.
 const isClientBrand = (B) => !DEMO_BRANDS.has(B.id);
+// Private demos don't ask, like our other demos: nothing real can be won there, and a joke answer typed on a call would
+// shut that person out of every client brand for good. The no-money rule for prizes still applies to them.
+const asksAge = (B) => isClientBrand(B) && !isPrivateDemo(B);
 const PLACE_CHANGE_MS = 30 * 86_400_000; // a place can be changed once in 30 days: people move, but it isn't a way round a closed state
 const excludedCodes = () => Object.keys(db.excludedPlaces);
 // Why this shopper can't play here, or null when they can.
 // needed: not answered yet; refused: under age; closed: their place isn't open (now).
 function checkStatus(u, B) {
-  if (!u || !isClientBrand(B)) return null;
+  if (!u || !asksAge(B)) return null;
   const k = Object.hasOwn(u.checks || {}, B.id) ? u.checks[B.id] : null;
   if (!k) return "needed";
   if (!k.ok || u.tooYoung) return "refused";
@@ -614,7 +624,7 @@ function checkStatus(u, B) {
 // The brand on a store sign-in's log line: at a client brand only for its players, or its admins would see people who
 // were refused or haven't answered yet.
 const signedInAt = (u, brandId) => (brandId && (DEMO_BRANDS.has(brandId) || u.wallets?.[brandId]) ? { brandId } : {});
-const refusedHere = (u, B) => Boolean(u.tooYoung) && isClientBrand(B);
+const refusedHere = (u, B) => Boolean(u.tooYoung) && asksAge(B);
 const CHECK_MESSAGES = {
   needed: "Answer the two questions about your age and where you live first",
   refused: "Sorry, you can't take part in this League.",
@@ -641,7 +651,7 @@ const playerHere = (u, B) => { const status = checkStatus(u, B); return !status 
 // A product's review, rating and purchase counts. Own entries only: a product id such as "constructor" must never read a
 // built-in JavaScript value (B2-10); a product without counts yet has none.
 const statsOf = (B, id) => (Object.hasOwn(B.productStats, id) ? B.productStats[id] : { reviews: 0, ratings: [], purchases: 0 });
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B) });
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -657,6 +667,7 @@ const cleanTheme = (t = {}) => ({
 function walletOf(u, B, ext) {
   u.wallets ??= {};
   if (!u.wallets[B.id]) {
+    if (!hasBrand(B.id)) fail(404, "League not found"); // a private demo deleted while this request was running
     refuseUnchecked(u, B); // no wallet at a client brand before the age and place check, whichever route asks
     markUser(u);
     // The store's ids that waited for the check (see applyExt) go on the new wallet, before its first event.
@@ -834,14 +845,15 @@ function credit(u, c, points, reason, kind) {
 // What the player did at one brand, for that brand's page. A brand's store can open a session for any shopper email
 // (client API sign-in link), so the page must never show what the shopper did at other brands (Dec 11 review).
 // u.stats (all brands) stays for staff totals. A player whose activity is all at this brand gets u.stats as before;
-// otherwise each number comes from this brand's contests, products, coin history, store orders and ads.
+// otherwise each number comes from this brand's contests, products, coin history, store orders and ads. u.statsElsewhere:
+// part of u.stats comes from a private demo that has been deleted.
 function playerAtBrand(u, B) {
   const W = u.wallets?.[B.id] || { history: [] };
   const ids = new Set(B.products.map((p) => p.id));
   const done = Object.fromEntries(Object.entries(W.done || {}).filter(([k]) => ids.has(k.slice(k.indexOf(":") + 1))));
   const joined = Object.entries(u.joined).filter(([id]) => db.contests.find((c) => c.id === id)?.brandId === B.id).map(([, j]) => j);
   const onlyHere = Object.keys(u.wallets || {}).every((id) => id === B.id) && joined.length === Object.keys(u.joined).length
-    && !u.unassignedActions && Object.keys(done).length === Object.keys(W.done || {}).length;
+    && !u.unassignedActions && !u.statsElsewhere && Object.keys(done).length === Object.keys(W.done || {}).length;
   if (onlyHere) return { stats: u.stats, done, since: isClientBrand(B) ? W.openedAt ?? u.createdAt : u.createdAt };
   const sum = (f) => joined.reduce((s, j) => s + (f(j) || 0), 0);
   const times = (type) => Object.entries(done).filter(([k]) => k.startsWith(type + ":")).reduce((s, [, n]) => s + n, 0);
@@ -1050,6 +1062,7 @@ function endContest(c, how = "manual") {
 }
 // Contests whose end date has passed end themselves and pay out (checked at start-up and every minute).
 function autoEndContests() {
+  expirePrivateDemos(); // first, so an expired demo's contests go with it instead of paying prizes
   for (const c of db.contests) if (c.status === "live" && c.endsAt && c.endsAt <= Date.now()) endContest(c, "auto");
 }
 // The start-up check runs just before listening (see server.listen below): ending a contest logs events through
@@ -1619,7 +1632,7 @@ const routes = {
   "POST /api/me/eligibility": (_, b, ctx) => {
     const u = requireUser(ctx), B = ctx.brand;
     limit(`eligibility:${u.key}`, 20, 60_000);
-    if (!isClientBrand(B)) fail(400, "This League doesn't ask for that");
+    if (!asksAge(B)) fail(400, "This League doesn't ask for that");
     const status = checkStatus(u, B);
     if (status === "refused") fail(403, CHECK_MESSAGES.refused);
     const place = readPlace(b.country, b.region) || fail(400, "Pick your country and state");
@@ -2098,9 +2111,10 @@ function brandExternalId(v, B) {
 // A new brand's checked fields, not added yet: shared by POST /api/super/brand/new and the CSV import so both follow
 // the same rules. The id comes from the name; a clash is 409, never renamed. market, currency and timeZone are optional
 // (default: the United States, USD, America/New_York); a currency or time zone we don't know is 400.
-function newBrandDraft(b) {
+// ownId: a private demo's random id, used instead of one from the name.
+function newBrandDraft(b, ownId) {
   const name = cleanText(String(b.name || "").trim(), 40) || fail(400, "Brand needs a name");
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
+  const id = ownId || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || fail(400, "Use letters or numbers in the name");
   if (id in {}) fail(400, `"${id}" can't be a brand's name here: add a word to it`); // a built-in name (B2-13)
   if (hasBrand(id)) fail(409, `A brand with this name already exists (id ${id})`);
   const externalId = brandExternalId(b.externalId, null);
@@ -2147,7 +2161,93 @@ function addApiKey(B, { test = false, label = "" } = {}) {
   B.api.keys.push(k);
   return { key, k };
 }
+// ---------- Private demos (Dec 27; see isPrivateDemo) ----------
+// Products pasted one per line: name, price, category, details (a header line is fine; tabs from a spreadsheet work too).
+// Anything unclear is refused with its line number, so a demo never shows a prospect a wrong price.
+const PRIVATE_DEMO_PRODUCTS = [8, 10];
+function pastedProducts(text) {
+  const src = String(text || "").trim(), tabs = src.includes("\t");
+  const rows = (tabs ? src.split(/\r?\n/).map((l) => l.split("\t")) : parseCsv(src)).map((r) => r.map((c) => c.trim())).filter((r) => r.some(Boolean));
+  if (/^(product )?name$/i.test(rows[0]?.[0] || "")) rows.shift();
+  const [min, max] = PRIVATE_DEMO_PRODUCTS;
+  if (rows.length < min || rows.length > max) fail(400, `Paste ${min} to ${max} products, one per line (this has ${rows.length})`);
+  const seen = new Set();
+  return rows.map(([rawName, rawPrice, rawCategory, ...rest], i) => {
+    const no = (why) => fail(400, `Product ${i + 1}${rawName ? ` (${rawName.slice(0, 40)})` : ""}: ${why}`);
+    const name = cleanText(rawName, 60) || no("needs a name first");
+    const amount = /^[^\d.,-]{0,4}\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?\s*[^\d.,-]{0,4}$/.exec(rawPrice || "") || no("the price comes second, like 49.99");
+    const price = Number(amount[1].replace(/,/g, "") + (amount[2] || ""));
+    if (!(price > 0 && price < 1_000_000)) no("the price must be more than 0");
+    if (/^[\d.,]+$/.test(rawCategory || "")) no(`"${rawCategory}" can't be the category. Leave the comma out of the price, or put the price in double quotes`);
+    const category = cleanText(rawCategory, 30) || no("the category comes third, like Shoes");
+    if (seen.has(name.toLowerCase())) no("is there twice");
+    seen.add(name.toLowerCase());
+    return { id: `p${i + 1}`, name, emoji: "🛍️", price, category, details: cleanText(rest.filter(Boolean).join(", "), 400) };
+  });
+}
+function newPrivateDemo(b, by) {
+  const now = Date.now(), expiresAt = now + PRIVATE_DEMO_DAYS * DAY;
+  if (!String(b.industry || "").trim()) fail(400, "Say what industry the brand is in: the quiz uses it");
+  const draft = newBrandDraft({ name: b.name, industry: b.industry, market: b.market, currency: b.currency, timeZone: b.timeZone }, "pd-" + crypto.randomBytes(16).toString("hex"));
+  const facts = [...new Set(String(b.facts || "").split("\n").map((f) => cleanText(f.trim(), 240)).filter(Boolean))].slice(0, 40);
+  if (facts.length < 3) fail(400, `Add at least 3 facts about the brand, one per line (this has ${facts.length})`);
+  const products = pastedProducts(b.products);
+  const B = { ...draft, facts, products, productStats: Object.fromEntries(products.map((p) => [p.id, { reviews: 0, ratings: [], purchases: 0 }])),
+    shop: privateDemoShop(), pilotSafe: { on: true, at: now, by, reason: "Private demo" }, privateDemo: { at: now, by, expiresAt } };
+  return { B, contests: privateDemoContests(B, expiresAt, PRIVATE_DEMO_DAYS).map((c) => ({ id: newContestId(c.name, B), ...c })) };
+}
+function privateDemoView(B, now = Date.now()) {
+  const s = brandSummary(B, now), quiz = brandContests(B).find((c) => isLive(c) && c.quiz.enabled);
+  return { id: B.id, name: B.name, url: `${APP_URL}/b/${B.id}`, createdAt: B.privateDemo.at, expiresAt: B.privateDemo.expiresAt, paused: Boolean(B.paused),
+    players: s.players, quizPlays: s.quizPlays, aiCalls: s.aiCalls, aiCostUSD: s.aiCostUSD,
+    quizSets: quiz ? { ready: db.pools[quiz.id]?.key === poolKey(quiz) ? db.pools[quiz.id].sets.length : 0, target: POOL_TARGET } : null };
+}
+// Deletes a private demo for good: the brand, its contests, question pools and reviews, and what players have from it
+// (wallet, contest entries, open quizzes). Nothing else can be deleted this way, whoever asks. Players, their other brands
+// and every log line stay: ledger lines of a wallet that is gone are never compared (checkLedger goes by wallet), and a
+// random id is never used twice.
+function deletePrivateDemo(B, by) {
+  if (!isPrivateDemo(B) || db.brands[B.id] !== B) fail(400, "Only a private demo can be deleted");
+  const contests = brandContests(B), cids = new Set(contests.map((c) => c.id));
+  for (const u of Object.values(db.users)) {
+    let had = false;
+    const drop = (map, id) => { if (map && Object.hasOwn(map, id)) { delete map[id]; had = true; } };
+    for (const map of [u.wallets, u.checks, u.heldExt]) drop(map, B.id);
+    for (const map of [u.joined, u.seen, u.quizzes]) for (const id of cids) drop(map, id);
+    if (had) { u.statsElsewhere = true; markUser(u); }
+  }
+  for (const r of Object.values(db.reviews)) if (r.brandId === B.id) dropReview(r.id);
+  for (const [id, v] of adViews) if (v.brandId === B.id) adViews.delete(id);
+  for (const c of contests) { c.status = "ended"; dropContest(c); } // "ended" stops a quiz or question set still being written for it
+  delete db.brands[B.id];
+  delete health[B.id]; generalCache.delete(B.id);
+  idx = null; // player indexes are worked out again without it
+  log("private_demo_deleted", { brandId: B.id, by });
+}
+function dropContest(c) { db.contests.splice(db.contests.indexOf(c), 1); delete db.pools[c.id]; boardCache.delete(c.id); }
+// Every minute and at start-up (autoEndContests): demos past their date, and contests whose private demo is gone (saved by
+// the other copy of the app during a deploy). Such a contest would otherwise count as the default brand's and pay there.
+function expirePrivateDemos(now = Date.now()) {
+  const due = Object.values(db.brands).filter((B) => isPrivateDemo(B) && !(B.privateDemo.expiresAt > now));
+  const lost = db.contests.filter((c) => PRIVATE_DEMO_ID.test(c.brandId) && !hasBrand(c.brandId));
+  for (const B of due) deletePrivateDemo(B, "expired");
+  for (const c of lost) dropContest(c);
+  if (due.length || lost.length) save();
+}
 const superRoutes = {
+  "POST /api/super/private-demo/new": (_, b, ctx) => {
+    const { B, contests } = newPrivateDemo(b, ctx.user.key);
+    db.brands[B.id] = B;
+    db.contests.push(...contests);
+    log("private_demo_added", { brandId: B.id, by: ctx.user.key });
+    save();
+    return privateDemoView(B);
+  },
+  "POST /api/super/private-demo/delete": async (_, b, ctx) => {
+    deletePrivateDemo(hasBrand(b.id) ? db.brands[b.id] : fail(404, "No such private demo"), ctx.user.key);
+    await save({ waitForWrite: true }); // "deleted" is said only once it is
+    return { ok: true };
+  },
   // Add a brand (Credexon staff only, from /super). It starts with a placeholder product and no contests; the admin then edits its profile,
   // colors and catalog. Admin pages switch brand with the brand picker (X-Brand header).
   "POST /api/super/brand/new": (_, b) => {
@@ -2214,6 +2314,7 @@ const superRoutes = {
   // that leaves it out (or misspells it) can't wipe the id that the client matches events and webhooks by.
   "POST /api/super/brand/external": (_, b, ctx) => {
     const B = Object.hasOwn(db.brands, String(b.brandId)) ? db.brands[b.brandId] : fail(404, "No such brand");
+    refusePrivateDemo(B, "a vendor id");
     if (!Object.hasOwn(b, "externalId")) fail(400, 'externalId is required (send "" to clear it)');
     const externalId = brandExternalId(b.externalId, B);
     if (externalId) B.externalId = externalId; else delete B.externalId;
@@ -2232,6 +2333,7 @@ const superRoutes = {
   "POST /api/super/admins/invite": async (_, b, ctx) => {
     const email = auth.normalizeEmail(b.email) || fail(400, "Enter a valid email address");
     if (!Object.hasOwn(db.brands, String(b.brandId))) fail(404, "No such brand");
+    refusePrivateDemo(db.brands[b.brandId], "brand admins");
     if (ADMIN_EMAILS.has(email)) fail(400, "This is a Credexon staff email; it already manages every brand");
     // externalRef: optional, the client's own id for this admin (same characters as externalId). Left out = unchanged; "" clears it.
     const externalRef = extId(b.externalRef, "externalRef");
@@ -2278,6 +2380,7 @@ const superRoutes = {
   "POST /api/super/brand/pilot-safe": (_, b, ctx) => {
     const B = Object.hasOwn(db.brands, String(b.id)) ? db.brands[b.id] : fail(404, "No such brand");
     if (typeof b.on !== "boolean") fail(400, "on must be true or false");
+    if (!b.on) refusePrivateDemo(B, "pilot-safe mode switched off");
     const reason = cleanText(String(b.reason || "").trim(), 200);
     if (!b.on && !reason) fail(400, "Give a reason for switching pilot-safe mode off");
     if (b.on) {
@@ -2314,7 +2417,8 @@ const superRoutes = {
       healthSince, unbranded: healthOf("none", now),
       ai: { callsToday: db.aiUsage.filter((a) => a.t >= dayStart).length, dailyLimit: AI_DAILY_LIMIT },
       ledger: checkLedger(), // coins in every wallet vs the coin ledger
-      brands: Object.values(db.brands).map((B) => brandSummary(B, now)),
+      brands: Object.values(db.brands).filter((B) => !isPrivateDemo(B)).map((B) => brandSummary(B, now)),
+      privateDemos: Object.values(db.brands).filter(isPrivateDemo).map((B) => privateDemoView(B, now)).sort((a, b) => a.expiresAt - b.expiresAt), // never in the client totals
     };
   },
   "GET /api/super/brand": (q) => {
@@ -2396,8 +2500,9 @@ const slugOf = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").
 // A new contest's id: its name in Latin letters and digits ("contest" for a name with none, e.g. in Hindi) plus 10 random
 // hex characters, never one any brand's contest already has. Before (B2-2) it was 4 hex characters with no check, so a
 // relaunched contest name could get a used id: joins found the old ended contest and its players' points came back.
-function newContestId(name) {
-  const base = slugOf(name) || "contest";
+// A private demo's contests are never named in their id: ids stay in the logs after the demo is deleted.
+function newContestId(name, B) {
+  const base = (!isPrivateDemo(B) && slugOf(name)) || "contest";
   let id;
   do id = `${base}-${crypto.randomBytes(5).toString("hex")}`; while (db.contests.some((c) => c.id === id));
   return id;
@@ -2406,7 +2511,7 @@ const NO_GAMES = "Games of chance are off for this brand (pilot-safe mode)";
 function superGames() {
   return {
     library: Object.entries(GAMES).map(([id, name]) => ({ id, name, ...GAME_INFO[id] })),
-    brands: Object.values(db.brands).map((B) => ({ id: B.id, name: B.name, paused: Boolean(B.paused), pilotSafe: isPilotSafe(B),
+    brands: Object.values(db.brands).filter((B) => !isPrivateDemo(B)).map((B) => ({ id: B.id, name: B.name, paused: Boolean(B.paused), pilotSafe: isPilotSafe(B),
       games: Object.fromEntries(Object.entries(B.games || {}).map(([id, g]) => [id, g.on ? "on" : "off"])), stats: B.gameStats || {} })),
   };
 }
@@ -2584,7 +2689,7 @@ Object.assign(routes, {
       },
       recentEvents: ev.slice(-25).reverse().map(adminEvent),
       topics: TOPICS, difficulties: DIFFICULTIES, actions: actionsFor(B), currencies: CURRENCIES, timeZones: TIME_ZONES, brand: brandView(B),
-      brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name })),
+      brands: adminBrands(ctx.user).map((id) => ({ id, name: db.brands[id].name + (isPrivateDemo(db.brands[id]) ? " (private demo)" : "") })),
       staff: Boolean(ctx.staff), // Credexon staff see every brand; brand admins only theirs
       canSetPassword: !ctx.staff,
     };
@@ -2619,7 +2724,7 @@ Object.assign(routes, {
     };
     fields.tag = `${entryType === "free" ? "FREE ENTRY" : entryType === "coins" ? `${fields.entry.fee}-COIN ENTRY` : "VIP PASS"} · ${days} day${days === 1 ? "" : "s"}`;
     if (isNew) {
-      const id = newContestId(name);
+      const id = newContestId(name, ctx.brand);
       db.contests.push({ id, brandId: ctx.brand.id, status: "live", endsAt: Date.now() + days * 86400000, seedPlayers: [], ...fields });
       touchBrandBoards(ctx.brand);
       log("contest_launched", { contestId: id });
@@ -2680,7 +2785,7 @@ Object.assign(routes, {
     const c = brandContest(b.id, ctx.brand);
     if (c.status !== "live" || !c.quiz.enabled) fail(400, "Only live contests with a quiz have a question pool");
     await refillPool(c);
-    return { sets: poolFor(c).sets.length };
+    return { sets: db.pools[c.id]?.key === poolKey(c) ? db.pools[c.id].sets.length : 0 }; // not poolFor(): the contest may be gone by now
   },
 
   // Brand profile editor: the only brand facts the AI quiz may use.
@@ -2707,7 +2812,7 @@ Object.assign(routes, {
   // Developers tab: API keys (shown once, stored hashed) and the winners webhook.
   "GET /api/admin/api": (_, b, ctx) => apiView(ctx.brand),
   "POST /api/admin/api/key/new": (_, b, ctx) => {
-    const B = ctx.brand; B.api ??= { keys: [] };
+    const B = ctx.brand; refusePrivateDemo(B, "API keys"); B.api ??= { keys: [] };
     if (B.api.keys.length >= 5) fail(400, "Up to 5 keys per brand. Revoke one first.");
     const { key, k } = addApiKey(B, { test: Boolean(b.test), label: b.label });
     log("api_key_created", { brandId: B.id, keyId: k.id });
@@ -2723,7 +2828,7 @@ Object.assign(routes, {
     return apiView(B);
   },
   "POST /api/admin/api/webhook": (_, b, ctx) => {
-    const B = ctx.brand; B.api ??= { keys: [] };
+    const B = ctx.brand; refusePrivateDemo(B, "webhooks"); B.api ??= { keys: [] };
     if (!String(b.url || "").trim()) { B.api.webhookUrl = ""; save(); return apiView(B); }
     B.api.webhookUrl = brandApi.checkWebhookUrl(b.url, { allowLocalHttp: !IS_PROD }) || fail(400, "Use an https:// address on the public internet");
     if (!B.api.webhookSecret || b.newSecret) B.api.webhookSecret = brandApi.newWebhookSecret();
@@ -2924,6 +3029,7 @@ Object.assign(routes, {
   "GET /api/admin/reports": (q, b, ctx) => {
     const B = ctx.brand, contests = brandContests(B), ids = new Set(contests.map((c) => c.id));
     const users = brandPlayers(B);
+    const stats = users.map((u) => playerAtBrand(u, B).stats); // never u.stats: it counts every brand, private demos too
     const W = (u) => u.wallets[B.id];
     const kindOf = (h) => h.what === "Welcome bonus" ? "welcome" : h.what.startsWith("Prize") ? "prizes"
       : h.what.startsWith("Redeemed") ? "shop" : h.what.startsWith("Entry fee") ? "entryFees" : h.coins > 0 ? "otherIn" : "otherOut";
@@ -2960,10 +3066,7 @@ Object.assign(routes, {
         reviews: submissions.review,
         ratings: submissions.rating,
         photos: submissions.photo,
-        referrals: users.reduce((s, u) => s + (u.stats.referrals || 0), 0),
-        purchases: users.reduce((s, u) => s + (u.stats.purchases || 0), 0),
-        quizPlays: users.reduce((s, u) => s + (u.stats.quizPlays || 0), 0),
-        adsWatched: users.reduce((s, u) => s + (u.stats.adsWatched || 0), 0),
+        ...Object.fromEntries(["referrals", "purchases", "quizPlays", "adsWatched"].map((k) => [k, stats.reduce((s, x) => s + (x[k] || 0), 0)])),
         playersWithStreak: users.filter((u) => W(u).streak?.last).length,
       },
       winners: contests.filter((c) => c.status === "ended").map((c) => ({ name: c.name, endedAt: c.endedAt, winners: (c.winners || []).map(adminWinner) })),
@@ -3011,7 +3114,10 @@ async function startQuiz(u, c, ctx) {
   // Fast path: a ready-made set this player hasn't seen. Otherwise write one now (and keep it for other players).
   let questions = takeFromPool(c, avoid);
   // Pool empty but a set is being written right now: wait for it instead of starting another AI call.
-  if (!questions && refilling.has(c.id)) { await refilling.get(c.id); questions = takeFromPool(c, avoid); }
+  // Waiting for questions can take a minute: meanwhile the contest may have ended, gone with its private demo, or its
+  // brand may have been paused. Checked after each wait, before anything is kept for it or a play is used.
+  const stillOpen = () => { if (!isLive(c) || !db.contests.includes(c)) fail(400, "This contest has ended"); refusePaused(brandOf(c)); };
+  if (!questions && refilling.has(c.id)) { await refilling.get(c.id); stillOpen(); questions = takeFromPool(c, avoid); }
   const source = questions ? "pool" : "live";
   if (!questions) {
     // The pool this set is written for. If the brand's facts or catalog change while the AI writes (about 17 s), the
@@ -3019,6 +3125,7 @@ async function startQuiz(u, c, ctx) {
     // old facts or settings and stays out of the new pool, as in refillPool (B3-3). This player still gets it.
     const pool = poolFor(c);
     questions = await generateQuiz({ brand: brandOf(c), topic: c.quiz.topic, difficulty: c.quiz.difficulty, count: c.quiz.questions, avoid, contestId: c.id });
+    stillOpen();
     if (db.pools[c.id] === pool && pool.key === poolKey(c)) addToPool(c, questions);
   }
   refillPool(c); // background top-up, not awaited
@@ -3106,6 +3213,9 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
   securityHeaders(res);
   const url = new URL(req.url, `http://${req.headers.host}`);
+  // A private demo stays out of search engines, whichever address shows it (/b/, /embed/, ?brand=, API answers).
+  const named = /^\/(?:b|embed)\/([a-z0-9-]+)/.exec(url.pathname)?.[1] || req.headers["x-brand"] || url.searchParams.get("brand");
+  if (named && PRIVATE_DEMO_ID.test(named)) res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
   if (req.method === "GET" && url.pathname === "/api/live") {
     const ip = clientIp(req);
     try { limit(`api:ip:${ip}`, API_PER_IP_PER_MIN, 60_000); } catch { res.writeHead(429); return res.end(); }

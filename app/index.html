@@ -95,6 +95,9 @@ tr.demo td{opacity:.6}
 .adbar{height:8px;border-radius:calc(6px*var(--rs));background:var(--line);overflow:hidden;margin:10px 0}.adbar i{display:block;height:100%;width:0;background:var(--ok);transition:width .25s linear}
 .banner{background:linear-gradient(135deg,color-mix(in srgb,var(--acc) 22%,var(--card)),color-mix(in srgb,var(--acc) 38%,var(--card)));border:1px solid var(--acc);border-radius:calc(14px*var(--rs));padding:14px 16px;margin-bottom:12px}
 .faq summary{cursor:pointer;font-weight:700;padding:8px 0}.faq p{margin:0 0 10px;color:var(--mut)}
+/* Private demo note (made in /super for one booked call): on top of every screen, over open dialogs too. */
+.pdbar{display:none;position:sticky;top:0;z-index:15;background:#ffc24b;color:#241700;text-align:center;font-size:13px;font-weight:700;padding:7px 14px}
+.pd .pdbar{display:block}.pd .modal{padding-top:56px}.pd .modal>.card{max-height:calc(100vh - 72px)}.pd .toast{top:56px}
 .consent{font-size:11px;color:var(--mut);margin-top:16px}#profilebody a{color:var(--acc)}.consent a{color:inherit}
 @media(max-width:760px){.app{flex-direction:column}aside{width:auto}.nav{display:flex;flex-wrap:wrap;gap:4px}.nav button{white-space:nowrap;width:auto;padding:7px 9px}.sec{display:none}main{padding:16px}}
 .cxlogo{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle;flex:none}
@@ -115,6 +118,8 @@ tr.demo td{opacity:.6}
 <!-- PostHog analytics: public project token only (safe in client code). Captures pageviews, clicks and session replay. -->
 <script>
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog && window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}p||((p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",p.onerror=function(){p=null},(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r));var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="Eh Rh Ph Oh Lh qh init yd bd dd fd Sd wc md xd ad Ed Ad Rd Pd Od Fd capture getExtension gr pd gd calculateEventProperties Ld register register_once register_for_session unregister unregister_for_session zd hd jd getFeatureFlag getFeatureFlagPayload getFeatureFlagResult getAllFeatureFlags isFeatureEnabled reloadFeatureFlags updateFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys onActiveMatchingSurveysChanged renderSurvey displaySurvey cancelPendingSurvey canRenderSurvey canRenderSurveyAsync Hd identify setPersonProperties unsetPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset Ud shutdown setIdentity clearIdentity get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException addExceptionStep captureLog startExceptionAutocapture stopExceptionAutocapture loadToolbar get_property getSessionProperty qd Td createPersonProfile setInternalOrTestUser Bd Uh zh opt_in_capturing opt_out_capturing Hh has_opted_in_capturing has_opted_out_capturing get_explicit_consent_status is_capturing clear_opt_in_out_capturing $d debug kc Ls getPageViewId captureTraceFeedback captureTraceMetric rd".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
+    // Not on a private demo (/b/pd-…): the page title would leave the prospect's name in PostHog after the demo is deleted.
+    if (!/\bpd-[0-9a-f]{32}\b/.test(location.pathname + location.search))
     posthog.init('phc_vKDL4PoNgj9FzDe9bBEiaUeBFnPtgeJvpPrHBBcvzRqf', {
         api_host: 'https://us.i.posthog.com',
         defaults: '2026-05-30',
@@ -125,6 +130,7 @@ tr.demo td{opacity:.6}
 </script>
 <link rel="icon" type="image/png" href="/media/credexon-icon.png">
 </head><body>
+<div class="pdbar" id="pdbar" role="note"></div>
 <div class="app">
 <aside>
  <div class="logo"><img src="/media/credexon-logo.png" alt="Credexon" class="cxlogo"> <span id="brandname" style="background:none;padding:0"></span> League</div>
@@ -225,7 +231,7 @@ tr.demo td{opacity:.6}
  <h1>ℹ️ About Credexon League</h1>
  <div id="aboutbody"></div>
 </section>
-<p class="consent">We use PostHog analytics (pages, clicks and session recordings) to improve the game. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/rules">Contest rules</a>. <span id="brandnote"></span></p>
+<p class="consent"><span id="phnote">We use PostHog analytics (pages, clicks and session recordings) to improve the game.</span> <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/rules">Contest rules</a>. <span id="brandnote"></span></p>
 </main></div>
 
 <div class="toast" id="toast"></div>
@@ -254,6 +260,8 @@ async function api(path, body) {
   const headers = { ...(body ? { "Content-Type": "application/json" } : {}), ...(BRAND ? { "X-Brand": BRAND } : {}) };
   const res = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   const data = await res.json().catch(() => ({}));
+  // This League is gone (a private demo deleted while the page was open): load the address again, which says so.
+  if (res.status === 404 && data.error === "League not found" && location.pathname.startsWith("/b/")) location.reload();
   if (!res.ok) throw new Error(data.error || "Something went wrong");
   return data;
 }
@@ -284,7 +292,10 @@ function applyBrand(b) {
   r.setProperty("--rs", { sharp: 0.25, soft: 1, round: 1.5 }[t.corners] ?? 1);
   r.setProperty("--btnr", { square: "2px", rounded: "10px", pill: "999px" }[t.btnShape] || "10px");
   document.title = `${b.name} League · Credexon`;
-  $("brandnote").textContent = !b.demo ? "" : b.real ? `Demo only: not affiliated with or endorsed by ${b.name}. Products, prices and prizes are examples.` : "Brand and products are fictional."; // client brands: no demo note
+  document.body.classList.toggle("pd", Boolean(b.privateDemo));
+  $("pdbar").textContent = b.privateDemo ? `Private demo, not affiliated with or endorsed by ${b.name}` : "";
+  $("phnote").hidden = Boolean(b.privateDemo); // no analytics on private demos (see posthog.init above)
+  $("brandnote").textContent = b.privateDemo ? `Private demo, not affiliated with or endorsed by ${b.name}. Players, prizes and coupons are examples.` : !b.demo ? "" : b.real ? `Demo only: not affiliated with or endorsed by ${b.name}. Products, prices and prizes are examples.` : "Brand and products are fictional."; // client brands: no demo note
 }
 async function refresh() {
   D = await api("/api/state");
@@ -1168,6 +1179,8 @@ function renderHelp() {
   if (demo) {
     const description = D.brand.real ? "a real brand used as a demo (not affiliated with or endorsed by it)" : "a fictional brand";
     leagueInfo = `<b>${brand}</b> is ${description} to show how Credexon League works inside a store. Products, purchases and referrals are simulated. No payment is ever taken.`;
+  } else if (D.brand.privateDemo) {
+    leagueInfo = `This is a private demo made by Credexon to show how a League for <b>${brand}</b> could look. It isn't affiliated with or endorsed by ${brand}. Prizes and coupons are examples, and nothing here can be bought.`;
   } else if (safe) {
     leagueInfo = `Every contest at <b>${brand}</b>'s League is free to join. Buying something never adds contest points.`;
   }
@@ -1177,8 +1190,8 @@ function renderHelp() {
     <div class="card"><h2 style="margin-top:0">For shoppers</h2><p class="mut" style="margin:0">A reason to come back: learn about products through a quick quiz, get rewarded for honest reviews${safe ? "" : " and referrals"}, and win real rewards. Free to play; no password.</p></div>
     <div class="card"><h2 style="margin-top:0">For brands</h2><p class="mut" style="margin:0">A plug-in for the store: launch contests from an admin panel, choose the scoring, prizes, length and quiz topics, and see who's engaging. Quiz questions are written from the brand's own facts and catalog.</p></div>
   </div>
-  <div class="card"><h2 style="margin-top:0">${demo ? "About this demo" : "About this League"}</h2><p class="mut" style="margin-top:0">${leagueInfo} "Demo" players on leaderboards are sample scores.</p>
-    <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). The app uses PostHog analytics (page views, clicks and session recordings) to improve the game; your email is never shown to other players.</p>
+  <div class="card"><h2 style="margin-top:0">${demo || D.brand.privateDemo ? "About this demo" : "About this League"}</h2><p class="mut" style="margin-top:0">${leagueInfo} "Demo" players on leaderboards are sample scores.</p>
+    <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). ${D.brand.privateDemo ? "" : "The app uses PostHog analytics (page views, clicks and session recordings) to improve the game. "}Your email is never shown to other players.</p>
     ${demo ? '<p><a href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/" target="_blank" rel="noopener" style="color:var(--gold)">Product page and build log →</a></p>' : ""}
     <p class="mut" style="font-size:13px"><a href="/rules" target="_blank" rel="noopener" style="color:var(--gold)">Contest rules</a> · <a href="/terms" target="_blank" rel="noopener" style="color:var(--gold)">Terms</a> · <a href="/privacy" target="_blank" rel="noopener" style="color:var(--gold)">Privacy</a> (drafts). Coins have no cash value; no purchase necessary.</p></div>`;
 }

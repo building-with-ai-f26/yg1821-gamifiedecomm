@@ -18,6 +18,7 @@ h2,h3{font-family:var(--head);text-transform:var(--hcase);margin:0}h2{font-size:
 table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;background:var(--field);border-radius:calc(var(--r) / 2)}td{padding:4px 2px;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-weight:700}
 [data-field] td{padding:4px 8px}[data-field] tr:last-child td{border-bottom:0}
 .btn{display:block;text-align:center;text-decoration:none;background:var(--btn);color:var(--btn-txt);border-radius:var(--btnr);padding:10px 14px;font-weight:800;margin-top:auto}
+.pd{background:#ffc24b;color:#241700;font-weight:700;font-size:12px;border-radius:calc(var(--r) / 2);padding:6px 10px;margin-bottom:10px}
 .foot{font-size:11px;margin-top:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .foot a{color:var(--mut)}#list p a{color:var(--txt)}
 /* data-layout="compact": the contest cards only (no title row, description or games card), tighter and smaller. */
@@ -27,6 +28,7 @@ table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;backgr
 [data-layout=compact] .card>.mut,[data-layout=compact] table{font-size:12px}[data-layout=compact] td{padding:2px 1px}
 [data-layout=compact] .btn{padding:7px 10px}
 </style></head><body><div class="box">
+<div class="pd" id="pd" role="note" hidden></div>
 <div class="top"><h2 id="title">Play &amp; win</h2><span class="mut" id="sub"></span></div>
 <div class="grid" id="list"><p class="mut">Loading contests…</p></div>
 <div class="foot mut"><span id="note"></span><span><a href="/rules" target="_blank" rel="noopener">Rules</a> · <a href="/" target="_blank" rel="noopener">Powered by Credexon League</a></span></div>
@@ -204,10 +206,14 @@ const height = () => send("height", { height: Math.ceil(document.body.getBoundin
 async function load() {
   const r = await fetch("/api/state", { headers: { "X-Brand": slug } });
   const D = await r.json();
-  if (D.brand.id !== slug) { $("list").innerHTML = '<p class="mut">This League isn\'t available.</p>'; height(); return; }
+  // Gone while the widget was open (a private demo that was deleted): nothing of it stays on the host page.
+  if (r.status === 404) { $("title").textContent = "Credexon League"; for (const id of ["sub", "note", "pd"]) $(id).textContent = ""; $("pd").hidden = true; }
+  if (r.status === 404 || D.brand.id !== slug) { $("list").innerHTML = '<p class="mut">This League isn\'t available.</p>'; height(); return; }
   theme(D.brand.theme);
   $("title").textContent = `${D.brand.name} League`;
   $("sub").textContent = D.brand.tagline || "";
+  $("pd").hidden = !D.brand.privateDemo;
+  $("pd").textContent = D.brand.privateDemo ? `Private demo, not affiliated with or endorsed by ${D.brand.name}` : "";
   $("note").textContent = D.brand.real ? `Demo: not affiliated with ${D.brand.name}.` : "";
   if (D.brand.paused) { $("list").innerHTML = '<p class="mut">This League is paused for now. Check back soon.</p>'; height(); return; }
   // data-contest: only that contest (when it isn't live, a note and a link to the League instead).

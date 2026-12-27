@@ -123,7 +123,7 @@ function render() {
   <p class="mut">Updated ${new Date(O.generatedAt).toLocaleString()} · storage: ${esc(O.storage)} · model ${esc(O.model)} ·
     activity counts use the log, which keeps the newest events${O.eventsFrom ? ` (from ${new Date(O.eventsFrom).toLocaleDateString()})` : ""} ·
     error and rate-limit counts since the server last started (${new Date(O.healthSince).toLocaleString()})${O.unbranded.errors7d || O.unbranded.rateLimited7d ? `; calls naming no brand: ${O.unbranded.errors7d} errors, ${O.unbranded.rateLimited7d} rate-limited` : ""}.
-    Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, switching pilot-safe mode, and pausing a brand.</p>
+    Read-only, except adding or importing brands, setting its vendor id, inviting or removing brand admins, adding or removing games, switching pilot-safe mode, pausing a brand, and making or deleting private demos.</p>
   <div class="kpis">
     <div class="kpi"><small>Brands</small><b>${bs.length}</b></div>
     <div class="kpi"><small>Live contests</small><b>${num(sum("liveContests"))}</b></div>
@@ -139,6 +139,7 @@ function render() {
   <div class="card"><h2>Clients</h2><p class="mut" style="margin-top:-4px">Click a brand for its contests, question pools, top players and API health. Players count signed-in shoppers with a wallet at that brand (one person can play several brands).</p>
   <table><thead><tr>${COLS.map((c) => `<th class="${c[3] || ""}">${c[0]}</th>`).join("")}</tr></thead>
   <tbody>${bs.map((b) => `<tr class="row ${selected === b.id ? "on" : ""}" onclick="openBrand('${b.id}')">${COLS.map((c) => `<td class="${c[3] || ""}">${c[1](b)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+  ${privateDemos()}
   ${importCard()}
   ${gameLibrary()}
   ${closedPlaces()}
@@ -278,6 +279,47 @@ async function newBrand() {
   const name = prompt("Name of the new client brand (its facts, colors and catalog are edited in its admin):");
   if (!name) return;
   try { const r = await api("/api/super/brand/new", { name }); await load(); openBrand(r.id); } catch (err) { alert(err.message); }
+}
+
+// Private demos (Dec 27): a hidden League with a prospect's own products for one booked call. Never in the client table,
+// totals or CSV. Deleted by itself after 7 days, or here. What is typed stays in the form until the demo is made.
+let pdForm = {}, pdNew = null;
+function privateDemos() {
+  const v = (k) => esc(pdForm[k] || ""), box = 'style="background:#0d0f1e;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit;width:100%"';
+  const field = (k, label, more = "") => `<label class="mut" style="display:block">${label}<input data-pd="${k}" value="${v(k)}" ${more} ${box}></label>`;
+  const when = (t) => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  const list = O.privateDemos || []; // missing for a moment while an older server is still answering during a deploy
+  return `<div class="card noprint" id="pd-card"><h2>Private demos</h2>
+  <p class="mut" style="margin-top:-4px">A hidden League with a prospect's own products, for a call they have booked. Every page says "Private demo, not affiliated with or endorsed by" the brand. Its address can't be guessed, search engines are told to stay away, and it is deleted by itself 7 days after you make it. Not counted in the numbers above.</p>
+  ${list.length ? `<table><thead><tr><th>Brand</th><th>Link to share</th><th>Deleted by itself</th><th class="n">Players</th><th class="n">Quiz plays</th><th class="n">Ready question sets</th><th class="n">AI cost</th><th></th></tr></thead><tbody>
+  ${list.map((d) => `<tr${d.id === pdNew ? ' style="background:#232750"' : ""}><td><b>${esc(d.name)}</b>${d.paused ? ' <span class="tag paused">paused</span>' : ""}</td>
+    <td><a href="${esc(d.url)}" target="_blank" rel="noopener" style="color:var(--gold)">Open</a> <button class="btn ghost" onclick="copyDemo('${esc(d.id)}',this)">Copy link</button></td>
+    <td>${when(d.expiresAt)}</td><td class="n">${num(d.players)}</td><td class="n">${num(d.quizPlays)}</td>
+    <td class="n">${d.quizSets ? `${d.quizSets.ready} / ${d.quizSets.target}${d.quizSets.ready ? "" : ' <span class="tag bad">fill before the call</span>'}` : "–"}</td><td class="n">$${d.aiCostUSD.toFixed(3)}</td>
+    <td class="n"><a class="btn ghost" style="text-decoration:none" href="/admin?brand=${encodeURIComponent(d.id)}">Its admin</a> <button class="btn warn" onclick="deleteDemo('${esc(d.id)}')">Delete now</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">No private demo right now.</p>'}
+  <details ${pdForm.open ? "open" : ""} ontoggle="pdForm.open=this.open" style="margin-top:12px"><summary style="cursor:pointer;font-weight:700">+ New private demo</summary>
+  <form onsubmit="makeDemo(event)" oninput="const f=event.target.dataset.pd;if(f)pdForm[f]=event.target.value" style="margin-top:10px;display:grid;gap:10px;white-space:normal">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+      ${field("name", "Brand's name", 'required maxlength="40"')}${field("industry", "Industry", 'required maxlength="100" placeholder="Outdoor clothing"')}${field("market", "Market", 'maxlength="40" placeholder="the United States"')}
+      <label class="mut" style="display:block">Currency<select data-pd="currency" ${box}>${["USD", "GBP", "INR"].map((c) => `<option ${pdForm.currency === c ? "selected" : ""}>${c}</option>`).join("")}</select></label></div>
+    <label class="mut">Facts about the brand, one per line, at least 3. The quiz uses only these and the products, so check each one on the brand's own site.<textarea data-pd="facts" rows="5" required ${box} placeholder="Founded in 1994 in Portland, Oregon.">${v("facts")}</textarea></label>
+    <label class="mut">8 to 10 products, one per line: name, price, category, details. You can paste four columns from a spreadsheet.<textarea data-pd="products" rows="9" required ${box} placeholder="Trail Runner 2, 120, Shoes, Lightweight trail shoe with a recycled mesh upper">${v("products")}</textarea></label>
+    <div><button class="btn" type="submit" id="pd-make">Make the private demo</button> <span class="mut">It starts with a quiz and a review contest. No emails are sent.</span></div></form></details></div>`;
+}
+async function makeDemo(e) {
+  e.preventDefault();
+  $("pd-make").disabled = true;
+  try { const d = await api("/api/super/private-demo/new", pdForm); pdForm = {}; pdNew = d.id; await load(); $("pd-card").scrollIntoView({ block: "center" }); }
+  catch (err) { $("pd-make").disabled = false; alert(err.message); }
+}
+async function copyDemo(id, btn) {
+  const d = O.privateDemos.find((x) => x.id === id);
+  try { await navigator.clipboard.writeText(d.url); btn.textContent = "Copied"; } catch { prompt("Copy this link:", d.url); }
+}
+async function deleteDemo(id) {
+  const d = O.privateDemos.find((x) => x.id === id);
+  if (!confirm(`Delete the private demo for ${d.name} now?\n\nIts page, contests, questions and reviews go, and its ${num(d.players)} player${d.players === 1 ? "" : "s"} lose their coins and coupons there. Their other brands aren't touched. This can't be undone.`)) return;
+  try { await api("/api/super/private-demo/delete", { id }); await load(); } catch (err) { alert(err.message); }
 }
 
 // Bulk vendor import: paste a CSV, check it (dry run, changes nothing), then import. Each row follows the same rules as
