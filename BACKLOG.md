@@ -86,28 +86,28 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **Sign-in email abuse, rest of B2-7:** a per-address ceiling across all connections, a global hourly cap or alert, a bot check, a separate Brevo key for staging (new service or Render settings: ask first).
 - [ ] **B2-4 rest:** limit /admin reached through a player-app sign-in to 12 hours (changes how long admins stay signed in).
 - [ ] **B2-9:** one brand admin can use up the shared daily AI allowance (300) for every brand. Per-brand allowance and a per-brand "Fill pool" limit (a limit decision).
-- [ ] **B1-4:** pool sets are handed out in the same order, so a second account learns the next set's answers. Pick a random unseen set; per-player sets for prize contests.
-- [ ] **B1-10:** names can copy another player's with a double space or a look-alike letter; squeeze spaces, compare a folded form, keep it in an index.
-- [ ] **B2-16:** `/api/super/admins`, the demo-players route and `POST /api/profile` scan every player; use `userByEmail` and a name index.
+- [x] **B1-4:** pool sets are handed out in the same order, so a second account learns the next set's answers. Pick a random unseen set; per-player sets for prize contests. *(Done Dec 27, first-client batch: random unseen set; own sets per player for prize contests stays open (more AI cost).)*
+- [x] **B1-10:** names can copy another player's with a double space or a look-alike letter; squeeze spaces, compare a folded form, keep it in an index. *(Done Dec 27, first-client batch.)*
+- [ ] **B2-16:** `/api/super/admins`, the demo-players route and `POST /api/profile` scan every player; use `userByEmail` and a name index. *(Dec 27: names have an index and `/api/super/admins` uses `userByEmail`; the demo-players route is left.)*
 - [ ] **B3-4 rest:** log lines (events, ledger, track) the old copy writes during a deploy overlap reach the new copy's memory only at its next restart (the admin totals add them after 5 minutes, Dec 27); each copy keeps its own `trackSeq`.
 - [ ] **B2-2 rest:** no start-up check for contests already saved with the same id (repairing one changes production data).
-- [ ] **B1-2 rest (product):** a quiz started just before `endsAt` and finished after it scores 0; count answers given before the end, or warn the player when a quiz can't be finished in time.
-- [ ] **B3-3 rest:** the player whose live AI call raced a facts change still gets that one quiz from the old facts (it stays out of the pool).
+- [x] **B1-2 rest (product):** a quiz started just before `endsAt` and finished after it scores 0; count answers given before the end, or warn the player when a quiz can't be finished in time. *(Done Dec 27, first-client batch: the player is warned before a play is used.)*
+- [x] **B3-3 rest:** the player whose live AI call raced a facts change still gets that one quiz from the old facts (it stays out of the pool). *(Done Dec 27, first-client batch.)*
 - [ ] **B1-16 rest:** My Profile doesn't show Spin Wheel and Scratch Card wins separately.
 
 ## From the Dec 26 test of batch 1 on a copy of the live data (none blocks the release; all but two were already live)
 - [ ] **Winner names from emails (medium, privacy):** 8 saved winner rows on 6 ended Apple and GlowCart contests have no player key, so 2 real players' email first parts show as names to everyone. Fix: a v19 step that fills `w.user` from the matching `prize_paid` event (changes production data: owner's OK first), then `winnerName()` hides them. Also count names shown on other players' winner rows as taken in `POST /api/profile`.
-- [ ] **Reports tab counts every brand (medium):** `GET /api/admin/reports` sums `u.stats` (quiz plays, ads, purchases, referrals at all brands); use `playerAtBrand(u, B).stats`.
-- [ ] **Names in Hindi and Tamil are garbled (low, matters for India):** the name filter drops combining marks. Normalise to NFC and allow `\p{M}` (capped), squeeze spaces.
+- [x] **Reports tab counts every brand (medium):** `GET /api/admin/reports` sums `u.stats` (quiz plays, ads, purchases, referrals at all brands); use `playerAtBrand(u, B).stats`. *(Done Dec 27, first-client batch: was already fixed before Dec 27.)*
+- [x] **Names in Hindi and Tamil are garbled (low, matters for India):** the name filter drops combining marks. Normalise to NFC and allow `\p{M}` (capped), squeeze spaces. *(Done Dec 27, first-client batch.)*
 - [ ] **Brand dashboard totals from before 9 Dec (low):** since B2-15, events with no brand (before the brand split) no longer count, so Overview shows 0 reviews and redemptions for the demo brands while Reports still has them. Work out the brand at read time (product or shop item id) if wanted.
-- [ ] **Between `endsAt` and the auto-end (up to a minute):** the contest still shows as live and an Earn tap uses up the product's one-time action for no points. Show it as ended when `!isLive(c)`; don't mark the action done when nothing was credited.
-- [ ] **Deploy overlap, two copies writing at once:** changes saved less than ~250 ms apart on the old and new copy overwrite each other (a redeem undone, ratings or stock lost, track numbers repeated), sign-in codes in the meta row can come back, an answer given during the final save after SIGTERM is lost, and an ad started on one copy can't finish on the other. Fix: one writer at a time (the old copy stops writing when the new one says hello), login codes in their own rows, `track()` numbers from the database, `server.close()` before the final save. Until then, deploy at a quiet time.
-- [ ] **Small hardening:** a JSON body of `null` gives 500 on every POST route (`readBody` should answer 400); contest and shop item names have no length limit (60/40); shop item events carry no `brandId`; the daily wrong-code cap lives in memory and resets on restart; `clientIp()` falls back to a caller-sent entry when there are fewer than `TRUST_PROXY` entries (never on Render).
+- [x] **Between `endsAt` and the auto-end (up to a minute):** the contest still shows as live and an Earn tap uses up the product's one-time action for no points. Show it as ended when `!isLive(c)`; don't mark the action done when nothing was credited. *(Done Dec 27, first-client batch.)*
+- [ ] **Deploy overlap, two copies writing at once:** changes saved less than ~250 ms apart on the old and new copy overwrite each other (a redeem undone, ratings or stock lost, track numbers repeated), sign-in codes in the meta row can come back, an answer given during the final save after SIGTERM is lost, and an ad started on one copy can't finish on the other. Fix: one writer at a time (the old copy stops writing when the new one says hello), login codes in their own rows, `track()` numbers from the database, `server.close()` before the final save. Until then, deploy at a quiet time. *(Dec 27: each copy first takes in what the other saved, and a stopping copy refuses changes; two changes to the same row within a quarter of a second can still clash.)*
+- [ ] **Small hardening:** a JSON body of `null` gives 500 on every POST route (`readBody` should answer 400); contest and shop item names have no length limit (60/40); shop item events carry no `brandId`; the daily wrong-code cap lives in memory and resets on restart; `clientIp()` falls back to a caller-sent entry when there are fewer than `TRUST_PROXY` entries (never on Render). *(Dec 27: bodies that aren't an object get a 400; contest and shop item names stop at 60 characters.)*
 - [ ] **Security test fixtures:** `tests/security-test.mjs` joins the demo contest `winter` and copies "Vikram L"; on the live data those don't exist (23/25). Pick a live contest and a seeded name from `/api/state`.
 - [ ] **Rollback runbook:** while 7f10a9d serves again, duplicate buys (B1-5), admin sign-out (B2-4) and chosen names (B1-9) reopen, and its start-up can lose changes made in that minute (B3-4) or pay a contest that ends then twice. Roll back only at a quiet time, away from any contest's `endsAt`. Open tabs of the old page can't finish a quiz on the new server until reloaded.
-- [ ] **V1-2:** an old action whose brand can't be worked out shows as "not done" but is refused with "Already done" (page and server should agree).
+- [x] **V1-2:** an old action whose brand can't be worked out shows as "not done" but is refused with "Already done" (page and server should agree). *(Done Dec 27, first-client batch.)*
 - [ ] **V1-4:** names and unmasked admin recordings sent to PostHog before PR 5 are still there; delete them in PostHog or say so on the privacy page.
-- [ ] **V1-5:** How to Play tells every brand's players about "the beauty and e-commerce industry"; use the brand's own industry.
+- [x] **V1-5:** How to Play tells every brand's players about "the beauty and e-commerce industry"; use the brand's own industry. *(Done Dec 27, first-client batch.)*
 - [ ] **Repeat-order study (V2-1 to V2-8, `lib/study.js`):** false "clear difference" results from checking often, verdicts from as few as 4 shoppers, group assignment not pinned by tests, one bad row breaks the report, date-only dates read as UTC, refunded orders counted, the same customer written two ways, one of the two hash codes unlabelled.
 - [ ] **Ops plans (V2-9, V2-10):** the incident plan states no legal reporting deadlines (India's 6-hour rule), and the Neon restore test never checks the app runs on the copy (its suggested check is unsafe).
 
@@ -117,14 +117,14 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **Someone refused at one brand after passing at another** drops off the boards and gets no prize there, and can no longer open the coins and coupons they had. Decide with the lawyer whether they keep them.
 - [ ] **A wrong birth date can't be undone.** The form reads the answers back before sending, but there is no staff action to clear a mistake. Decide if `/super` should have one (with a reason).
 - [ ] **Store sign-ins and the check:** ask for an emailed code before the check in a store session? It would stop a brand from answering for a shopper, at the cost of one more step for everyone coming from a store.
-- [ ] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it. Reconnect with a delay. (A lost pool connection is logged and replaced since Dec 27; before, it could stop the app.)
+- [x] **Database connection drops (`lib/store.js`):** when Postgres closes the listen connection (seen in Render's log on 26 Dec at 1:13 PM IST), the app doesn't reconnect it. Reconnect with a delay. (A lost pool connection is logged and replaced since Dec 27; before, it could stop the app.) *(Done Dec 27, first-client batch: opened again before the next change, never on a timer.)*
 - [ ] **Try the Shopify guide on a real store** (a free Shopify development store is enough): `/shopify.html` step by step, then a real product export through `scripts/load-products.mjs`. Correct both, take away the "Not yet tested" box and the noindex line, and link the guide from `/developers#embed`.
 
 ## Quiz: found while testing the Dec 27 fix (all older than it)
 - [x] **A crowd can go past the daily AI limit** (31 calls with a limit of 5 in the test): one call runs per contest, everyone waiting shares it, and calls count from when they start (Dec 27).
-- [ ] One player starting the same quiz from three tabs, when an answer fails, can use two plays.
-- [ ] A cut-off AI answer is logged without its tokens and cost.
-- [ ] Pressing the pool button right after a facts or catalog change does nothing while an older set is still being written; press it again a minute later.
+- [x] One player starting the same quiz from three tabs, when an answer fails, can use two plays. *(Done Dec 27, first-client batch.)*
+- [x] A cut-off AI answer is logged without its tokens and cost. *(Done Dec 27, first-client batch.)*
+- [x] Pressing the pool button right after a facts or catalog change does nothing while an older set is still being written; press it again a minute later. *(Done Dec 27, first-client batch.)*
 - [x] An AI call that hangs keeps the pool from filling until it times out: now given up after 2 minutes (it was 10), and players who wait look in the pool again every 3 seconds (Dec 27).
 - [ ] **Two copies, one code:** while a deploy runs, the old and new copy can each give out the same discount code within about a quarter of a second. Claim the code in the database itself. Until then, deploy at a quiet time.
 
@@ -132,7 +132,9 @@ Findings in the review of 7f10a9d that this branch did not fix, and the parts th
 - [ ] **Closing a League for good:** a lock is meant to be lifted again. To end one, let its contests end, leave it open for an announced time so players can spend their coins, then lock it. No button for this yet.
 - [ ] **Own web address for the League** (for example league.credexon.com), so clients' links and embeds point at something we own and can move: needs the Cloudflare login for credexon.com.
 - [ ] Contract reminders by email (now only a list in `/super`).
-- [ ] Editing a contest with the duration left blank rewrites its label to "7 days" (older than this batch).
+- [x] Editing a contest with the duration left blank rewrites its label to "7 days" (older than this batch). *(Done Dec 27, first-client batch.)*
 
 ## Done
 - [x] Build 2: points per contest, max 5 live contests, AI quiz (5 questions, 5 plays, no repeats), Rewards Shop Earn and Redeem tabs, general leaderboards, admin sketch, AI cost and token log.
+- [ ] **Welcome coins for a first client:** the number (500 today, `/super` can set 0 to 5,000 per brand) and the highest allowed are the owner's to decide. A shop item at or below that price can be taken without playing.
+- [ ] **Launching a contest doesn't fill its question pool:** the admin is told to tap + Fill pool. Filling by itself costs up to 12 AI calls (about $0.04) per launch: owner's decision. Same for refusing a launch while the brand still has only its placeholder product or fewer than 3 facts.

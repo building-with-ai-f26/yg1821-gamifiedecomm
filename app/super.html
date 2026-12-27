@@ -247,7 +247,7 @@ async function openBrand(id, tapped) {
     <form onsubmit="inviteAdmin(event,'${esc(id)}')" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
       <input id="inv-email" type="email" required placeholder="name@client.com" style="flex:1;min-width:220px">
       <input id="inv-ref" maxlength="80" placeholder="Client's ref for this admin (optional)" style="min-width:200px">
-      <button class="btn" type="submit">Invite and email a sign-in code</button></form></div>`;
+      <button class="btn" type="submit">Invite and email a sign-in link</button></form></div>`;
   $("detail").insertAdjacentHTML("beforeend", stepsCard(S));
   for (const [f, value] of unsaved) if ($(f)) $(f).value = value;
   justSaved = "";
@@ -345,11 +345,11 @@ async function setGame(brandId, game, add) {
   try { G = await api("/api/super/games", { brandId, game, add }); render(); } catch (e) { alert(e.message); }
 }
 
-// Brand admins: an invite emails the normal sign-in code and link (to the address typed here only).
+// Brand admins: an invite emails a sign-in link that works once, and how to sign in later (to the address typed here only).
 async function inviteAdmin(e, brandId) {
   e.preventDefault();
   const email = $("inv-email").value.trim(), externalRef = $("inv-ref").value.trim();
-  if (!confirm(`Give ${email} admin access to ${brandId} and email them a sign-in code?`)) return;
+  if (!confirm(`Give ${email} admin access to ${brandId} and email them a sign-in link?`)) return;
   try { const r = await api("/api/super/admins/invite", { email, brandId, ...(externalRef ? { externalRef } : {}) }); alert(r.sent ? "Invited. The sign-in email is on its way." : "Invited. No email service here (local copy): they can sign in at /admin with an email code."); openBrand(brandId); }
   catch (err) { alert(err.message); }
 }
