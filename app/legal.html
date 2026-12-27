@@ -68,21 +68,23 @@ section{display:none}section.on{display:block}h1{font-size:24px;margin:0}h2{font
 <h2>What we collect</h2>
 <ul>
 <li><b>Your email address</b>, to sign you in and to tell the brand you play with who you are (see below).</li>
-<li><b>Your age check, country and state</b>, when you play a client brand's League. We use your date of birth once, to check your age, and don't save it. We save that you passed (or didn't) and where you said you live.</li>
+<li><b>Your age check, country and state</b>, when you play a client brand's League. We use your date of birth once, to check your age, and don't save it. We save that you passed (or didn't), whether you were under 18, and where you said you live. The brand isn't told whether you were under 18.</li>
+<li><b>Your two answers</b> at a client brand: whether that brand may send you marketing emails, and whether we may use analytics. Both are off until you say yes.</li>
 <li><b>Your display name</b>, shown on leaderboards. Leaderboards never show emails.</li>
 <li><b>What you do in League</b>: contests joined, points, quiz answers, reviews and ratings you write, coins and coupons.</li>
 <li><b>Technical data</b>: a sign-in cookie (no advertising cookies), and your IP address, held briefly in memory to limit abuse.</li>
 </ul>
 <h2>Who we share it with</h2>
 <ul>
-<li><b>The brand you play with</b> sees your name, your email address and your activity in its League, from when you start playing there. In our own demo Leagues, only Credexon sees this. For winners it also sees the state and country they gave. It isn't told about anyone who didn't pass the age check.</li>
+<li><b>The brand you play with</b> sees your name, your email address and your activity in its League, from when you start playing there. In our own demo Leagues, only Credexon sees this. For winners it also sees the state and country they gave. It isn't told about anyone who didn't pass the age check. It may send you marketing emails only if you said yes; it can still email you about a prize you won.</li>
 <li><b>Service providers</b> run League for us. We use Render for hosting, Neon for the database, Brevo for email delivery and Anthropic for AI quiz writing. Anthropic receives only the brand's product facts, never your data.</li>
-<li><b>PostHog</b> measures page views and clicks. We use a brand-specific player ID and keep names and email addresses out of analytics. We mask click text on player and admin pages. Player session recordings mask page text and form inputs. Admin session recording is disabled.</li>
+<li><b>PostHog</b> measures page views, clicks and how you play: contests, quiz answers and results, reviews (not their text), rewards and ads. Like any website, it sees your IP address and browser type. At a client brand it runs only if you said yes: nothing is sent to it before that, your session is not recorded, and it stops when you say no or sign out. There it is also never used for players under 18 in India, or in a browser that asks sites not to track you (Global Privacy Control). In our own public demo Leagues it runs for every visitor; on private demos it is off. We use a brand-specific player ID and keep names and email addresses out of analytics. We mask click text on player and admin pages. Session recordings, in our demo Leagues only, mask page text and form inputs. Admin session recording is disabled.</li>
 <li>We don't sell your data.</li>
 </ul>
-<p class="review">Legal review: data controller vs processor roles between Credexon and each brand; data location (US); GDPR/UK and Indian DPDP notices; cookie banner need for analytics.</p>
+<p class="review">Legal review: data controller vs processor roles between Credexon and each brand; data location (US); GDPR/UK and Indian DPDP notices; cookie banner need for analytics (demo Leagues). Whether a No to analytics at one brand must also count at another; whether the marketing question is enough for players under 18 in each market.</p>
 <h2>Your choices</h2>
-<p>You can change your display name in your profile. To get a copy of your data or have your account deleted, contact <span class="mut">[Credexon privacy contact, to be added]</span>.</p>
+<p>You can change your display name in My Profile. At a client brand you can also change your answers about marketing emails and analytics there, at any time; the League works the same either way. If you said no, that brand's League doesn't ask you again. Each brand's League asks for itself.</p>
+<p>To get a copy of your data or have your account deleted, contact <span class="mut">[Credexon privacy contact, to be added]</span>.</p>
 <p class="mut">Draft of December 27, 2026.</p>
 </section>
 </main>

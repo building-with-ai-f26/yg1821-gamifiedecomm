@@ -13,7 +13,7 @@
 | Database | Neon Postgres for the live site (connection string only in Render); my laptop uses a local file, `data/db.json` | Players (email, name, points, coins), contests, shop, sessions, AI cost log |
 | Sign-in emails | Brevo (transactional email API) | Sends the one-time link |
 | AI | Anthropic Claude API (Haiku 5.5) | Writes quiz questions; the answer key stays on the server |
-| Analytics | PostHog (public project token only) | Pageviews, clicks, session replay, quiz events |
+| Analytics | PostHog (public project token only) | Pageviews, clicks, session replay, quiz events. Client brands: only after a yes, no session replay. Private demos: off |
 
 **Why not RLS (row-level security)?** The class slides recommend Supabase with RLS for apps whose *browser* talks to the database with a public key. In this app the browser **never** talks to the database: only the server does, with a secret connection string stored in Render. So the protection is the server's own checks below (identity from the session cookie, admin allowlist, ownership checks, rate limits), which the test suite proves.
 

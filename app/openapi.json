@@ -1546,6 +1546,10 @@
             "type": "string",
             "description": "The name other players see (\"Player 12345\" until they pick one)"
           },
+          "marketingConsent": {
+            "type": "boolean",
+            "description": "Whether the player said yes to marketing emails from your brand. Send marketing only when true, and check it before each send: they can change it"
+          },
           "externalId": {
             "type": [
               "string",
@@ -1767,6 +1771,7 @@
           "type": {
             "enum": [
               "player.registered",
+              "player.marketing",
               "contest.joined",
               "quiz.completed",
               "points.earned",

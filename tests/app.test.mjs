@@ -998,7 +998,7 @@ test("tracking: coupons check and redeem once, events feed, stats, test keys", a
   assert.equal((await v1("GET", `/api/v1/brand/coupons?code=${code}`, (await call("/api/admin/api/key/new", {}, admin, "nike")).data.key)).status, 404, "another brand can't see it");
   const chk = await v1("GET", `/api/v1/brand/coupons?code=${code.toLowerCase()}`, key);
   assert.equal(chk.data.valid, true); assert.equal(chk.data.player.email, "alice@test.local"); assert.match(chk.data.player.id, /^plr_/);
-  assert.deepEqual({ ...chk.data.player, id: undefined, email: undefined }, { id: undefined, email: undefined, name: st.me.name, externalId: null, vendorId: null, adminId: null, metadata: {} }, "the shown name and the full (empty) context");
+  assert.deepEqual({ ...chk.data.player, id: undefined, email: undefined }, { id: undefined, email: undefined, name: st.me.name, marketingConsent: false, externalId: null, vendorId: null, adminId: null, metadata: {} }, "the shown name and the full (empty) context");
   const dry = await v1("POST", "/api/v1/brand/coupons/redeem", testKey, { code, orderId: "T-1", amount: 10 });
   assert.equal(dry.data.test, true);
   assert.equal((await v1("GET", `/api/v1/brand/coupons?code=${code}`, key)).data.valid, true, "test keys change nothing");
@@ -2767,7 +2767,7 @@ test("shopper API: store sign-out ends only this brand's store sessions; context
   assert.equal(meA.name, "shopper-api");
 
   // ---- Lookup: by playerId, externalId or email; the same object events carry, with the full context ----
-  const wantA = { id: pidA, email, name: meA.name, externalId: "sa-1", vendorId: "v-a", adminId: null, metadata: { tier: "gold" } };
+  const wantA = { id: pidA, email, name: meA.name, marketingConsent: false, externalId: "sa-1", vendorId: "v-a", adminId: null, metadata: { tier: "gold" } };
   for (const qs of [{ playerId: pidA }, { externalId: "sa-1" }, { email: "Shopper-API@test.local" }]) {
     const r = await look(keyA, qs);
     assert.equal(r.status, 200, JSON.stringify(r.data)); assert.deepEqual(r.data, wantA, JSON.stringify(qs));
@@ -2782,7 +2782,7 @@ test("shopper API: store sign-out ends only this brand's store sessions; context
   assert.equal((await look(keyB, { externalId: "sa-1" })).status, 404);
   assert.equal((await look(keyB, { email: "shopper-api-only-a@test.local" })).status, 404, "plays only at A: unknown to B");
   const atBView = (await look(keyB, { email })).data;
-  assert.deepEqual({ ...atBView, id: undefined }, { id: undefined, email, name: meA.name, externalId: "sb-1", vendorId: null, adminId: null, metadata: {} });
+  assert.deepEqual({ ...atBView, id: undefined }, { id: undefined, email, name: meA.name, marketingConsent: false, externalId: "sb-1", vendorId: null, adminId: null, metadata: {} });
   assert.notEqual(atBView.id, pidA, "player ids differ per brand");
 
   // ---- Context update: same checks and merge as sign-in ----
@@ -3702,7 +3702,7 @@ test("My Profile (B1-16): 'Coins won in prizes' counts contest prizes only, neve
   const page = readPage("app/index.html");
   const profile = (st) => {
     const els = {};
-    new Function("D", "$", "C", "timeLeft", "agoText", "PH", `${page.match(/^const esc = .*$/m)[0]}\n${page.match(/^const fmt = .*$/m)[0]}\n${pageFunction("app/index.html", "renderProfile")}\nrenderProfile();`)(
+    new Function("D", "$", "C", "timeLeft", "agoText", "PH", `const choicesCard = () => ""; ${page.match(/^const esc = .*$/m)[0]}\n${page.match(/^const fmt = .*$/m)[0]}\n${pageFunction("app/index.html", "renderProfile")}\nrenderProfile();`)(
       st, (id) => (els[id] ??= {}), (id) => st.contests.find((c) => c.id === id), () => "", () => "", []);
     return els.profilebody.innerHTML.match(/Coins won in prizes<\/td><td><b>([^<]*)<\/b>/)[1];
   };
@@ -3856,10 +3856,12 @@ test("refresh clears drafts when the account changes and identifies only the bra
   let currentPlayer = me;
   const calls = [];
   const page = new Function("api", "posthog", "render", "checkIn", `
-    let D, ME, identified, checkedIn, checkOpen = "", PS = {};
+    let D, ME, identified, checkedIn, checkOpen = "", PS = {}, analytics = "", asking = null, choicesSaved = 0, pendingJoin = null;
+    const asksFirst = () => false, startPosthog = () => {};
+    ${pageFunction("app/index.html", "startAnalytics")}
     ${pageFunction("app/index.html", "refresh")}
     return { refresh, drafts: () => PS };
-  `)(async () => ({ contests: [], me: currentPlayer }), { identify: (...args) => calls.push(args) }, () => {}, () => {});
+  `)(async () => ({ contests: [], me: currentPlayer, brand: { demo: true } }), { identify: (...args) => calls.push(args) }, () => {}, () => {});
   await page.refresh();
   page.drafts().p1 = { draft: "Still editing" };
   await page.refresh();
@@ -3872,7 +3874,8 @@ test("refresh clears drafts when the account changes and identifies only the bra
 
 test("PostHog masks click text and replay text on public pages and disables admin replay", () => {
   for (const file of ["app/index.html", "app/admin.html", "docs/index.html", "docs/prototype.html"]) {
-    const init = readPage(file).match(/^\s*posthog\.init\([\s\S]*?(?=<\/script>)/m)?.[0];
+    // The player page starts it from a function, once it knows whose League it is (demo brands: startPosthog(null)).
+    const init = file === "app/index.html" ? `${pageFunction(file, "startPosthog")}; startPosthog(null);` : readPage(file).match(/^\s*posthog\.init\([\s\S]*?(?=<\/script>)/m)?.[0];
     assert.ok(init, `PostHog initialization in ${file}`);
     let options;
     new Function("posthog", init)({ init: (_, config) => { options = config; } });

@@ -115,18 +115,25 @@ tr.demo td{opacity:.6}
 .odds{font-size:13px;width:100%}
 .odds td{padding:3px 6px}
 </style>
-<!-- PostHog analytics: public project token only (safe in client code). Captures pageviews, clicks and session replay. -->
+<!-- PostHog analytics: public project token only (safe in client code). Nothing loads until startPosthog() is called, once
+     the page knows whose League this is (startAnalytics below): demo brands for everyone, with session replay; client
+     brands only for a player who said yes, without replay; private demos never (their name would stay in PostHog). -->
 <script>
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog && window.posthog.__loaded)||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}p||((p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",p.onerror=function(){p=null},(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r));var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="Eh Rh Ph Oh Lh qh init yd bd dd fd Sd wc md xd ad Ed Ad Rd Pd Od Fd capture getExtension gr pd gd calculateEventProperties Ld register register_once register_for_session unregister unregister_for_session zd hd jd getFeatureFlag getFeatureFlagPayload getFeatureFlagResult getAllFeatureFlags isFeatureEnabled reloadFeatureFlags updateFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys onActiveMatchingSurveysChanged renderSurvey displaySurvey cancelPendingSurvey canRenderSurvey canRenderSurveyAsync Hd identify setPersonProperties unsetPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset Ud shutdown setIdentity clearIdentity get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException addExceptionStep captureLog startExceptionAutocapture stopExceptionAutocapture loadToolbar get_property getSessionProperty qd Td createPersonProfile setInternalOrTestUser Bd Uh zh opt_in_capturing opt_out_capturing Hh has_opted_in_capturing has_opted_out_capturing get_explicit_consent_status is_capturing clear_opt_in_out_capturing $d debug kc Ls getPageViewId captureTraceFeedback captureTraceMetric rd".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
-    // Not on a private demo (/b/pd-…): the page title would leave the prospect's name in PostHog after the demo is deleted.
-    if (!/\bpd-[0-9a-f]{32}\b/.test(location.pathname + " " + new URLSearchParams(location.search).get("brand")))
+    // allowed: given at client brands, and asked again before every event, so a No (or signing out) stops them at once.
+    // There each event is sent alone (nothing waits in a queue past a No), the library asks PostHog for nothing else (no
+    // flags, settings, surveys or extra files), and nothing is kept in the browser: no analytics cookie or stored id.
+function startPosthog(allowed) {
     posthog.init('phc_vKDL4PoNgj9FzDe9bBEiaUeBFnPtgeJvpPrHBBcvzRqf', {
         api_host: 'https://us.i.posthog.com',
         defaults: '2026-05-30',
         mask_all_text: true,
         session_recording: { maskTextSelector: '*', maskAllInputs: true },
         person_profiles: 'identified_only', // or 'always' to create profiles for anonymous users as well
-    })
+        ...(allowed ? { disable_session_recording: true, persistence: 'memory', request_batching: false, advanced_disable_flags: true, advanced_disable_decide: true, disable_surveys: true, disable_external_dependency_loading: true, capture_pageleave: false,
+            before_send: (event) => (allowed() ? event : null) } : {}),
+    });
+}
 </script>
 <link rel="icon" type="image/png" href="/media/credexon-icon.png">
 </head><body>
@@ -231,7 +238,7 @@ tr.demo td{opacity:.6}
  <h1>ℹ️ About Credexon League</h1>
  <div id="aboutbody"></div>
 </section>
-<p class="consent"><span id="phnote">We use PostHog analytics (pages, clicks and session recordings) to improve the game.</span> <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/rules">Contest rules</a>. <span id="brandnote"></span></p>
+<p class="consent"><span id="phnote"></span> <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/rules">Contest rules</a>. <span id="brandnote"></span></p>
 </main></div>
 
 <div class="toast" id="toast"></div>
@@ -250,6 +257,28 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (n) => Number(n || 0).toLocaleString();
 const price = (n) => Number(n || 0).toLocaleString(undefined, Number.isInteger(Number(n)) ? {} : { minimumFractionDigits: 2 }); // 249.5 reads 249.50
 const track = (event, props) => { try { window.posthog && posthog.capture(event, props); } catch (e) {} };
+// Client brands ask before measuring anything (see askChoice). A browser that asks sites not to track (Global Privacy
+// Control) isn't asked, and nothing is measured in it even if the player said yes in another one.
+const asksFirst = () => !D.brand.demo && !D.brand.privateDemo;
+const noTrackSignal = () => navigator.globalPrivacyControl === true;
+const analyticsOk = () => !analyticsStopped && Boolean(D?.me?.choices?.analytics) && !noTrackSignal();
+let analytics = ""; // PostHog has been started on this page: "demo" (for everyone, with recordings) or "asked" (after a yes)
+let analyticsStopped = false; // they tapped No or Sign out: off from that moment, whatever a late or failed answer says
+// A No or Sign out stops the League's other open tabs too, even one that is hidden or has a quiz open, until they are
+// loaded again. brand: only that brand's tabs (a No); none: all of them (Sign out).
+let otherTabs = null; try { otherTabs = new BroadcastChannel("crx_analytics"); } catch (e) {} // missing or refused: the live update tells them
+if (otherTabs) otherTabs.onmessage = ({ data }) => { if (!data || !D || data === D.brand.id) analyticsStopped = true; }; // !D: still loading
+function stopAnalytics(brand = "") { analyticsStopped = true; otherTabs?.postMessage(brand); }
+function startAnalytics() {
+  // A store sign-in in another tab turned this demo page into a client brand's League: load it anew, without the recording.
+  if (analytics === "demo" && !D.brand.demo) {
+    try { posthog.set_config({ before_send: () => null }); posthog.stopSessionRecording(); } catch (e) {} // nor anything until then
+    return location.reload();
+  }
+  if (D.brand.privateDemo || (asksFirst() && !analyticsOk())) return;
+  if (!analytics) { analytics = asksFirst() ? "asked" : "demo"; startPosthog(asksFirst() ? analyticsOk : null); }
+  if (ME && identified !== ME) { try { posthog.identify(ME); } catch (e) {} identified = ME; }
+}
 
 function toast(msg, bad) { const t = $("toast"); t.textContent = msg; t.style.background = bad ? "var(--red)" : "var(--ok)"; t.style.color = bad ? "#2a0505" : "#052a1b"; t.style.display = "block"; clearTimeout(t._x); t._x = setTimeout(() => (t.style.display = "none"), 2600); }
 
@@ -295,21 +324,29 @@ function applyBrand(b) {
   document.title = `${b.name} League · Credexon`;
   document.body.classList.toggle("pd", Boolean(b.privateDemo));
   $("pdbar").textContent = b.privateDemo ? `Private demo, not affiliated with or endorsed by ${b.name}` : "";
-  $("phnote").hidden = Boolean(b.privateDemo); // no analytics on private demos (see posthog.init above)
+  $("switchbtn").classList.toggle("ph-no-capture", asksFirst()); // at a client brand even the tap on Sign out isn't measured
+  $("phnote").textContent = b.privateDemo ? "" : asksFirst() ? "We use PostHog analytics only if you say yes." : "We use PostHog analytics (pages, clicks and session recordings) to improve the game.";
   $("brandnote").textContent = b.privateDemo ? `Private demo, not affiliated with or endorsed by ${b.name}. Players, prizes and coupons are examples.` : !b.demo ? "" : b.real ? `Demo only: not affiliated with or endorsed by ${b.name}. Products, prices and prizes are examples.` : "Brand and products are fictional."; // client brands: no demo note
 }
 async function refresh() {
-  D = await api("/api/state");
+  const saved = choicesSaved, state = await api("/api/state");
+  if (saved !== choicesSaved) return refresh(); // an answer was saved meanwhile: this is from before it
+  D = state;
   // Live contests first (soonest-ending first); ended ones after, most recently ended first.
   D.contests.sort((a, b) => (a.status === "live") !== (b.status === "live") ? (a.status === "live" ? -1 : 1)
     : a.status === "live" ? a.endsAt - b.endsAt : b.endsAt - a.endsAt);
   const nextPlayer = D.me?.pid ?? null;
   if (ME !== nextPlayer) PS = {}; // never carry a draft across accounts
+  if (ME && ME !== nextPlayer) pendingJoin = null; // nor a Join that someone else tapped
   ME = nextPlayer;
-  if (ME && identified !== ME) { try { posthog.identify(ME); } catch (e) {} identified = ME; }
+  startAnalytics();
   if (checkOpen && checkOpen !== "place" && !D.check) { checkOpen = ""; $("quizmodal").style.display = "none"; } // passed in another tab
+  // The question on screen was answered in another tab, or someone else signed in there: never let it be answered now.
+  let answeredThere = false;
+  if (asking && (asking.pid !== ME || nextChoice() !== asking.choice)) { asking = null; if (!askChoice()) { answeredThere = true; $("quizmodal").style.display = "none"; $("quizcard").innerHTML = ""; } }
   render();
-  if (ME && !D.check && checkedIn !== ME) { checkedIn = ME; checkIn(); }
+  if (answeredThere) { if (D.me?.joined?.[pendingJoin]) pendingJoin = null; joinPending(); } // the Join they tapped goes on, unless they joined there too
+  if (ME && !D.check && D.brand.hasStreak !== false && checkedIn !== ME) { checkedIn = ME; checkIn(); } // no streak while no live contest gives points for it
 }
 // Live updates (Build 5): the server sends "change" when points or contests change, and the page reloads its data.
 // Never mid-quiz, while typing (it would wipe a half-written review), or in a hidden tab: those catch up afterwards.
@@ -436,7 +473,7 @@ async function checkCode(ev) {
     await api("/api/auth/code", { email: siEmail, code });
     track("signed_in_with_code");
     closeQuiz(); toast("Signed in"); await refresh();
-    if (D.check && !D.me) checkForm(); else joinPending();
+    if (D.check && !D.me) checkForm(); else askChoice() || joinPending();
   } catch (e) {
     $("si-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`;
     $("si-code").value = ""; $("si-code").focus(); $("si-cbtn").disabled = false;
@@ -478,7 +515,7 @@ async function checkForm(said = "") {
    <div id="ck-sure" style="display:none"></div>
    <button class="btn" style="width:100%;margin-top:14px" id="ck-btn">Continue</button></form>
    <div id="ck-msg" class="note" style="font-size:14px" role="alert"></div>
-   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your country and state${moving ? "" : "; you can change them once every 30 days"}. <a href="/privacy" target="_blank" rel="noopener" style="color:inherit">Privacy</a></p>${checkClose}`, moving ? "ck-country" : "ck-birth");
+   <p class="note">${moving ? "" : "Your date of birth is checked once and not saved. "}We keep your ${moving ? "" : "age group, "}country and state${moving ? "" : "; you can change where you live once every 30 days"}. <a href="/privacy" target="_blank" rel="noopener" style="color:inherit">Privacy</a></p>${checkClose}`, moving ? "ck-country" : "ck-birth");
 }
 function checkRegions() {
   const c = PLACES.countries.find((x) => x.code === $("ck-country").value);
@@ -508,11 +545,86 @@ async function sendCheck(ev) {
     if (r.check) return checkForm(`${D.brand.name} League isn't open for ${where} right now.`); // too young, or not open there
     closeQuiz(); await refresh();
     toast(had ? "Saved" : `You're in${D.me ? `: ${fmt(D.me.coins)} coins in your wallet` : ""}`);
-    joinPending();
+    askChoice() || joinPending();
   } catch (e) { checkAgain(false); $("ck-msg").innerHTML = `<span class="down">${esc(e.message)}</span>`; $("ck-btn").disabled = false; }
 }
+// ---------- Marketing emails and analytics (client brands, Dec 27) ----------
+// Two separate questions, one at a time, asked once after the age and place check. No must stay the most prominent answer
+// (New York law): first, filled and larger. The text must keep saying the League doesn't need it and that No changes
+// nothing. After a No only the player brings it up again, in My Profile.
+const CHOICES = {
+  marketing: { ask: (b) => `Emails from ${b}?`, text: (b) => `Can ${b} send you marketing emails, such as offers and news?`, yes: "Yes, email me", name: (b) => `Marketing emails from ${b}`,
+    note: (b) => `${b} sees your email address either way, to run its contests and send prizes.` },
+  analytics: { ask: () => "Help improve the League?", text: () => "Can we measure which pages you open, what you tap and how you play (contests, quiz results, reviews and rewards), to improve the League?", yes: "Yes, that's fine", name: () => "Analytics",
+    note: () => "We use a service called PostHog for this. It gets a player number, never your name or email address." },
+};
+let asking = null;            // the question on screen: { choice, pid, at }
+let choicesSaved = 0;         // answers saved from this page, so refresh() can tell a state from before one
+let answered = {};            // questions answered on this page, by player: not asked again here, even if saving failed
+const nextChoice = () => D.me?.choices && !D.check ? Object.keys(CHOICES).find((k) => D.me.choices[k] === null && !answered[ME + k] && !(k === "analytics" && noTrackSignal())) : undefined;
+// Shows the next question, if there is one. Returns whether it did.
+function askChoice() {
+  const k = nextChoice(), q = CHOICES[k], b = esc(D.brand.name);
+  if (!k) return false;
+  quizModal(`<div role="dialog" aria-modal="true" aria-labelledby="ch-title" tabindex="-1" id="ch-box" class="ph-no-capture" style="outline:none">
+   <h2 id="ch-title" style="margin-top:0">${q.ask(b)}</h2><p style="font-size:17px;line-height:1.5">${q.text(b)}</p>
+   <p>The League doesn't need this. Say no and you can play just the same.</p>
+   <button class="btn" style="width:100%;margin-top:6px;padding:15px 16px;font-size:17px" onclick="answerChoice('${k}',false)">No, thanks</button>
+   <button class="btn ghost" style="width:100%;margin-top:8px" onclick="answerChoice('${k}',true)">${q.yes}</button>
+   <p class="note">${q.note(b)} You can change your answer any time in My Profile. <a href="/privacy" target="_blank" rel="noopener" style="color:inherit">Privacy</a></p></div>`);
+  asking = { choice: k, pid: ME, at: Date.now() };
+  $("ch-box").focus();
+  return true;
+}
+// Saved in the background: a slow or failed save is never in the way of playing. If it fails, the next visit asks again.
+function answerChoice(k, yes) {
+  if (!asking || Math.abs(Date.now() - asking.at) < 500) return; // the second tap of a double tap must not answer the next question unread
+  answered[ME + k] = true; asking = null;
+  const saved = saveChoice(k, yes);
+  if (!askChoice()) { closeQuiz(); joinPending(); }
+  return saved;
+}
+let changedAt = 0;
+async function changeChoice(k, yes) {
+  if (Math.abs(Date.now() - changedAt) < 500) return; // a double tap on "Turn off" must not hit "Turn on", drawn in its place
+  if (!await saveChoice(k, yes)) return;
+  changedAt = Date.now();
+  // Analytics was running: load the page anew, so its script is gone too. #profile brings them back here. Not while a
+  // review is half written, which that would lose: nothing is sent either way (analyticsStopped).
+  if (k === "analytics" && !yes && analytics && !Object.values(PS).some((s) => s.draft)) { history.replaceState(null, "", location.pathname + location.search + "#profile"); return location.reload(); }
+  render(); toast("Saved");
+}
+function saveChoice(k, yes) {
+  if (k === "analytics") yes ? (analyticsStopped = false) : stopAnalytics(D.brand.id); // at the tap, not when it is saved
+  const pid = ME;
+  return act(async () => {
+    const r = await api("/api/me/choices", { [k]: yes });
+    choicesSaved++;
+    if (ME !== pid || !D.me?.choices) return true; // someone else signed in meanwhile
+    D.me.choices[k] = r.me.choices[k];
+    startAnalytics();
+    const card = $("choices"); if (card) card.outerHTML = choicesCard(); // My Profile may be open behind the question
+    return true;
+  });
+}
+// My Profile: what they answered, with a button that changes it.
+function choicesCard() {
+  const said = D.me.choices, b = esc(D.brand.name);
+  if (!said) return "";
+  const row = (k) => {
+    const on = said[k] === true, blocked = k === "analytics" && noTrackSignal();
+    return `<div class="row" style="padding:8px 0"><span><b>${CHOICES[k].name(b)}</b>: ${on && !blocked ? "on" : "off"}<br><small class="mut">${blocked ? "Off in this browser: it asks websites not to track you." : CHOICES[k].note(b)}</small></span>
+      ${blocked && !on ? "" : `<button class="btn ghost sm" onclick="changeChoice('${k}',${!on})">${on ? "Turn off" : "Turn on"}</button>`}</div>`;
+  };
+  return `<div class="card ph-no-capture" id="choices"><h2 style="margin-top:0">Emails and analytics</h2>${Object.keys(CHOICES).filter((k) => k in said).map(row).join("")}<p class="note">The League works the same whichever you pick.</p></div>`;
+}
 async function signOut() {
-  await act(async () => { await api("/api/auth/logout", {}); try { posthog.reset(); } catch (e) {} identified = null; toast("Signed out"); await refresh(); });
+  stopAnalytics();
+  await act(async () => {
+    await api("/api/auth/logout", {});
+    if (analytics && asksFirst()) return location.reload(); // a client brand's player who said yes: the script goes with the page
+    try { posthog.reset(); } catch (e) {} identified = null; toast("Signed out"); await refresh(); analyticsStopped = false;
+  });
 }
 async function editName() {
   const n = prompt("Your name on leaderboards:", D.me.name); if (!n) return;
@@ -560,7 +672,7 @@ async function redeem(itemId) {
 // out the answer counts as wrong. The server sends the questions answered so far and the one on screen (QZ.questions),
 // never the ones after it (B1-3): each next question comes from /api/quiz/next when it is shown. QZ.total = how many.
 let QZ = null, quizLoading = null; // quizLoading: the start in progress (✕ while loading cancels showing it)
-function quizModal(html) { $("quizcard").innerHTML = html; $("quizmodal").style.display = "flex"; }
+function quizModal(html) { asking = null; $("quizcard").innerHTML = html; $("quizmodal").style.display = "flex"; }
 function closeQuiz() { quizLoading = null; checkOpen = ""; if (QZ) { clearInterval(QZ.tick); clearTimeout(QZ.timer); } $("quizmodal").style.display = "none"; QZ = null; liveWaiting = false; refresh(); }
 async function startQuiz(id) {
   const c = C(id);
@@ -679,7 +791,7 @@ function boardTable(rows, live = true) {
     + (hasDemo ? '<p class="mut" style="font-size:12px;margin:8px 0 0">Players need at least 1 point to get a rank. Demo players show sample scores. They have no rank and never win prizes: prizes go to real players by rank. On equal points, whoever got there first ranks higher.</p>' : "");
 }
 function scoringRows(c) {
-  const rows = Object.entries(D.actions).filter(([k]) => (c.scoring[k] || 0) > 0);
+  const rows = Object.entries(D.actions).filter(([k]) => (c.scoring[k] || 0) > 0 && !(k === "streak" && D.brand.hasStreak === false));
   if (!rows.length) return '<p class="mut">This contest has no point rules yet.</p>';
   return rows.map(([k, label]) => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><span class="mut">${esc(label)}${k.startsWith("quiz") ? "" : k === "streak" ? ' <span class="pill">Open the app daily</span>' : ' <span class="pill">Rewards Shop → Earn</span>'}</span><span class="price">+${c.scoring[k]}</span></div>`).join("")
     + (c.quiz.enabled ? `<div class="row" style="padding:8px 0"><span class="mut">Quiz plays per player</span><span class="price">${c.quiz.maxPlays} max</span></div>` : "")
@@ -791,13 +903,13 @@ function render() {
   const board = (k, title, unit, hint) => `<div class="card"><b>${title}</b><br><small class="mut">${hint}</small>${(G[k] || []).length || G.mine?.[k] ? `<table>${(G[k] || []).map((r, i) => `<tr class="${r.you ? "you" : ""}"><td>${["🥇", "🥈", "🥉"][i] || i + 1}</td><td>${esc(r.name)}${r.you ? " (You)" : ""}</td><td class="price">${unit === " days" ? days(r.value) : fmt(r.value) + unit}</td></tr>`).join("")}${mineRow(k, unit)}</table>` : '<p class="mut">No data yet</p>'}</div>`;
   $("generalboards").innerHTML = board("mostPoints", "🏅 Most contest points", " pts", "All points earned in this brand's contests")
     + board("rewards", "🪙 Rewards leaderboard", " coins", "Coins won from contest prizes")
-    + board("longestStreak", "🔥 Longest login streak", " days", "Open the app on back-to-back days")
+    + (D.brand.hasStreak === false ? "" : board("longestStreak", "🔥 Longest login streak", " days", "Open the app on back-to-back days"))
     + board("mostQuizPlays", "🧠 Most quiz plays", "", "Quiz plays in this brand's contests")
     + list("✍️ Most-reviewed products", G.mostReviewedProducts, "") + list("⭐ Top-rated products", G.topRatedProducts, "★");
 
   // Streak card on the Contests screen
   const st = me?.streak;
-  $("streakcard").innerHTML = me ? `<div class="card"><div class="row"><span>🔥 <b>Day ${st?.day || 0}</b> login streak <small class="mut">· best ${days(st?.best || 0)}</small></span>
+  $("streakcard").innerHTML = me && D.brand.hasStreak !== false ? `<div class="card"><div class="row"><span>🔥 <b>Day ${st?.day || 0}</b> login streak <small class="mut">· best ${days(st?.best || 0)}</small></span>
     <span class="mut" style="font-size:13px">${[1, 2, 3, 4, 5, 6, 7].map((d) => `<span class="pill" style="${d <= (st?.day || 0) ? "background:var(--acc);color:var(--acc-txt)" : ""}">D${d}${{ 1: " +5", 3: " +10", 5: " +15", 7: " +25" }[d] || ""}</span>`).join(" ")}</span></div>
     <small class="mut">Open the app every day. Days 1, 3, 5 and 7 add bonus points in each joined contest that scores streaks (values shown for a contest with streak = 5).</small></div>` : "";
 
@@ -877,7 +989,7 @@ function renderProfile() {
     ${k("🪙 Coins", fmt(me.coins), `<a href="#" onclick="go('wallet');return false">wallet →</a>`)}
     ${k("⭐ Points earned", fmt(st.pointsEarned), "all contests")}
     ${k("🏅 Live contests", `${live.length}/${D.maxActiveContests}`, `${st.contestsJoined} joined in all`)}
-    ${k("🔥 Login streak", `Day ${me.streak?.day || 0}`, `best ${me.streak?.best || 0}`)}
+    ${D.brand.hasStreak === false ? "" : k("🔥 Login streak", `Day ${me.streak?.day || 0}`, `best ${me.streak?.best || 0}`)}
     ${k("🎟️ Coupons", activeCoupons, `<a href="#" onclick="go('coupons');return false">${me.coupons.length} in all →</a>`)}
     ${D.brand.hasAds === false ? "" : k("📺 Ads today", `${me.adsLeftToday} left`, "of 5 a day")}
   </div>
@@ -890,6 +1002,7 @@ function renderProfile() {
       ${D.brand.pilotSafe ? "" : `<tr><td>🛒 Coupon purchases</td><td><b>${fmt(st.purchases)}</b></td></tr>`}<tr><td>📺 Ads watched</td><td><b>${fmt(st.adsWatched || 0)}</b></td></tr>
       <tr><td>🏆 Coins won in prizes</td><td><b>${fmt(st.prizeCoins ?? Math.max(0, (st.coinsEarned || 0) - 500))}</b></td></tr></table></div>
   </div>
+  ${choicesCard()}
   <div class="card"><h2 style="margin-top:0">🕹️ Game history</h2>${PH == null ? '<p class="mut">Loading…</p>' : PH === "error" ? '<p class="mut">Your history can\'t be loaded right now. Your points and coins are safe.</p>' : PH.length ? `<ul class="tl">${PH.map((h) => `<li><span class="ic">${h.icon}</span><span class="tx">${esc(h.text)}${h.contest && h.type === "points" ? ` <span class="mut">in ${esc(h.contest)}</span>` : ""}<small>${agoText(h.t)}</small></span>${h.points ? `<span class="amt up">+${fmt(h.points)} pts</span>` : h.coins ? `<span class="amt ${h.coins > 0 ? "up" : "down"}">${h.coins > 0 ? "+" : "−"}${fmt(Math.abs(h.coins))} 🪙</span>` : ""}</li>`).join("")}</ul>` : '<p class="mut">Nothing yet. Join a contest and play!</p>'}</div>`;
 }
 
@@ -1041,8 +1154,8 @@ function closeAd() { if (AD?.timer) clearInterval(AD.timer); AD = null; $("admod
 // ---------- Help pages: How to Play, Game modes, About (Build 5) ----------
 // Numbers come from the live contests, so the pages always match what the brand admin set.
 const MODES = {
-  league: { icon: "🏆", name: "Season League", short: "The main event. Earn points with product actions, and with the quiz where a contest has one.", how: "Free to join. Reviews, ratings, referrals, purchases, the AI quiz and your daily streak all score.",
-    safeHow: "Free to join. Each contest says which of these score: reviews, ratings, the AI quiz, ads and your daily streak." },
+  league: { icon: "🏆", name: "Season League", short: "The main event. Earn points with product actions, and with the quiz where a contest has one.", how: (streak) => `Free to join. Reviews, ratings, referrals, purchases${streak ? ", the AI quiz and your daily streak" : " and the AI quiz"} all score.`,
+    safeHow: (streak) => `Free to join. Each contest says which of these score: reviews, ratings, the AI quiz${streak ? ", ads and your daily streak" : " and ads"}.` },
   trivia: { icon: "🧠", name: "Trivia Cup", short: "Quiz only. Your quiz answers are the only thing that scores.", how: "Free to join. Play the AI quiz up to the contest's play limit; shop actions don't count here." },
   sprint: { paid: true, icon: "⚡", name: "Sprint", short: "Short and competitive, with a coin entry fee and bigger prizes.", how: "Pay the entry fee in coins. A few days long; usually shop actions only, no quiz." },
   vip: { paid: true, icon: "💎", name: "VIP Cup", short: "Invite only: needs a VIP pass from the Rewards Shop.", how: "Buy a VIP Contest Entry Pass with coins, then enter. Harder quiz, bigger prizes." },
@@ -1061,9 +1174,10 @@ function renderHelp() {
   // Pilot-safe brands: no purchase, referral or photo points, no paid entry, no games, so none of this text names them.
   const safe = D.brand.pilotSafe, pd = D.brand.privateDemo, ads = D.brand.hasAds !== false;
   const asks = !D.brand.demo && !pd; // client brands ask for age and place once
+  const streak = D.brand.hasStreak !== false; // a client brand whose live contests give no points for it: nothing here mentions it
   const where = { review: "Rewards Shop → Earn", photo: "Rewards Shop → Earn", rating: "Rewards Shop → Earn", referral: "Rewards Shop → Earn", purchase: "Rewards Shop → Earn", ad: "Rewards Shop → Earn → Watch an ad", quiz_correct: "Contest → Play quiz", quiz_perfect: "Contest → Play quiz", streak: "Just open the app each day" };
   const scoreTable = `<div class="tw"><table><tr><th>Action</th><th>Where</th>${live.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr>
-    ${Object.entries(D.actions).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
+    ${Object.entries(D.actions).filter(([k]) => k !== "streak" || streak).map(([k, label]) => `<tr><td>${esc(label)}</td><td class="mut">${where[k] || ""}</td>${live.map((c) => `<td class="${c.scoring[k] ? "price" : "mut"}">${c.scoring[k] ? "+" + c.scoring[k] : "—"}</td>`).join("")}</tr>`).join("")}</table></div>`;
   const quizC = live.filter((c) => c.quiz.enabled);
   // Real names and numbers for the wireframes, so the drawings match what the player will see.
   const c0 = live[0], c1 = live[1], q0 = quizC[0], p0 = D.products[0];
@@ -1132,7 +1246,7 @@ function renderHelp() {
     <li><b>Fair play:</b> you won't see the same question twice in a contest, the answers are checked on the server, and quiz points count only in the contest you played in.</li>
   </ol><p class="note">Questions are written by AI (Claude) using ${pd ? `facts Credexon collected about ${brand} from public pages` : `only the facts ${brand} provides about itself and its products`}, plus well-known industry and general facts.</p></div>
 
-  <div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. A new day starts at midnight in the brand's time zone (${esc(D.brand.timeZone)}). Joined a contest later in the day? It still gets today's bonus.</p></div>
+  ${!streak ? "" : `<div class="card"><h2 style="margin-top:0">🔥 Daily login streak</h2><p class="mut" style="margin-top:0">Open the app on back-to-back days. Days 1, 3, 5 and 7 add bonus points to each joined contest that scores streaks: Day 1 = the contest's streak value, Day 3 ×2, Day 5 ×3, Day 7 ×5 (5 → 5, 10, 15, 25). Miss a day and it starts again at Day 1. A new day starts at midnight in the brand's time zone (${esc(D.brand.timeZone)}). Joined a contest later in the day? It still gets today's bonus.</p></div>`}
 
   ${!ads ? "" : `<div class="card"><h2 style="margin-top:0">📺 Sponsored ads</h2><p class="mut" style="margin-top:0">In <b>Rewards Shop → Earn</b>, tap <b>Watch</b>, press play and watch the short ad to the end (5–30 seconds), then claim your points. Contests that score ads: ${live.filter((c) => (c.scoring.ad || 0) > 0).map((c) => `${esc(c.name)} +${c.scoring.ad}`).join(", ") || "none right now"}. Up to 5 ads a day. Ads come from ${brand}${safe ? "" : " or its ad partners"}; tapping the ad's link is optional.</p></div>`}
 
@@ -1160,7 +1274,7 @@ function renderHelp() {
     <details><summary>I did an action but got no points. Why?</summary><p>You need to have joined a live contest that scores that action (see "How you score" above). Reviews also need 30+ words, and each product can be reviewed${safe ? "" : ", photographed"} and rated once.</p></details>
     <details><summary>How long does a contest last?</summary><p>The brand sets it: from a few days${safe ? "" : " (Sprints)"} to several weeks${safe ? "" : " (Season Leagues)"}. Each contest card shows the time left; Game modes shows the end date.</p></details>
     <details><summary>Can I lose coins?</summary><p>Only by spending them: on rewards${safe ? "" : ", a VIP pass or a Sprint entry fee"}. Points never turn into coins directly; prizes do.</p></details>
-    <details><summary>Is my email shown to other players?</summary><p>No. Leaderboards show only your display name, which you can change with "Edit name".${asks ? ` ${brand} can see your email.` : ""}</p></details>
+    <details><summary>Is my email shown to other players?</summary><p>No. Leaderboards show only your display name, which you can change with "Edit name".${asks ? ` ${brand} can see your email. It sends you marketing only if you said yes, which you can change in My Profile.` : ""}</p></details>
   </div>`;
 
   $("modesbody").innerHTML = `<div class="grid">${Object.entries(MODES).filter(([, m]) => !safe || !m.paid).map(([k, m]) => { const cs = live.filter((c) => modeOf(c) === k);
@@ -1170,12 +1284,12 @@ function renderHelp() {
     const mini = ex ? `<div class="mini"><div class="row"><span class="wtag">${esc(entryText(ex))}</span><span>⏳ ${timeLeft(ex)} left</span></div>
       <div style="margin-top:6px">Scores: <span class="icons">${scores.map((k) => `<span title="${esc(D.actions[k] || k)}">${ICON[k]}</span>`).join("") || "—"}</span></div>
       <div>🏆 ${ex.prizes.slice(0, 3).map((p, i) => { const from = i ? ex.prizes[i - 1].upTo + 1 : 1; return `${from === p.upTo ? `#${from}` : `#${from}–${p.upTo}`}: ${prizeText(p)}`; }).join(" · ")}</div></div>` : "";
-    return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${safe && m.safeHow || m.how}</p>${mini}
+    return `<div class="card"><div class="big">${m.icon}</div><h2 style="margin:6px 0">${m.name}</h2><p style="margin:0 0 8px">${m.short}</p><p class="mut" style="margin:0 0 10px;font-size:13px">${[safe && m.safeHow || m.how].map((x) => (typeof x === "function" ? x(streak) : x))}</p>${mini}
       ${cs.length ? cs.map((c) => `<div class="act"><b>${esc(c.name)}</b><div class="note">Entry: ${entryText(c)} · ${timeLeft(c)} left · ends ${endDate(c)} · 1st prize ${prizeText(c.prizes[0])}${c.quiz.enabled ? ` · quiz: ${c.quiz.questions} questions × ${c.quiz.maxPlays} plays` : ""}</div><button class="btn ghost sm" onclick="openC('${c.id}')">Open</button></div>`).join("") : '<p class="note">No live contest in this mode right now.</p>'}</div>`; }).join("")}</div>
-   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"}${ads ? " · 📺 sponsored ad" : ""} · 🔥 daily streak</p><div class="steps">
+   <div class="card"><h2 style="margin-top:0">Ways to play inside every mode</h2><p class="mut" style="margin-top:0">Icon key: 🧠 quiz · ✍️ text review${safe ? "" : " · 📷 photo review"} · ⭐ star rating${safe ? "" : " · 👥 referral · 🛒 coupon purchase"}${ads ? " · 📺 sponsored ad" : ""}${streak ? " · 🔥 daily streak" : ""}</p><div class="steps">
     <div class="step"><b>🧠 AI trivia quiz</b><p>AI-written questions, never the same one twice in a contest: the brand, its industry and, in some contests, general knowledge.</p></div>
     <div class="step"><b>⭐ Product actions</b><p>${safe ? "Reviews and ratings" : "Reviews, photos, ratings, referrals and purchases"} in the Rewards Shop.</p></div>
-    <div class="step"><b>🔥 Daily streak</b><p>Bonus points on days 1, 3, 5 and 7 for showing up.</p></div>
+    ${streak ? '<div class="step"><b>🔥 Daily streak</b><p>Bonus points on days 1, 3, 5 and 7 for showing up.</p></div>' : ""}
     ${ads ? '<div class="step"><b>📺 Sponsored ads</b><p>Watch a short ad to the end for points in contests that score ads (up to 5 a day).</p></div>' : ""}
     <div class="step"><b>🔜 Coming next</b><p>More game types are on the roadmap. Not live yet.</p></div>
    </div></div>`;
@@ -1197,7 +1311,7 @@ function renderHelp() {
     <div class="card"><h2 style="margin-top:0">For brands</h2><p class="mut" style="margin:0">A plug-in for the store: launch contests from an admin panel, choose the scoring, prizes, length and quiz topics, and see who's engaging. Brand questions are written only from the brand's own facts and catalog.</p></div>
   </div>
   <div class="card"><h2 style="margin-top:0">${demo || D.brand.privateDemo ? "About this demo" : "About this League"}</h2><p class="mut" style="margin-top:0">${leagueInfo} "Demo" players on leaderboards are sample scores.</p>
-    <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). ${D.brand.privateDemo ? "" : "The app uses PostHog analytics (page views, clicks and session recordings) to improve the game. "}Your email is never shown to other players.</p>
+    <p class="mut">${demo ? "Built as a class project (Building with AI, Fall 2026). " : ""}Quiz questions are written by Claude (Anthropic). ${D.brand.privateDemo ? "" : asks ? "PostHog analytics (pages, clicks and how players play) are used only for players who said yes. " : "The app uses PostHog analytics (page views, clicks and session recordings) to improve the game. "}Your email is never shown to other players.</p>
     ${demo ? '<p><a href="https://building-with-ai-f26.github.io/yg1821-gamifiedecomm/" target="_blank" rel="noopener" style="color:var(--gold)">Product page and build log →</a></p>' : ""}
     <p class="mut" style="font-size:13px"><a href="/rules" target="_blank" rel="noopener" style="color:var(--gold)">Contest rules</a> · <a href="/terms" target="_blank" rel="noopener" style="color:var(--gold)">Terms</a> · <a href="/privacy" target="_blank" rel="noopener" style="color:var(--gold)">Privacy</a> (drafts). Coins have no cash value; no purchase necessary.</p></div>`;
 }
@@ -1206,12 +1320,13 @@ function renderNewHere() {
   $("newhere").innerHTML = seen ? "" : `<div class="banner row"><span>👋 <b>New here?</b> See how contests, points, coins and the trivia quiz work in 2 minutes.</span><span style="white-space:nowrap"><button class="btn sm" style="margin:0" onclick="go('howto')">How to Play</button> <button class="btn ghost sm" style="margin:0" onclick="try{localStorage.setItem('crx_seen_howto','1')}catch(e){};renderNewHere()">✕</button></span></div>`;
 }
 
-// Links into a screen: #games (the Games screen) and #contest=<id> (Batch 5d: Play on a contest in the store's widget).
+// Links into a screen: #games (the Games screen), #profile (My Profile) and #contest=<id> (Batch 5d: Play on a contest in the store's widget).
 // A contest opens only if it is one of this brand's (D.contests holds only this brand's); anything else shows the
 // contest list. Also on hashchange, when a popup the widget reuses is sent to another contest (never over a quiz).
 function openFromHash() {
   if (QZ || GM || AD) return; // never over an open quiz, game or ad
   if (location.hash === "#games") { if (D.games?.length) go("games"); return; }
+  if (location.hash === "#profile") { history.replaceState(null, "", location.pathname + location.search); return go("profile"); }
   const id = (/^#contest=([A-Za-z0-9_-]{1,64})$/.exec(location.hash) || [])[1];
   if (id && C(id)) openC(id);
 }
@@ -1220,7 +1335,7 @@ refresh().then(() => {
   openFromHash();
   // Arrived signed in (e.g. from the store) without the check: ask now, once per tab.
   let later = false; try { later = sessionStorage.getItem("crx_check_later") === "1"; } catch (e) {}
-  if (D.check?.status === "needed" && !D.me && !later) checkForm();
+  if (D.check?.status === "needed" && !D.me && !later) checkForm(); else if (!QZ) askChoice();
 }).catch((e) => /League not found/.test(e.message)
   ? (document.querySelector("main").innerHTML = `<div class="card" style="max-width:460px;margin:60px auto;text-align:center"><h1>League not found</h1><p class="mut">There's no League at this address. Check the link, or ask the store for it.</p></div>`)
   : toast("Can't reach the server: " + e.message, true));

@@ -475,6 +475,7 @@ const EVENT_TEXT = {
   game_played: (e) => `${e.user} played ${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} (${e.cost} coins): ${e.kind === "coins" ? `won ${e.coins} coin${e.coins === 1 ? "" : "s"}` : e.kind === "coupon" ? `won ${e.prize}` : "try again"}`,
   game_settings: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} settings saved (${e.on ? "on" : "off"})`, codes_added: (e) => `${e.count} discount codes added to "${e.pool}"${e.removed ? `, ${e.removed} unused ones removed` : ""}${e.sent ? `; ${e.sent} waiting winner${e.sent === 1 ? "" : "s"} got theirs` : ""}`,
   game_added: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} added to the brand's games`, game_removed: (e) => `${e.game === "spin" ? "Spin Wheel" : "Scratch Card"} removed from the brand's games`,
+  marketing_choice: (e) => `${e.user} ${e.marketingConsent ? "said yes to" : "no longer wants"} marketing emails`,
   coupon_used: (e) => `Coupon ${e.code} marked used`, coupon_issued: (e) => `Coupon ${e.code} set back to issued`,
 };
 const cname = (id) => (O.contests.find((c) => c.id === id) || {}).name || id;
@@ -549,6 +550,13 @@ function toCsv(rows) {
 function reviewsCsv(reviews) {
   return toCsv([["Product", "Review", "Date (UTC)", "Reviewer received contest points"],
     ...reviews.map((r) => [r.productName, r.text, new Date(r.createdAt).toISOString(), r.earnedPoints ? "Yes" : "No"])]);
+}
+function marketingCsv(users) {
+  return toCsv([["Name", "Email", "Said yes to marketing emails (UTC)"], ...users.filter((u) => u.marketingSince).map((u) => [u.name, u.email, new Date(u.marketingSince).toISOString()])]);
+}
+// Asked anew at every tap: someone may have said No since this page was opened. If that fails, no old list is given.
+async function exportMarketing() {
+  try { O.users = (await api("/api/admin/overview")).users; render(); downloadCsv(marketingCsv(O.users), "marketing-list"); } catch (e) { toast(e.message, true); }
 }
 function exportReviews(reviews) { downloadCsv(reviewsCsv(reviews), "reviews"); }
 function downloadCsv(csv, name) {
@@ -658,7 +666,9 @@ function render() {
   $("itemform").innerHTML = editingItem ? itemForm(editingItem) : "";
 
   // Players
-  $("playertable").innerHTML = O.users.length ? `<table><tr><th>Player</th><th>Email</th><th>Coins</th><th>Contests</th><th>Points</th><th>Quiz plays</th><th>Quiz correct</th><th>Reviews</th><th>Ratings</th><th>Referrals</th><th>Purchases</th><th>Coins spent</th></tr>${O.users.map((u) => `<tr><td><b>${esc(u.name)}</b><br><small class="mut">joined ${ago(u.joinedAt)} · last active ${ago(u.lastSeen)}</small></td><td><small>${esc(u.email)}</small></td><td class="price">${fmt(u.coins)}</td><td>${u.contests}</td><td>${fmt(u.pointsEarned)}</td><td>${u.quizPlays}</td><td>${u.quizCorrect}</td><td>${u.reviews}</td><td>${u.ratings}</td><td>${u.referrals}</td><td>${u.purchases}</td><td>${fmt(u.coinsSpent)}</td></tr>`).join("")}</table>` : '<p class="mut">No players yet.</p>';
+  // Client brands: who said yes to the brand's marketing emails (demo brands don't ask).
+  const asked = !O.brand.demo && !O.brand.privateDemo, said = asked ? O.users.filter((u) => u.marketingSince) : [];
+  $("playertable").innerHTML = O.users.length ? `${asked ? `<div class="row" style="margin-bottom:10px"><span class="mut">Send marketing emails only to players marked Yes. They can change their mind, so download the list again before each send.</span><button class="btn ghost sm" onclick="exportMarketing()"${said.length ? "" : " disabled"}>Download marketing list (${fmt(said.length)})</button></div>` : ""}<table><tr><th>Player</th><th>Email</th>${asked ? "<th>Marketing emails</th>" : ""}<th>Coins</th><th>Contests</th><th>Points</th><th>Quiz plays</th><th>Quiz correct</th><th>Reviews</th><th>Ratings</th><th>Referrals</th><th>Purchases</th><th>Coins spent</th></tr>${O.users.map((u) => `<tr><td><b>${esc(u.name)}</b><br><small class="mut">joined ${ago(u.joinedAt)} · last active ${ago(u.lastSeen)}</small></td><td><small>${esc(u.email)}</small></td>${asked ? `<td>${u.marketingSince ? '<span class="pill live">Yes</span>' : '<span class="mut">No</span>'}</td>` : ""}<td class="price">${fmt(u.coins)}</td><td>${u.contests}</td><td>${fmt(u.pointsEarned)}</td><td>${u.quizPlays}</td><td>${u.quizCorrect}</td><td>${u.reviews}</td><td>${u.ratings}</td><td>${u.referrals}</td><td>${u.purchases}</td><td>${fmt(u.coinsSpent)}</td></tr>`).join("")}</table>` : '<p class="mut">No players yet.</p>';
 
   // Brand profile + products
   $("brandfacts").innerHTML = `<b>${esc(O.brand.name)}</b> <span class="pill">${esc(O.brand.industry)}</span><ul>${O.brand.facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>`;
@@ -734,7 +744,8 @@ function contestForm(c) {
     <div class="grid">${pointFields(true)}</div>
     <p class="mut" style="margin:10px 0 0">Set points per action. Enter 0 to turn off points. Changes apply to future submissions only.${O.brand.pilotSafe ? " Photo reviews are off in pilot-safe mode." : ""}</p>
    </fieldset>
-   <fieldset><legend>Other points (0 = off)</legend><div class="grid">${pointFields(false)}</div></fieldset>
+   <fieldset><legend>Other points (0 = off)</legend><div class="grid">${pointFields(false)}</div>
+    ${O.brand.demo || O.brand.privateDemo ? "" : `<p class="mut" style="margin:10px 0 0">Login streak: with 0 in every live contest, players don't see it at all.</p>`}</fieldset>
    <fieldset><legend>AI quiz</legend><div class="grid">
     <label><input id="f-q-on" type="checkbox" ${c.quiz.enabled ? "checked" : ""}>Quiz enabled</label>
     <label>Topic<select id="f-q-topic">${Object.entries(O.topics).map(([k, v]) => `<option value="${k}" ${c.quiz.topic === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>

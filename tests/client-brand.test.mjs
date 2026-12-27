@@ -6,7 +6,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import http from "node:http";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { hashPassword } from "../lib/auth.js";
 import { readFileDb } from "../lib/store.js";
 import { COUNTRIES, ageOn, readPlace, placeName, isOpen, excludableName, minAge } from "../lib/places.js";
@@ -19,8 +20,10 @@ const PORT = 4400 + Math.floor(Math.random() * 90), BASE = `http://127.0.0.1:${P
 const ADMIN = "admin@test.local", PW = "test-only-password-123";
 let server, errors = "";
 
-function start() {
-  server = spawn(process.execPath, ["server.js"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: {
+function start({ preload = "" } = {}) {
+  const args = ["server.js"];
+  if (preload) { const f = path.join(DIR, "preload.mjs"); fs.writeFileSync(f, preload); args.unshift("--import", pathToFileURL(f).href); }
+  server = spawn(process.execPath, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: {
     ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DB_FILE, NODE_ENV: "test", APP_URL: BASE, DATABASE_URL: "", ANTHROPIC_API_KEY: "", BREVO_API_KEY: "",
     ADMIN_EMAILS: ADMIN, SUPER_ADMIN_EMAILS: ADMIN, ADMIN_PASSWORD_HASH: hashPassword(PW), STORE_VERIFY: "1", BOARD_REFRESH_MS: "0" } });
   server.stderr.on("data", (d) => { errors += d; });
@@ -128,7 +131,7 @@ test("check: nothing opens at a client brand before it (no wallet, coins or even
   // Kept: that they passed, and the place. Not the birth date, anywhere.
   const k = (await savedUser("gate@test.local")).checks[B];
   assert.deepEqual([k.ok, k.country, k.region], [true, "US", "US-PA"]);
-  assert.deepEqual(Object.keys(k).sort(), ["at", "country", "ok", "placeAt", "region"]);
+  assert.deepEqual(Object.keys(k).sort(), ["at", "country", "ok", "placeAt", "region", "under18"]);
   const files = fs.readdirSync(DIR).map((f) => fs.readFileSync(path.join(DIR, f), "utf8")).join("\n");
   assert.ok(!files.includes("1990-05-04"), "the birth date is never written down");
   // The place stays private: not in what other players, the brand's events or its player look-up get.
@@ -361,4 +364,331 @@ test("winner list: contests that ended before it existed are listed, and nothing
 });
 test("pages: no theme colour is defined as itself (it is then empty: lost borders and field edges, Dec 8 to 26)", () => {
   for (const f of fs.readdirSync(path.join(ROOT, "app")).filter((x) => x.endsWith(".html"))) assert.equal(fs.readFileSync(path.join(ROOT, "app", f), "utf8").match(/(--[\w-]+):\s*var\(\1\)/), null, f);
+});
+
+// ---------- Marketing emails, analytics and the under-18 note (Dec 27) ----------
+const choose = (cookie, brand, body) => call("/api/me/choices", body, cookie, brand);
+const choicesAt = async (cookie, brand) => (await state(cookie, brand)).me.choices;
+const adminPlayer = async (brand, email) => ok(await call("/api/admin/overview", null, admin, brand)).users.find((u) => u.email === email);
+
+test("choices: asked at client brands only, nothing is yes by itself, and the brand hears only about its marketing", async () => {
+  const A = await brandOf("Choice A"), B = await brandOf("Choice B"), key = await keyOf(A), p = await player("choice@test.local"), email = "choice@test.local";
+  const demo = await state(p, "apple");
+  assert.equal(demo.me.choices, undefined, "demo brands don't ask"); assert.equal((await choose(p, "apple", { marketing: true })).status, 400);
+  assert.equal((await choose(null, A, { marketing: true })).status, 401);
+  assert.equal((await choose(p, A, { marketing: true })).status, 403, "not before the age check");
+  ok(await check(p, A)); ok(await check(p, B));
+  assert.deepEqual(await choicesAt(p, A), { marketing: null, analytics: null });
+  const seen = async () => { const x = ok(await v1(key, `/brand/players?email=${email}`)); return x.marketingConsent; };
+  const told = async () => ok(await v1(key, "/brand/events")).events.filter((e) => e.type === "player.marketing").map((e) => e.data.marketingConsent);
+  assert.equal(await seen(), false); assert.equal((await adminPlayer(A, email)).marketingSince, null);
+
+  // Only a plain yes or no, one question at a time.
+  for (const bad of [{}, { marketing: "yes" }, { marketing: 1 }, { marketing: null }, { marketing: true, analytics: true }, { under18: false }, { constructor: true }]) assert.equal((await choose(p, A, bad)).status, 400, JSON.stringify(bad));
+  assert.deepEqual(await choicesAt(p, A), { marketing: null, analytics: null });
+
+  ok(await choose(p, A, { marketing: false }));
+  assert.deepEqual(await told(), [], "a first No changes nothing for the brand");
+  assert.deepEqual(ok(await choose(p, A, { marketing: true })).me.choices, { marketing: true, analytics: null });
+  assert.equal(await seen(), true); assert.ok((await adminPlayer(A, email)).marketingSince > Date.now() - 60_000);
+  assert.deepEqual(await choicesAt(p, B), { marketing: null, analytics: null }, "each brand asks for itself");
+  ok(await choose(p, A, { marketing: true })); ok(await choose(p, A, { analytics: true }));
+  assert.deepEqual(await told(), [true], "the same answer again isn't news, and analytics is never the brand's business");
+  const brandSees = JSON.stringify([ok(await v1(key, "/brand/events")), ok(await v1(key, `/brand/players?email=${email}`)), ok(await call("/api/admin/overview", null, admin, A)), ok(await call("/api/admin/winners", null, admin, A)), await state(null, A)]);
+  assert.ok(!/analytics|under18/i.test(brandSees), "neither the analytics answer nor the under-18 note");
+
+  // Taking a yes back works even while the brand is paused.
+  ok(await call("/api/super/brand/pause", { brandId: A, id: A, paused: true, reason: "test" }, admin));
+  assert.equal((await state(p, A)).brand.paused, true);
+  ok(await choose(p, A, { marketing: false })); ok(await choose(p, A, { analytics: false }));
+  assert.deepEqual(await choicesAt(p, A), { marketing: false, analytics: false });
+  assert.equal(await seen(), false); assert.deepEqual(await told(), [true, false]);
+  const k = (await savedUser(email)).checks[A];
+  assert.deepEqual([k.marketing.yes, k.analytics.yes, k.marketing.via], [false, false, "email"]);
+});
+test("choices: the brand's store session has its own limit, so it can't block a player's No or count what they were asked", async () => {
+  const B = await brandOf("Limit Co"), key = await keyOf(B), left = {};
+  for (const [name, age] of [["teen", 15], ["adult", 35]]) {
+    const email = `limit-${name}@test.local`, p = await player(email); ok(await check(p, B, { birthDate: yearsAgo(age), country: "IN", region: "IN-MH" }));
+    ok(await choose(p, B, { marketing: true })); if (name === "adult") ok(await choose(p, B, { analytics: false }));
+    const link = new URL(ok(await v1(key, "/brand/shoppers/token", { email })).url), store = (await call("/api/auth/verify", { token: link.searchParams.get("token") })).cookie;
+    for (left[name] = 0; left[name] < 40 && (await choose(store, B, {})).status === 400;) left[name]++;
+    ok(await choose(p, B, { marketing: false })); assert.equal(ok(await v1(key, `/brand/players?email=${email}`)).marketingConsent, false, "their No gets through");
+  }
+  assert.deepEqual(left, { teen: 30, adult: 30 });
+});
+test("choices: a store session, which the brand can open itself, never gets the analytics answer or a hint of who is under 18; a yes given there is marked", async () => {
+  const B = await brandOf("Peek Co"), key = await keyOf(B), IN = { country: "IN", region: "IN-MH" };
+  const storeSession = async (email) => (await call("/api/auth/verify", { token: new URL(ok(await v1(key, "/brand/shoppers/token", { email })).url).searchParams.get("token") })).cookie;
+  const seen = {}, cup = (await contest(B, "Peek cup"), (await state(null, B)).contests[0].id);
+  for (const [name, answers] of Object.entries({ teen: { birthDate: yearsAgo(15), ...IN }, unasked: { birthDate: yearsAgo(35), ...IN }, adult: { birthDate: yearsAgo(35), ...IN } })) {
+    const email = `peek-${name}@test.local`, p = await player(email); ok(await check(p, B, answers));
+    ok(await choose(p, B, { marketing: false })); if (name === "adult") ok(await choose(p, B, { analytics: true }));
+    const store = await storeSession(email), yes = await choose(store, B, { analytics: true }), no = await choose(store, B, { analytics: false });
+    seen[name] = [await choicesAt(store, B), yes.status, yes.data, no.status, no.data];
+    // Every answer that carries the player, whatever its shape: the first join, the same join again, a name, a rating, the check once more.
+    for (const [path, body] of [["join", { contestId: cup }], ["join", { contestId: cup }], ["profile", { name: `Peek ${name}` }], ["checkin", {}], ["action", { type: "rating", productId: "p1", stars: 5 }], ["me/eligibility", IN], ["me/choices", { marketing: false }], ["state"], ["me/history"]]) {
+      const x = await call(`/api/${path}`, body, store, B), choices = x.data.choices || x.data.me?.choices;
+      assert.ok(!/analytics|under/i.test(JSON.stringify({ ...x.data, brand: null })), `${name}, ${path}`); seen[name].push([path, x.status, choices]);
+    }
+    assert.equal((await choicesAt(p, B)).analytics, { teen: undefined, unasked: null, adult: true }[name], "their own answer stands");
+    ok(await choose(store, B, { marketing: true }));
+    assert.equal((await savedUser(email)).checks[B].marketing.via, "store", "how the yes was given is kept");
+  }
+  assert.deepEqual(seen.teen, seen.adult, "the same answers for all three"); assert.deepEqual(seen.teen, seen.unasked);
+  assert.deepEqual(seen.teen.slice(5).filter(([, status]) => status === 200).length >= 7, true, JSON.stringify(seen.teen)); assert.deepEqual(seen.teen.slice(0, 2), [{ marketing: false }, 400]);
+  for (const [where, x] of [["events", await v1(key, "/brand/events")], ["admin", await call("/api/admin/overview", null, admin, B)]]) { const text = JSON.stringify(ok(x)); assert.match(text, /marketingConsent/, where); assert.ok(!text.includes('"via"'), `${where}: our own record, not the brand's`); }
+});
+test("choices: a webhook sent again later carries today's answer, and an old yes is never delivered after a No", async () => {
+  const B = await brandOf("Hook Co"), p = await player("hook@test.local"), got = [];
+  let down = true;
+  const srv = http.createServer((q, s) => { let b = ""; q.on("data", (d) => b += d).on("end", () => { const e = JSON.parse(b); got.push([e.type, e.data.marketingConsent, e.player?.marketingConsent, down ? 503 : 200]); s.writeHead(down ? 503 : 200); s.end(); }); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  await stop(); await start({ preload: "const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 60_000 ? 700 : ms, ...a);" }); // the first retry comes after 0.7 s, not a minute
+  try {
+    ok(await call("/api/admin/api/webhook", { url: `http://127.0.0.1:${srv.address().port}/hook` }, admin, B));
+    ok(await check(p, B)); ok(await choose(p, B, { marketing: true }));
+    await new Promise((r) => setTimeout(r, 200)); down = false;
+    ok(await choose(p, B, { marketing: false }));
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.deepEqual(got.filter(([t]) => t === "player.marketing"), [["player.marketing", true, true, 503], ["player.marketing", false, false, 200]], "the old yes isn't sent again");
+    assert.deepEqual(got.filter(([t]) => t === "player.registered").map((x) => x.slice(2)), [[false, 503], [false, 200]], "other events are");
+  } finally { srv.close(); await stop(); await start(); }
+});
+test("choices: a player later refused for their age stops getting marketing from every brand, and can't say yes again", async () => {
+  const A = await brandOf("Stop A"), B = await brandOf("Stop B"), key = await keyOf(A), p = await player("stop@test.local");
+  ok(await check(p, A)); ok(await choose(p, A, { marketing: true }));
+  assert.equal(ok(await check(p, B, { birthDate: yearsAgo(12) })).check.status, "refused");
+  assert.equal(ok(await v1(key, "/brand/players?email=stop@test.local")).marketingConsent, false);
+  assert.deepEqual(ok(await v1(key, "/brand/events")).events.filter((e) => e.type === "player.marketing").map((e) => e.data), [{ marketingConsent: true }, { marketingConsent: false }], "it reads like any other change");
+  assert.equal((await choose(p, A, { marketing: true })).status, 403);
+  assert.equal((await savedUser("stop@test.local")).checks[A].marketing.yes, false);
+});
+test("choices: a player whose place has closed can still take a yes back", async () => {
+  const B = await brandOf("Closed Choice"), p = await player("closed-choice@test.local");
+  ok(await check(p, B, { region: "US-VT" })); ok(await choose(p, B, { marketing: true }));
+  ok(await call("/api/super/places", { code: "US-VT", excluded: true, reason: "test" }, admin));
+  try { assert.equal((await state(p, B)).check.status, "closed"); assert.equal(ok(await choose(p, B, { marketing: false })).me.choices.marketing, false); }
+  finally { ok(await call("/api/super/places", { code: "US-VT", excluded: false, reason: "test" }, admin)); }
+});
+test("under 18: kept as yes or no, counted for staff only; in India the analytics question is never offered", async () => {
+  const B = await brandOf("Teen Co"), at = { country: "IN", region: "IN-MH" };
+  const born = (years, days = 0) => { const d = new Date(); d.setUTCFullYear(d.getUTCFullYear() - years); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+  const people = { "teen-us": { birthDate: born(17) }, "teen-in": { birthDate: born(15), ...at }, "adult-in": { birthDate: born(30), ...at }, "almost": { birthDate: born(18, 2) }, "just": { birthDate: born(18, -2) } };
+  const cookies = {};
+  for (const [name, answers] of Object.entries(people)) { cookies[name] = await player(`${name}@test.local`); const r = ok(await check(cookies[name], B, answers)); assert.equal(r.check, null, name); assert.ok(!/under/i.test(JSON.stringify(r)), "not even the player's own page is told"); }
+  const note = async (name) => (await savedUser(`${name}@test.local`)).checks[B].under18;
+  assert.deepEqual([await note("teen-us"), await note("teen-in"), await note("adult-in"), await note("almost"), await note("just")], [true, true, false, true, false]);
+  assert.deepEqual(ok(await call(`/api/super/brand?id=${B}`, null, admin)).under18, { total: 3, india: 1 });
+  assert.equal(ok(await call("/api/super/brand?id=apple", null, admin)).under18, null, "demo brands don't ask");
+
+  assert.deepEqual(await choicesAt(cookies["teen-us"], B), { marketing: null, analytics: null });
+  assert.deepEqual(await choicesAt(cookies["adult-in"], B), { marketing: null, analytics: null });
+  assert.deepEqual(await choicesAt(cookies["teen-in"], B), { marketing: null }, "no analytics question");
+  assert.equal((await choose(cookies["teen-in"], B, { analytics: true })).status, 400); ok(await choose(cookies["teen-in"], B, { analytics: false }));
+  assert.deepEqual(await choicesAt(cookies["teen-in"], B), { marketing: null });
+});
+test("under 18: a yes to analytics given in the US stops counting when the player moves to India; a check from before the note counts as under 18", async () => {
+  const B = await brandOf("Teen Move Co"), p = await player("mover@test.local"), old = await player("old-check@test.local");
+  ok(await check(p, B, { birthDate: yearsAgo(16) })); ok(await choose(p, B, { analytics: true })); ok(await check(old, B, { country: "IN", region: "IN-MH" }));
+  await stop();
+  const db = readFileDb(DB_FILE), row = (email) => Object.values(db.users).find((u) => u.email === email).checks[B];
+  row("mover@test.local").placeAt -= 40 * 86_400_000; delete row("old-check@test.local").under18; // moved long enough ago; from before the note
+  fs.writeFileSync(DB_FILE, JSON.stringify(db));
+  await start();
+  assert.deepEqual(await choicesAt(p, B), { marketing: null, analytics: true });
+  ok(await check(p, B, { country: "IN", region: "IN-MH" }));
+  assert.deepEqual(await choicesAt(p, B), { marketing: null });
+  // Saying it at one brand is enough: analytics is off for them everywhere.
+  const other = await brandOf("Teen Move Two"); ok(await check(p, other, { birthDate: yearsAgo(16) })); assert.deepEqual(await choicesAt(p, other), { marketing: null });
+  assert.deepEqual(await choicesAt(old, B), { marketing: null }); assert.equal(ok(await call(`/api/super/brand?id=${B}`, null, admin)).under18.total, 2);
+});
+
+test("login streak: hidden and not counted while no live contest gives points for it", async () => {
+  const B = await brandOf("Streak Co"), key = await keyOf(B), p = await player("streak@test.local");
+  ok(await check(p, B)); await contest(B, "No streak cup");
+  const checkins = async () => ok(await v1(key, "/brand/events")).events.filter((e) => e.type === "streak.checkin").length;
+  let s = await state(p, B); assert.equal(s.brand.hasStreak, false);
+  const r = ok(await call("/api/checkin", {}, p, B));
+  assert.deepEqual([r.already, r.off, r.credited], [true, true, []]); assert.equal(r.me.streak.last, null); assert.equal(await checkins(), 0);
+  await contest(B, "Streak cup", { scoring: { rating: 5, streak: 5 } });
+  s = await state(p, B); assert.equal(s.brand.hasStreak, true);
+  assert.equal(ok(await call("/api/checkin", {}, p, B)).day, 1); assert.equal(await checkins(), 1);
+  ok(await call("/api/admin/contest/end", { id: s.contests.find((c) => c.name === "Streak cup").id }, admin, B));
+  assert.equal((await state(p, B)).brand.hasStreak, false, "gone again when that contest ends");
+  const rows = (brand) => new Function("D", "esc", `${pageBlock("function scoringRows(c) {", "\n}\n")}\n}; return scoringRows;`)({ actions: { streak: "Daily login streak", rating: "Rating" }, brand, maxActiveContests: 5 }, String)({ scoring: { streak: 5, rating: 5 }, quiz: {} });
+  assert.ok(!/streak|daily/i.test(rows({ hasStreak: false }))); assert.ok(/Open the app daily/.test(rows({ hasStreak: true })) && /Open the app daily/.test(rows({})), "older servers don't send it");
+  // Demo brands keep theirs even with no contest that scores it.
+  for (const id of ["glowcart", "apple"]) assert.equal((await state(null, id)).brand.hasStreak, true, id);
+});
+
+// ---------- The player page: what it asks, and when analytics may start ----------
+const PAGE = fs.readFileSync(path.join(ROOT, "app/index.html"), "utf8");
+const pageBlock = (from, to) => { const i = PAGE.indexOf(from), j = PAGE.indexOf(to, i); assert.ok(i > 0 && j > i, from); return PAGE.slice(i, j); };
+// The page's own code for analytics, the two questions and refresh(), run with stand-ins for the browser, PostHog and the
+// server. server.me: what the server would answer now. hold: a promise every save and sign-out waits for.
+function playerPage({ D, gpc = false, hold = null, tabs = null, noChannel = false }) {
+  const calls = [], elements = {}, $ = (id) => (elements[id] ??= { focus() {}, style: {} }), shown = { get html() { return $("quizcard").innerHTML || ""; }, reloads: 0, joined: [], quizzes: [] }, clock = { now: 0, step: 1000 };
+  const server = { brand: D.brand, me: D.me, contests: [] }, copy = (x) => JSON.parse(JSON.stringify(x));
+  const posthog = { init: (_, config) => { calls.push(["init", config]); page.config = config; }, identify: (id) => calls.push(["identify", id]), reset: () => calls.push(["reset"]), capture: (name) => calls.push(["capture", name]),
+    set_config: (more) => Object.assign(page.config, more), stopSessionRecording: () => calls.push(["stopSessionRecording"]) };
+  class Channel { constructor() { if (noChannel) throw new Error("refused"); tabs?.push(this); } postMessage(data) { for (const t of tabs || []) if (t !== this) t.onmessage?.({ data }); } }
+  const api = async (path, body) => {
+    if (path === "/api/state") { const now = copy({ ...server, check: D.check }); await page.reading; return now; } // what was true when it was asked
+    shown.sent = path.endsWith("logout") ? "logout" : body;
+    await hold; // null: saved a moment later, as a real server would
+    if (D.fail) throw new Error("no");
+    server.me = path.endsWith("logout") ? null : { ...server.me, choices: { ...server.me.choices, ...body } };
+    return { me: copy(server.me) };
+  };
+  const page = new Function("D", "$", "posthog", "navigator", "shown", "api", "document", "location", "history", "Date", "BroadcastChannel", `
+    let ME = D.me?.pid ?? null, identified = null, checkOpen = "", checkedIn = ME, PS = {}, pendingJoin = null;
+    const esc = String, render = () => {}, toast = () => {}, checkIn = () => {}, act = async (fn) => { try { return await fn(); } catch { return undefined; } };
+    const closeQuiz = () => { shown.closed = true; shown.refreshed = refresh(); }, join = (id) => shown.joined.push([ME, id]), C = (id) => ({ id, quiz: { enabled: true } }), startQuiz = (id) => { shown.quizzes.push(id); quizModal("Quiz"); };
+    ${pageBlock("function quizModal(html)", "function closeQuiz()")}
+    ${pageBlock("function startPosthog(allowed) {", "</script>")}
+    ${pageBlock("const asksFirst =", "function toast(")}
+    ${pageBlock("async function refresh() {", "// Live updates (Build 5)")}
+    ${pageBlock("function joinPending() {", "// ---------- Age and place check")}
+    ${pageBlock("const CHOICES = {", "async function editName()")}
+    return { startAnalytics, analyticsOk, askChoice, answerChoice, changeChoice, choicesCard, signOut, refresh, startQuiz, tapJoin(id) { pendingJoin = id; }, stillLoading() { D = null; }, draft(text) { PS.p1 = { draft: text }; }, set(me) { D.me = me; } };
+  `)(D, $, posthog, { globalPrivacyControl: gpc || undefined }, shown, api, { querySelectorAll: () => [] },
+    { pathname: "/b/real-co", search: "", reload() { shown.reloads++; } }, { replaceState: (_, __, url) => { shown.url = url; } }, { now: () => (clock.now += clock.step) }, Channel);
+  return Object.assign(page, { calls, shown, server, clock, element: $, count: (name) => calls.filter(([c]) => c === name).length, live: (me, brand = server.brand) => { Object.assign(server, { me, brand }); return page.refresh(); } });
+}
+const client = { id: "real-co", name: "Real Co", demo: false, privateDemo: false }, me = (choices) => ({ pid: "plr_1", joined: {}, choices });
+
+test("page: analytics starts at demo brands as before, never at private demos, and at client brands only after a yes", () => {
+  const demo = playerPage({ D: { brand: { name: "GlowCart", demo: true }, me: null } }); demo.startAnalytics();
+  assert.equal(demo.count("init"), 1); assert.equal(demo.config.disable_session_recording, undefined); assert.equal(demo.config.before_send, undefined); assert.ok(demo.config.session_recording);
+  const pd = playerPage({ D: { brand: { name: "X", privateDemo: true }, me: { pid: "plr_1" } } }); pd.startAnalytics(); assert.deepEqual(pd.calls, []);
+  for (const choices of [undefined, { marketing: true, analytics: null }, { marketing: true, analytics: false }, { marketing: true }]) { const p = playerPage({ D: { brand: client, me: me(choices) } }); p.startAnalytics(); assert.deepEqual(p.calls, [], JSON.stringify(choices)); }
+  const out = playerPage({ D: { brand: client, me: null } }); out.startAnalytics(); assert.deepEqual(out.calls, [], "signed out");
+  const signal = playerPage({ D: { brand: client, me: me({ marketing: true, analytics: true }) }, gpc: true }); signal.startAnalytics(); assert.deepEqual(signal.calls, [], "the browser asks not to be tracked");
+
+  const D = { brand: client, me: me({ marketing: false, analytics: true }) }, yes = playerPage({ D }); yes.startAnalytics(); yes.startAnalytics();
+  assert.deepEqual([yes.count("init"), yes.count("identify")], [1, 1]);
+  assert.equal(yes.config.disable_session_recording, true); assert.equal(yes.config.persistence, "memory", "nothing kept in the browser");
+  for (const [k, v] of Object.entries({ request_batching: false, advanced_disable_flags: true, disable_external_dependency_loading: true })) { assert.equal(yes.config[k], v, k); assert.equal(demo.config[k], undefined, `${k}: demos as before`); }
+  const event = { event: "$pageview" };
+  assert.equal(yes.config.before_send(event), event);
+  assert.equal(yes.config.capture_pageleave, false, "a hidden page sends nothing when it is closed");
+  yes.set(me({ marketing: false, analytics: false })); assert.equal(yes.config.before_send(event), null, "a No stops it at once");
+  yes.set(null); assert.equal(yes.config.before_send(event), null, "so does signing out");
+});
+test("page: two questions, one at a time, No first and most prominent, and playing never waits for an answer", async () => {
+  const D = { brand: client, me: me({ marketing: null, analytics: null }) }, p = playerPage({ D }); p.tapJoin("cup");
+  for (const [k, title] of [["marketing", "Emails from Real Co?"], ["analytics", "Help improve the League?"]]) {
+    if (k === "marketing") assert.equal(p.askChoice(), true);
+    const html = p.shown.html; assert.match(html, /class="ph-no-capture"/, "the answer itself is never measured");
+    assert.ok(html.includes(title), title); assert.match(html, /doesn't need this\. Say no and you can play just the same/); assert.match(html, /change your answer any time in My Profile/);
+    const [no, yes] = [...html.matchAll(/<button class="([^"]+)" style="([^"]+)" onclick="([^"]+)"/g)].map((m) => ({ cls: m[1], style: m[2], does: m[3] }));
+    assert.equal(no.does, `answerChoice('${k}',false)`); assert.equal(no.cls, "btn"); assert.match(no.style, /font-size:17px/);
+    assert.equal(yes.does, `answerChoice('${k}',true)`); assert.equal(yes.cls, "btn ghost"); assert.doesNotMatch(yes.style, /font-size/);
+    await p.answerChoice(k, k === "analytics"); assert.deepEqual(p.shown.sent, { [k]: k === "analytics" });
+  }
+  assert.ok(p.shown.closed); assert.deepEqual(p.shown.joined, [["plr_1", "cup"]], "then the join they tapped goes on"); assert.equal(p.count("init"), 1, "yes starts analytics");
+  assert.equal(p.askChoice(), false, "never asked again");
+  for (const x of [{ D: { brand: client, me: me({ marketing: false, analytics: false }) } }, { D: { brand: client, me: me({ marketing: true }) } }, { D: { brand: client, me: me({ marketing: true, analytics: null }) }, gpc: true },
+    { D: { brand: client, me: null } }, { D: { brand: { demo: true }, me: { pid: "a" } } }, { D: { brand: client, me: me({ marketing: null, analytics: null }), check: { status: "closed" } } }]) assert.equal(playerPage(x).askChoice(), false, JSON.stringify(x));
+  const down = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }), fail: true } }); down.tapJoin("cup"); down.askChoice(); await down.answerChoice("marketing", false);
+  assert.match(down.shown.html, /Help improve/); await down.answerChoice("analytics", true);
+  assert.ok(down.shown.closed && down.shown.joined.length, "an answer that can't be saved never blocks playing"); assert.equal(down.count("init"), 0, "and an unsaved yes starts nothing");
+  const slow = playerPage({ D: { brand: client, me: me({ marketing: null }) }, hold: new Promise(() => {}) }); slow.tapJoin("cup"); slow.askChoice(); slow.answerChoice("marketing", false);
+  assert.ok(slow.shown.closed && slow.shown.joined.length, "nor does one that hangs");
+});
+test("page: a No or Sign out stops analytics from that moment, even if the server is slow, fails or an old answer comes late", async () => {
+  const yes = { marketing: false, analytics: true }, event = { event: "x" };
+  for (const act of ["off", "out"]) for (const fail of [false, true]) {
+    let go; const D = { brand: client, me: me({ ...yes }), fail }, p = playerPage({ D, hold: new Promise((r) => { go = r; }) }); p.startAnalytics();
+    assert.equal(p.config.before_send(event), event);
+    const done = act === "off" ? p.changeChoice("analytics", false) : p.signOut();
+    assert.equal(p.config.before_send(event), null, `${act}: before the server answers`);
+    await p.live(me({ ...yes })); p.startAnalytics(); assert.equal(p.config.before_send(event), null, `${act}: a late old answer changes nothing`);
+    go(); await done; assert.equal(p.config.before_send(event), null, `${act}, ${fail ? "failed" : "saved"}`);
+    assert.equal(p.shown.reloads, fail ? 0 : 1, "the page is loaded anew, so the script is gone too");
+    if (act === "off" && !fail) assert.equal(p.shown.url, "/b/real-co#profile", "and comes back to My Profile");
+  }
+  const never = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: false }) } }); await never.signOut(); assert.equal(never.shown.reloads, 0, "nothing to stop");
+  const demo = playerPage({ D: { brand: { name: "GlowCart", demo: true }, me: { pid: "plr_1" } } }); demo.startAnalytics(); await demo.signOut(); assert.deepEqual([demo.shown.reloads, demo.count("reset")], [0, 1], "demos as before");
+});
+test("page: a question on screen goes away when it is answered in another tab or someone else signs in", async () => {
+  const p = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }) } }); p.askChoice();
+  await p.live(me({ marketing: null, analytics: null })); assert.match(p.shown.html, /Emails from/, "still open: stays");
+  await p.live(me({ marketing: false, analytics: null })); assert.match(p.shown.html, /Help improve/, "answered there: the next one");
+  await p.live({ pid: "plr_2", choices: { marketing: false, analytics: false } }); assert.equal(p.element("quizmodal").style.display, "none", "another player with nothing to answer");
+
+  const done = { marketing: false, analytics: false };
+  const same = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }) } }); same.tapJoin("cup"); same.askChoice(); await same.live(me(done));
+  assert.deepEqual(same.shown.joined, [["plr_1", "cup"]], "the Join they tapped still goes on");
+  const there = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }) } }); there.tapJoin("cup"); there.askChoice(); await there.live({ ...me(done), joined: { cup: { points: 0 } } });
+  assert.deepEqual([there.shown.joined, there.shown.quizzes], [[], []], "joined in the other tab as well: no quiz starts by itself here");
+  const quiz = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }) } }); quiz.askChoice(); quiz.startQuiz("cup"); await quiz.live(me(done));
+  assert.equal(quiz.shown.html, "Quiz"); assert.equal(quiz.element("quizmodal").style.display, "flex", "a quiz that took the question's place stays");
+  const other = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }) } }); other.tapJoin("cup"); other.askChoice();
+  await other.live(null); await other.live({ pid: "plr_2", choices: { marketing: null, analytics: null } }); other.askChoice(); await other.answerChoice("marketing", false); await other.answerChoice("analytics", false);
+  assert.deepEqual(other.shown.joined, [], "but never for the next person");
+});
+test("page: a double tap answers one question, not the next one unread", async () => {
+  const p = playerPage({ D: { brand: client, me: me({ marketing: null, analytics: null }) } }); p.askChoice();
+  await p.answerChoice("marketing", true); p.clock.step = 200;
+  assert.equal(p.answerChoice("analytics", true), undefined); assert.deepEqual(p.shown.sent, { marketing: true }); assert.match(p.shown.html, /Help improve/); assert.equal(p.count("init"), 0);
+  p.clock.step = 1000; await p.answerChoice("analytics", false); assert.deepEqual(p.shown.sent, { analytics: false });
+  const back = playerPage({ D: { brand: client, me: me({ marketing: null }) } }); back.askChoice(); back.clock.now -= 600_000;
+  await back.answerChoice("marketing", false); assert.deepEqual(back.shown.sent, { marketing: false }, "a device clock set back never locks the question");
+});
+test("page: a double tap on Turn off in My Profile doesn't turn it on again", async () => {
+  const p = playerPage({ D: { brand: client, me: me({ marketing: true }) } });
+  await p.changeChoice("marketing", false); p.clock.step = 200; await p.changeChoice("marketing", true); assert.deepEqual(p.server.me.choices, { marketing: false });
+  p.clock.now -= 600_000; await p.changeChoice("marketing", true); assert.deepEqual(p.server.me.choices, { marketing: true }, "a later tap counts, whatever the clock did");
+});
+test("page: My Profile behind a question shows the answer just given, and a half-written review survives turning analytics off", async () => {
+  const p = playerPage({ D: { brand: client, me: me({ marketing: true, analytics: null }) } }); p.askChoice(); await p.answerChoice("analytics", true);
+  assert.match(p.element("choices").outerHTML, /Analytics<\/b>: on/);
+  p.draft("Half a review"); await p.changeChoice("analytics", false);
+  assert.equal(p.shown.reloads, 0, "the draft lives only on this page"); assert.equal(p.config.before_send({ event: "x" }), null, "and nothing is sent all the same");
+  p.draft(""); await p.changeChoice("analytics", true); await p.changeChoice("analytics", false); assert.equal(p.shown.reloads, 1);
+});
+test("page: a yes just saved isn't undone by an older answer from the server", async () => {
+  let arrive; const p = playerPage({ D: { brand: client, me: me({ marketing: false, analytics: null }) } }); p.askChoice();
+  p.reading = new Promise((r) => { arrive = r; }); // the page's own refresh reads the state before the yes is saved, and it arrives after
+  const saved = p.answerChoice("analytics", true); await saved; p.reading = null; arrive(); await p.shown.refreshed;
+  assert.equal(p.analyticsOk(), true); assert.match(p.choicesCard(), /Analytics<\/b>: on/);
+});
+test("page: a No or Sign out stops the other open tabs too, and a Sign out isn't undone by a yes still being saved", async () => {
+  const tabs = [], yes = { marketing: false, analytics: true }, event = { event: "x" };
+  const open = (brand = client) => { const p = playerPage({ D: { brand, me: me({ ...yes }) }, tabs }); p.startAnalytics(); return p; };
+  const a = open(), b = open(), elsewhere = open({ ...client, id: "other-co" });
+  await a.changeChoice("analytics", false);
+  assert.deepEqual([b, elsewhere].map((p) => p.config.before_send(event)), [null, event], "each brand asks for itself");
+  await open().signOut(); assert.equal(elsewhere.config.before_send(event), null, "Sign out: every brand's tabs");
+
+  const c = open(), loading = playerPage({ D: { brand: client, me: me({ ...yes }) }, tabs }); loading.stillLoading(); await c.changeChoice("analytics", false);
+  await loading.live(me({ ...yes })); assert.equal(loading.count("init"), 0, "a tab that was still loading gets the No too, whatever older answer arrives");
+  const alone = playerPage({ D: { brand: client, me: me({ ...yes }) }, noChannel: true }); alone.startAnalytics(); await alone.changeChoice("analytics", false);
+  assert.equal(alone.config.before_send(event), null, "a browser that refuses the channel between tabs still shows the page and stops its own");
+
+  let go; const D = { brand: client, me: me({ marketing: false, analytics: null }) }, p = playerPage({ D, hold: new Promise((r) => { go = r; }) }); p.askChoice();
+  const saving = p.answerChoice("analytics", true), leaving = p.signOut(); go(); await saving; await leaving;
+  assert.equal(p.count("init"), 0, "nothing starts after the tap on Sign out");
+});
+test("page: an open demo tab that turns into a client brand's League is loaded anew, so the demo's recording ends", async () => {
+  const p = playerPage({ D: { brand: { id: "glowcart", name: "GlowCart", demo: true }, me: null } }); p.startAnalytics(); assert.equal(p.count("init"), 1);
+  await p.live(me({ marketing: false, analytics: false }), client); assert.equal(p.shown.reloads, 1); assert.equal(p.count("identify"), 0);
+  assert.equal(p.config.before_send({ event: "x" }), null, "nothing is sent while it loads"); assert.equal(p.count("stopSessionRecording"), 1);
+  const same = playerPage({ D: { brand: { id: "glowcart", name: "GlowCart", demo: true }, me: null } }); same.startAnalytics(); await same.live({ pid: "plr_1" }); assert.equal(same.shown.reloads, 0, "a demo stays as it is");
+});
+test("page: My Profile shows both answers with a button to change each", () => {
+  const card = (choices, gpc) => playerPage({ D: { brand: client, me: me(choices) }, gpc }).choicesCard();
+  assert.match(card({ marketing: true, analytics: false }), /changeChoice\('marketing',false\)">Turn off[\s\S]*changeChoice\('analytics',true\)">Turn on/);
+  assert.ok(!card({ marketing: null }).includes("analytics'"), "nothing offered where analytics is always off");
+  assert.match(card({ marketing: false, analytics: true }, true), /Off in this browser[\s\S]*Turn off/); assert.ok(!card({ marketing: false, analytics: null }, true).includes("changeChoice('analytics'"));
+  assert.equal(card(undefined), "", "demo brands");
+});
+test("page: the marketing list is asked for anew at every tap, and an old one is never given", async () => {
+  const html = fs.readFileSync(path.join(ROOT, "app/admin.html"), "utf8"), from = html.indexOf("async function exportMarketing()"), files = [], said = [];
+  const O = { users: [{ email: "old@test.local" }] }; let answer = async () => ({ users: [{ email: "new@test.local" }] });
+  const tap = new Function("O", "api", "render", "downloadCsv", "marketingCsv", "toast", `${html.slice(from, html.indexOf("function exportReviews", from))}; return exportMarketing;`)(O, (p) => answer(p), () => {}, (...file) => files.push(file), (users) => users.map((u) => u.email).join(), (text) => said.push(text));
+  await tap(); assert.deepEqual(files, [["new@test.local", "marketing-list"]]);
+  answer = async () => { throw new Error("offline"); }; await tap(); assert.equal(files.length, 1); assert.deepEqual(said, ["offline"]);
 });

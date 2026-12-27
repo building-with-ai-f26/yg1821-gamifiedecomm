@@ -203,7 +203,7 @@ table{border-collapse:collapse;width:100%;font-size:14.5px;margin:10px 0}th,td{t
 <p>Only your brand's coupons are found; codes are not case-sensitive, and each code is one coupon of your brand (a 409 means two coupons issued before Dec 24, 2026 share it: don't apply the discount). <code>source</code> is <code>shop</code>, <code>prize</code> or <code>game</code>. A coupon that gives out one of your own pasted codes carries that code instead, which you check in your store as usual (and leave out of <code>couponCode</code> when you report the purchase).</p>
 <pre><code>{ "code": "CRX-4A1F9C", "valid": true, "status": "issued", "source": "shop", "reward": "20% off coupon",
   "coins": 600, "issuedAt": 1765300000000, "usedAt": null, "orderId": null,
-  "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812" } }</code></pre>
+  "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "marketingConsent": true, "externalId": "cust-8812" } }</code></pre>
 <p>What the coupon is worth in your store (for example 20% off) is set by you: match <code>reward</code> to the discount you configured.</p>
 
 <h3 id="coupon-redeem"><span class="ep POST">POST</span>/brand/coupons/redeem</h3>
@@ -243,7 +243,7 @@ Any error, or no answer in 8 seconds → the tab opens your League's normal sign
  <li><b>One store session per browser.</b> While a browser holds a store session for one brand or vendor, a sign-in from another needs the tap, and that tap <b>replaces</b> the store session in this browser: open League tabs of the first brand switch to the new one. Coming back to the first brand then needs one tap again.</li>
 </ul>
 
-<div class="note" id="age-place"><b>Age and place check.</b> The first time a shopper opens your League, signed in through your store or by email, they give their date of birth, country and state on a short League screen. Until they pass, they aren't your player yet: no welcome coins, no <code>player.registered</code> event, <code>GET /brand/players</code> and <code>POST /brand/shoppers/context</code> answer 404, and <code>POST /brand/purchases</code> answers <code>player: false</code>. The ids you sent in the sign-in link are kept and applied when they pass. Shoppers who are too young, or live where the League isn't open, can look but not play, and you aren't told why: treat "not a player" as just that. The League is open to people in the United States and India, 13 and over. Our demo brands don't ask.</div>
+<div class="note" id="age-place"><b>Age and place check.</b> The first time a shopper opens your League, signed in through your store or by email, they give their date of birth, country and state on a short League screen. Two optional questions follow: whether you may send them <a href="#marketing">marketing emails</a>, and whether we may measure how they use the League (you aren't told that answer, and it isn't asked in a session opened by your store sign-in link). Until they pass, they aren't your player yet: no welcome coins, no <code>player.registered</code> event, <code>GET /brand/players</code> and <code>POST /brand/shoppers/context</code> answer 404, and <code>POST /brand/purchases</code> answers <code>player: false</code>. The ids you sent in the sign-in link are kept and applied when they pass. Shoppers who are too young, or live where the League isn't open, can look but not play, and you aren't told why: treat "not a player" as just that. The League is open to people in the United States and India, 13 and over. Our demo brands don't ask.</div>
 <h3 id="signin"><span class="ep POST">POST</span>/brand/shoppers/token</h3>
 <p>Server to server. Only ask for a link for a shopper your store has signed in and whose email you verified.</p>
 <table><tr><th>Field</th><th>Type</th><th></th></tr>
@@ -346,7 +346,7 @@ loadCredexon().then((CL) =&gt; CL.mount(el, { brand: "amazon", getPlayUrl: ({ co
 <pre><code>curl -X POST https://credexon-league.onrender.com/api/v1/brand/shoppers/context \
   -H "Authorization: Bearer $CREDEXON_KEY" -H "Content-Type: application/json" \
   -d '{"email":"maya@example.com","vendorId":"vendor-18","metadata":{"tier":"platinum"}}'</code></pre>
-<pre><code>{ "ok": true, "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya",
+<pre><code>{ "ok": true, "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "marketingConsent": true,
     "externalId": "cust-8812", "vendorId": "vendor-18", "adminId": "seller-204", "metadata": { "tier": "platinum" } } }</code></pre>
 <p><b>404</b> when the shopper isn't one of your players yet (they become one on their first visit to your League); <b>400</b> when nothing to change is sent or a field is invalid. Events written from now on carry the new <code>context</code>; old events keep what they had. <b>Test keys</b> answer what would be stored and change nothing.</p>
 
@@ -354,12 +354,13 @@ loadCredexon().then((CL) =&gt; CL.mount(el, { brand: "amazon", getPlayUrl: ({ co
 <ul>
  <li>Each player has a <b>player id</b> (<code>plr_…</code>) for your brand: stable for you, different for every other brand, and it reveals nothing on its own. It appears in events, coupons and webhooks, and as <code>crx_pid</code> on links from the League to your store.</li>
  <li>Events, coupons, webhooks and the <a href="#player-lookup">player lookup</a> also carry the player's email, the name other players see (<code>"Player 12345"</code> until they pick one) and your current ids for them (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>; <code>null</code> and <code>{}</code> when never sent), so you can match them to your customers. Leaderboards and the embed show display names and points only.</li>
- <li>Players agreed to the League's terms when they signed up with your brand. Use their data under your own privacy policy, and keep your webhook endpoint and stored events private.</li>
+ <li id="marketing"><b>Marketing emails: only when <code>marketingConsent</code> is <code>true</code>.</b> Every player is asked once whether you may send them marketing emails, and can change the answer at any time in My Profile. It is <code>false</code> until they say yes. Emails about a prize they won are fine either way. Before each send, use the current value: from <a href="#player-lookup"><code>GET /brand/players</code></a>, the <code>player.marketing</code> event, or the list in Admin → Players. Our demo brands don't ask, so there it is always <code>false</code>.</li>
+ <li>Use players' other data only to run your League and its prizes, and keep your webhook endpoint and stored events private.</li>
 </ul>
 
 <h3 id="player-lookup"><span class="ep GET">GET</span>/brand/players?externalId=… (or ?email=…, ?playerId=…)</h3>
 <p>Finds one of your players, for example to get their <code>playerId</code> or check the ids you stored, without waiting for an event. Only the first of <code>playerId</code>, <code>externalId</code>, <code>email</code> is used, with no fallback. Read-only, so test keys work too. Answers the same player object events carry:</p>
-<pre><code>{ "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya",
+<pre><code>{ "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "marketingConsent": true,
   "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": { "tier": "gold" } }</code></pre>
 <p><b>404</b> when they aren't one of your players: a shopper who plays only at other brands is never revealed.</p>
 
@@ -394,20 +395,21 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <pre><code>{ "events": [
     { "id": "evt_1042", "seq": 1042, "type": "coupon.used", "created": 1765300100000,
       "brandId": "amazon", "brandExternalId": "vendor-17",
-      "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya",
+      "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "marketingConsent": true,
                   "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": { "tier": "gold" } },
       "context": { "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": { "tier": "gold" } },
       "data": { "code": "CRX-4A1F9C", "orderId": "ORD-10045", "amount": 120.5, "by": "api" } } ],
   "next": 1042, "hasMore": false, "oldestAvailable": 1 }</code></pre>
 <table><tr><th>Field</th><th></th></tr>
 <tr><td><code>brandId</code>, <code>brandExternalId</code></td><td>Our id for your brand, and your own vendor id for it (or <code>null</code>). See <a href="#marketplaces">Marketplaces</a></td></tr>
-<tr><td><code>player</code></td><td>The player as they are now: id, email, the name other players see, and your current <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> (<code>null</code> / <code>{}</code> when never sent). The same object as <a href="#player-lookup"><code>GET /brand/players</code></a>. <code>null</code> for events without a player</td></tr>
+<tr><td><code>player</code></td><td>The player as they are now: id, email, the name other players see, <code>marketingConsent</code>, and your current <code>externalId</code>, <code>vendorId</code>, <code>adminId</code> and <code>metadata</code> (<code>null</code> / <code>{}</code> when never sent). The same object as <a href="#player-lookup"><code>GET /brand/players</code></a>. <code>null</code> for events without a player</td></tr>
 <tr><td><code>context</code></td><td>Your ids for the shopper (<code>externalId</code>, <code>vendorId</code>, <code>adminId</code>, <code>metadata</code>) <b>as they were when the event happened</b>, so an old event keeps the vendor it had. <code>null</code> when no sign-in or context update had sent any</td></tr></table>
 <p class="mut">The feed keeps the newest 50,000 events <b>across all brands</b>, so poll at least daily (more often if you are busy). <code>seq</code> only ever goes up; use it (or <code>id</code>) to ignore an event you already have. The one exception is <code>webhook.test</code> (<a href="#event-types">below</a>): it is never in the feed and has <code>seq: null</code>.</p>
 
 <h3 id="event-types">Event types</h3>
 <table><tr><th>Type</th><th>When</th><th><code>data</code></th></tr>
 <tr><td><code>player.registered</code></td><td>A shopper plays your League for the first time, once they pass the <a href="#age-place">age and place check</a></td><td><code>coins</code> (welcome coins)</td></tr>
+<tr><td><code>player.marketing</code></td><td>A player says yes to your <a href="#marketing">marketing emails</a>, or takes it back. Stop sending as soon as you get <code>false</code>. Webhooks can arrive out of order: keep the answer with the highest <code>seq</code> for each player</td><td><code>marketingConsent</code> (<code>true</code> or <code>false</code>)</td></tr>
 <tr><td><code>contest.joined</code></td><td>A player joins a contest</td><td><code>contestId</code>, <code>fee</code>, <code>streakBonus</code></td></tr>
 <tr><td><code>quiz.completed</code></td><td>A quiz play ends</td><td><code>contestId</code>, <code>correct</code>, <code>total</code>, <code>points</code></td></tr>
 <tr><td><code>points.earned</code></td><td>Any points go to a contest</td><td><code>contestId</code>, <code>points</code>, <code>reason</code></td></tr>
@@ -430,7 +432,7 @@ if (pid &amp;&amp; /^plr_[0-9a-f]{16}$/.test(pid)) sessionStorage.setItem("crx_p
 <p class="mut"><code>couponsOwn</code>: how many of the issued coupons are your own discount codes. Only your store can see when those are used, so they never count in <code>couponsUsed</code>. <code>couponOrders</code> and <code>couponSales</code> count coupons redeemed through the API with an amount; <code>purchases</code> and <code>purchaseValue</code> count order lines you reported.</p>
 
 <h2 id="webhooks">Receiving events by webhook <span class="tag req">Level 2: this or the events feed</span></h2>
-<p>In <b>Admin → 🔌 Developers</b>, set an https URL and tick the events you want (by default: <code>player.registered</code>, <code>contest.joined</code>, <code>prize.won</code>, <code>coupon.issued</code>, <code>coupon.used</code>, <code>purchase.recorded</code>, <code>contest.ended</code>). Each event is POSTed as it happens, with the same body as in the events feed, <code>brandExternalId</code> and <code>context</code> included:</p>
+<p>In <b>Admin → 🔌 Developers</b>, set an https URL and tick the events you want (by default: <code>player.registered</code>, <code>player.marketing</code>, <code>contest.joined</code>, <code>prize.won</code>, <code>coupon.issued</code>, <code>coupon.used</code>, <code>purchase.recorded</code>, <code>contest.ended</code>). Each event is POSTed as it happens, with the same body as in the events feed, <code>brandExternalId</code> and <code>context</code> included:</p>
 <pre><code>POST https://your-store.com/credexon/webhook
 Content-Type: application/json
 User-Agent: Credexon-Webhooks/1
@@ -439,7 +441,7 @@ X-Credexon-Delivery: evt_1043-1
 X-Credexon-Signature: t=1765300100,v1=5f2b…
 
 { "id": "evt_1043", "seq": 1043, "type": "prize.won", "created": 1765300100000, "brandId": "amazon", "brandExternalId": "vendor-17",
-  "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
+  "player": { "id": "plr_3f9a1c2b7d4e5f60", "email": "maya@example.com", "name": "Maya", "marketingConsent": true, "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
   "context": { "externalId": "cust-8812", "vendorId": "vendor-17", "adminId": "seller-204", "metadata": {} },
   "data": { "contestId": "amazon-league", "rank": 1, "coins": 0, "reward": "20% off coupon", "kind": "coupon", "code": "WIN-3FA91C" } }</code></pre>
 <ul>

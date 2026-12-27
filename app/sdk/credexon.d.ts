@@ -98,6 +98,8 @@ export interface Player {
   email: string;
   /** The name other players see ("Player 12345" until they pick one). */
   name: string;
+  /** Whether they said yes to marketing emails from your brand. Send marketing only when true; check before each send. */
+  marketingConsent: boolean;
   externalId: string | null;
   vendorId: string | null;
   /** Free text for your own use: not linked to League admin accounts. */
@@ -167,6 +169,7 @@ export interface LeaderboardRow {
 
 export type EventType =
   | "player.registered"
+  | "player.marketing"
   | "contest.joined"
   | "quiz.completed"
   | "points.earned"

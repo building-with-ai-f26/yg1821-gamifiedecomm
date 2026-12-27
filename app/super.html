@@ -177,6 +177,7 @@ async function openBrand(id) {
       <div class="kpi noprint"><small>AI cost, ${esc(month)}</small><b>$${u.aiCostUSD.toFixed(3)}</b></div>
       <div class="kpi noprint"><small>Errors / rate-limited, 7 days</small><b>${num(d.health.errors7d)} / ${num(d.health.rateLimited7d)}</b></div>
     </div>
+    ${d.under18 ? `<p class="mut noprint" style="margin:10px 0 0">Players under 18 when they gave their age: <b>${num(d.under18.total)}</b>, ${num(d.under18.india)} of them in India. Counts only; the brand doesn't see this.</p>` : ""}
     <form class="noprint" onsubmit="saveExternalId(event,'${esc(d.id)}')" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
       <label for="ext-id" class="mut">Client's vendor id (externalId)</label>
       <input id="ext-id" value="${esc(d.externalId || "")}" maxlength="80" placeholder="none" style="min-width:180px">

@@ -628,6 +628,9 @@ const isPilotSafe = (B) => Boolean(B?.pilotSafe?.on);
 const actionsFor = (B) => isPilotSafe(B) ? Object.fromEntries(Object.entries(ACTIONS).filter(([k]) => !PILOT_OFF.includes(k))) : ACTIONS;
 const scoringFor = (B, scoring) => isPilotSafe(B) ? { ...scoring, ...Object.fromEntries(PILOT_OFF.map((k) => [k, 0])) } : scoring;
 const scoringOf = (c) => scoringFor(brandOf(c), c.scoring); // what the contest really scores now: use this, not c.scoring
+// At a client brand the login streak is there only while a live contest gives points for it (Dec 27). With 0 in all of them
+// it is hidden from players and not counted: nothing should ask a teenager to come back every day. Demos always have it.
+const streakOn = (B) => !asksAge(B) || brandContests(B).some((c) => isLive(c) && scoringOf(c).streak > 0);
 const adAllowed = (B, ad) => !(isPilotSafe(B) && ad.source === "network");
 // What players see. An item that gives the brand's own codes has as many in stock as codes are free; which list isn't sent.
 const shopFor = (B) => B.shop.filter((i) => !(isPilotSafe(B) && i.grantsPass)).map(({ pool, ...i }) => (pool ? { ...i, stock: stockOf(B, { ...i, pool }) } : i));
@@ -635,7 +638,8 @@ const prizesOf = (c) => c.prizes.map(({ pool, ...p }) => p);
 // ---- Age and place check at client brands (pilot batch 2, Dec 26; lib/places.js has the ages and places) ----
 // A client brand is any brand that isn't one of our demos, whether or not pilot-safe mode is on. A shopper answers once per
 // brand: date of birth, country, state. Until then nothing opens there: no wallet, no welcome coins, no player.registered
-// event. The birth date is used once and never stored; kept is u.checks[brandId] = { ok, at, country, region, placeAt }.
+// event. The birth date is used once and never stored; kept is u.checks[brandId] = { ok, at, country, region, placeAt,
+// under18 }, and later the two answers (see choicesOf).
 // Under age: refused at every client brand (u.tooYoung), with no second try. Each brand asks again even if another brand
 // already did: a store can open a session for any email, so skipping the question would show that shopper plays elsewhere.
 const isClientBrand = (B) => !DEMO_BRANDS.has(B.id);
@@ -678,13 +682,44 @@ function checkView(u, B) {
     ...(status === "closed" ? placeView(k) : {}) };
 }
 const placeView = (k) => ({ place: placeName(k), changeFrom: k.placeAt + PLACE_CHANGE_MS });
+// ---- Two questions after the check (Dec 27): marketing emails from the brand, and analytics ----
+// Asked of every player at a client brand, one at a time and once each. Neither is a yes until they say so, and nothing in
+// the League depends on the answer. Kept on the check: k.marketing and k.analytics = { yes, at, via }, via = "email" or
+// "store" (which kind of sign-in gave it: a brand can open a store session itself, so a disputed yes can be looked up) or
+// "age" (taken back for them). After a No the page never asks again by itself (New York bars it for the next calendar
+// year); My Profile changes either one at any time.
+// k.under18 is also kept there, never the birth date and never shown to the player, other players or the brand; /super
+// counts them. It isn't worked out again, so it stays after they turn 18.
+const CHOICES = ["marketing", "analytics"];
+// Nobody under 18 in India may be tracked, even with a yes (from 13 May 2027), so the analytics question isn't asked, at
+// any brand once they told one of them that they live there. A check from before the note was kept counts as under 18.
+const noTracking = (u) => Object.values(u.checks || {}).some((k) => k.ok && k.country === "IN" && k.under18 !== false);
+// This player's answers here: true, false, or null when not asked yet; no analytics key when it isn't offered.
+function choicesOf(u, B) {
+  const k = asksAge(B) ? u.checks?.[B.id] : null;
+  if (!k?.ok) return null;
+  return { marketing: k.marketing?.yes ?? null, ...(noTracking(u) ? {} : { analytics: k.analytics?.yes ?? null }) };
+}
+const wantsMarketing = (u, B) => !u.tooYoung && choicesOf(u, B)?.marketing === true;
+// Saves an answer. The brand hears of a marketing answer only when it changes something for them (player.marketing).
+function setChoice(u, brandId, choice, yes, via) {
+  const k = u.checks[brandId], changed = (k[choice]?.yes === true) !== yes;
+  k[choice] = { yes, at: Date.now(), via };
+  if (!changed) return;
+  if (choice === "marketing") log("marketing_choice", { user: u.key, brandId, marketingConsent: yes, via });
+  else log("analytics_choice", { user: u.key, yes, via }); // no brand: its admins have no use for this one
+}
+// A store session (made with a brand's API key, so the brand could open one itself) never gets the analytics answer, nor
+// the fact that the question isn't offered: that would tell the brand who is under 18 in India. Nothing is measured there.
+// Taken out while the answer is written, wherever the player stands in it (some routes send them at the top, others as "me").
+const hideFromStore = (ctx) => (ctx.brandScope ? (key, value) => (key === "analytics" ? undefined : value) : undefined);
 // The signed-in player as this brand's page may show them: null until they pass the check (or have a wallet from before).
 const playerHere = (u, B) => { const status = checkStatus(u, B); return !status || (status === "closed" && u.wallets?.[B.id]) ? u : null; };
 
 // A product's review, rating and purchase counts. Own entries only: a product id such as "constructor" must never read a
 // built-in JavaScript value (B2-10); a product without counts yet has none.
 const statsOf = (B, id) => (Object.hasOwn(B.productStats, id) ? B.productStats[id] : { reviews: 0, ratings: [], purchases: 0 });
-const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B), hasAds: B.ads.some((a) => a.status === "active" && adAllowed(B, a)) });
+const brandView = (B) => ({ id: B.id, slug: B.slug, name: B.name, tagline: B.tagline || "", real: Boolean(B.real), demo: DEMO_BRANDS.has(B.id), privateDemo: isPrivateDemo(B), storeConnected: storeConnected(B), industry: B.industry, market: B.market, currency: B.currency, timeZone: B.timeZone, theme: B.theme || {}, facts: B.facts, symbol: CURRENCIES[B.currency], paused: Boolean(B.paused), pilotSafe: isPilotSafe(B), hasAds: B.ads.some((a) => a.status === "active" && adAllowed(B, a)), hasStreak: streakOn(B) });
 // Brand look (admin → Brand & products): colors as hex, plus light/dark, fonts, heading case, corners and button shape.
 // Anything else is dropped, so a theme can never inject CSS.
 const THEME_KEYS = ["acc", "accTxt", "btn", "btnTxt", "bg", "card", "side", "sideTxt", "txt", "mut", "line", "field"];
@@ -912,7 +947,8 @@ function publicUser(u, B) {
   // Only ever sent to the player themself (via their own session). Coins, coupons and streak are this brand's wallet.
   // The internal user key is never sent: the page uses the per-brand player id (pid), the same id the client API shows.
   const at = isClientBrand(B) ? u.checks?.[B.id] : null; // where they said they live, and when they can change it
-  return { pid: playerId(B, u.key), ...(at?.country ? placeView(at) : {}), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
+  const choices = choicesOf(u, B);
+  return { pid: playerId(B, u.key), ...(at?.country ? placeView(at) : {}), ...(choices ? { choices } : {}), email: u.email, isAdmin: isAdmin(u), name: publicName(u), createdAt: here.since, adsLeftToday: AD_DAILY_CAP - (W.ads?.day === dayIn(B.timeZone) ? W.ads.count : 0), coins: W.coins, joined, stats: { ...here.stats, prizeCoins: prizeCoins(W) }, streak: W.streak, coupons: W.coupons, hasVipPass: W.hasVipPass, done: here.done, history: W.history.slice(0, 50) };
 }
 function avg(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
 function costOf(model, usage) {
@@ -1165,9 +1201,9 @@ setInterval(autoEndContests, 60_000).unref();
 // They hold the player's internal key, never an email; the API adds the player's email when a brand reads them.
 const TRACKED = { wallet_opened: "player.registered", joined: "contest.joined", quiz_completed: "quiz.completed", points: "points.earned", action: "action.done",
   ad_completed: "ad.watched", checkin: "streak.checkin", redeemed: "coupon.issued", prize_paid: "prize.won", coupon_used: "coupon.used",
-  api_purchase: "purchase.recorded", contest_ended: "contest.ended", game_played: "game.played" };
+  api_purchase: "purchase.recorded", contest_ended: "contest.ended", game_played: "game.played", marketing_choice: "player.marketing" };
 const EVENT_TYPES = [...Object.values(TRACKED)];
-const DEFAULT_HOOK_EVENTS = ["player.registered", "contest.joined", "prize.won", "coupon.issued", "coupon.used", "purchase.recorded", "contest.ended"];
+const DEFAULT_HOOK_EVENTS = ["player.registered", "player.marketing", "contest.joined", "prize.won", "coupon.issued", "coupon.used", "purchase.recorded", "contest.ended"];
 // A player's id as one brand sees it: stable for that brand, different for every other brand, reveals nothing.
 const playerId = (B, key) => "plr_" + crypto.createHash("sha256").update(`${B.id}:${key}`).digest("hex").slice(0, 16);
 function track(type, d) {
@@ -1182,17 +1218,18 @@ function track(type, d) {
   const ev = { seq: db.trackSeq, t: Date.now(), type: name, brandId, user: user || null, data, ...(ext ? { ext: extView(ext) } : {}) };
   keepLog("track", ev);
   const B = db.brands[brandId];
-  if (B.api?.webhookUrl && (B.api.webhookEvents || DEFAULT_HOOK_EVENTS).includes(name)) deliver(B, publicEvent(B, ev));
+  if (B.api?.webhookUrl && (B.api.webhookEvents || DEFAULT_HOOK_EVENTS).includes(name)) deliver(B, publicEvent(B, ev), 1, () => publicEvent(B, ev));
 }
 // A player as one brand sees them (events, webhooks, coupons, GET /brand/players): this brand's player id, email, the
 // name other players see (publicName, never the raw stored name) and the brand's current context for them (W.ext:
 // externalId, vendorId, adminId, metadata; null / {} when never sent). Other brands' context is never included.
+// marketingConsent: whether the brand may send them marketing emails (always false at demo brands, which don't ask).
 function publicPlayer(B, key) {
   const u = key && db.users[key];
-  return u ? { id: playerId(B, u.key), email: u.email, name: publicName(u), ...extView(u.wallets?.[B.id]?.ext || {}) } : null;
+  return u ? { id: playerId(B, u.key), email: u.email, name: publicName(u), marketingConsent: wantsMarketing(u, B), ...extView(u.wallets?.[B.id]?.ext || {}) } : null;
 }
 function publicEvent(B, ev) {
-  const { note, code, ...rest } = ev.data;
+  const { note, code, via, ...rest } = ev.data; // via: for our own records only
   let data = { ...rest, ...(note !== undefined ? { reward: note } : {}), ...(code ? { code } : {}) };
   if (ev.type === "contest.ended") {
     const c = db.contests.find((x) => x.id === ev.data.contestId);
@@ -1261,7 +1298,8 @@ function applyExt(u, B, ext) {
 // A slow or failing brand server never holds up the game. Retries live in memory: a restart drops pending ones,
 // so brands should also read GET /api/v1/brand/events (the reliable record). Deliveries are listed in admin.
 const RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000];
-async function deliver(B, event, attempt = 1) {
+// again: makes the event anew for a later try, so it carries the player as they are then (above all marketingConsent).
+async function deliver(B, event, attempt = 1, again = () => event) {
   const url = B.api?.webhookUrl;
   if (!url || !B.api.webhookSecret) return { sent: false, error: "No webhook URL" };
   const body = JSON.stringify(event), t0 = Date.now();
@@ -1277,7 +1315,12 @@ async function deliver(B, event, attempt = 1) {
   const ok = status >= 200 && status < 300;
   B.api.deliveries = [{ id: event.id, type: event.type, attempt, status, ok, ms: Date.now() - t0, t: Date.now(), ...(error ? { error } : {}) }, ...(B.api.deliveries || [])].slice(0, 30);
   keepLog("events", { t: Date.now(), type: "webhook", brandId: B.id, event: event.type, status, attempt });
-  if (!ok && attempt <= RETRY_MS.length && event.type !== "webhook.test") setTimeout(() => deliver(B, event, attempt + 1), RETRY_MS[attempt - 1]).unref();
+  if (!ok && attempt <= RETRY_MS.length && event.type !== "webhook.test") setTimeout(() => {
+    const now = again();
+    // They changed their mind meanwhile: the newer event says so, and an old yes arriving after it would undo a No.
+    if (now.type === "player.marketing" && now.player?.marketingConsent !== now.data.marketingConsent) return;
+    deliver(B, now, attempt + 1, again);
+  }, RETRY_MS[attempt - 1]).unref();
   return { sent: ok, status, error };
 }
 // Same shape as publicEvent, so a client can check their parser with the admin's Test button.
@@ -1808,13 +1851,34 @@ const routes = {
         // answer given in one counts for that store alone (one brand must never shut a shopper out of another).
         if (!ctx.brandScope && !u.tooYoung) { u.tooYoung = now; for (const id of Object.keys(u.joined)) touchBoard(db.contests.find((c) => c.id === id)); for (const id of Object.keys(u.wallets || {})) touchBrandBoards({ id }); }
         if (u.tooYoung) delete u.heldExt; else if (u.heldExt) delete u.heldExt[B.id];
+        // Brands they had said yes to elsewhere must stop emailing them; to those brands it reads like any other change.
+        if (u.tooYoung) for (const [id, x] of Object.entries(u.checks || {})) if (x.marketing?.yes && hasBrand(id)) setChoice(u, id, "marketing", false, "age");
       }
-      (u.checks ??= {})[B.id] = ok ? { ok, at: now, ...place, placeAt: now } : { ok, at: now };
+      (u.checks ??= {})[B.id] = ok ? { ok, at: now, ...place, placeAt: now, under18: age < 18 } : { ok, at: now };
       log("age_checked", { ok }); // a count only: with a brand or a player, the brand's admins would see who was refused
     }
     save();
     const me = playerHere(u, B); // opens the wallet, now that the check is passed
     return { check: checkView(u, B), me: publicUser(me, B) };
+  },
+
+  // An answer to one of the two questions after the check, or a change of it in My Profile: { marketing: true|false } or
+  // { analytics: true|false }, one at a time. Works while the brand is paused or the player's place is closed: a yes can
+  // always be taken back.
+  "POST /api/me/choices": (_, b, ctx) => {
+    const u = requireUser(ctx), B = ctx.brand;
+    // A store session has its own count: with one shared count a brand could use up the player's tries, or see from how
+    // many are left whether they were asked about analytics (not asked = under 18 in India).
+    limit(`choices:${u.key}:${ctx.brandScope || ""}`, 30, 60_000);
+    if (!asksAge(B)) fail(400, "This League doesn't ask for that");
+    refuseUnchecked(u, B, { walletOk: true });
+    const sent = CHOICES.filter((c) => b[c] !== undefined);
+    if (sent.length !== 1 || typeof b[sent[0]] !== "boolean") fail(400, "Answer yes or no");
+    // Not from a store session, neither yes nor no: the brand could open one itself. The same words for both.
+    if (sent[0] === "analytics" && (ctx.brandScope || (b.analytics && noTracking(u)))) fail(400, "Analytics is off here");
+    setChoice(u, B.id, sent[0], b[sent[0]], ctx.brandScope ? "store" : "email");
+    save();
+    return { me: publicUser(u, B) };
   },
 
   "POST /api/profile": (_, b, ctx) => {
@@ -2003,6 +2067,7 @@ const routes = {
     const u = requireUser(ctx), B = ctx.brand;
     refuseUnchecked(u, B);
     const W = walletOf(u, B), st = W.streak;
+    if (!streakOn(B)) return { already: true, off: true, day: st.day, credited: [], me: publicUser(u, B) }; // already: a page from before this says nothing
     const today = dayIn(B.timeZone), yesterday = dayBefore(today);
     if (st.last === today) return { already: true, day: st.day, credited: [], me: publicUser(u, B) };
     st.day = st.last === yesterday ? (st.day % 7) + 1 : 1;
@@ -2631,10 +2696,16 @@ const superRoutes = {
       ai: { calls30d: sumOf(T, days30, "aiCalls"), failed30d: sumOf(T, days30, "aiFailed") },
       games: { on: Object.entries(B.games || {}).filter(([, g]) => g.on).map(([id]) => id), added: Object.keys(B.games || {}), stats: B.gameStats || {} },
       onboarding: onboardingChecklist(B),
+      under18: asksAge(B) ? under18Counts(B) : null, // counts only, never who
       pilotSafeInfo: B.pilotSafe ? { on: B.pilotSafe.on, at: B.pilotSafe.at, reason: B.pilotSafe.reason } : null,
     };
   },
 };
+// How many of this brand's players were under 18 when they gave their age, and how many of those live in India.
+function under18Counts(B) {
+  const ks = brandPlayers(B).filter((u) => !refusedHere(u, B)).map((u) => u.checks?.[B.id]).filter((k) => k?.ok && k.under18 !== false);
+  return { total: ks.length, india: ks.filter((k) => k.country === "IN").length };
+}
 // What a new client brand still needs before its launch (shown in /super). Worked out from existing data only.
 function onboardingChecklist(B) {
   const live = brandContests(B).filter((c) => c.status === "live"), quizLive = live.filter((c) => c.quiz?.enabled);
@@ -2826,7 +2897,7 @@ const adminStanding = (p) => p && ({ name: p.name, rank: p.rank, points: p.point
 // No money as a prize, shop item or game prize at a client brand (see isMoney in lib/prizes.js).
 function refuseMoney(B, text, opts) { if (isClientBrand(B) && isMoney(text, opts)) fail(400, `"${text}" looks like money. Prizes and rewards can be coins, coupons or goodies, never cash.`); }
 const adminWinner = (w) => ({ name: winnerName(w), rank: w.rank, coins: w.coins, note: w.note, kind: prizeKind(w), code: shownCode(w.code), ...(w.waiting ? { waiting: true } : {}) });
-function adminEvent({ user, by, reason, ...event }) {
+function adminEvent({ user, by, reason, via, ...event }) { // via (how a marketing answer was given) is for our own records
   if (user) event.user = db.users[user] ? publicName(db.users[user]) : "Player";
   if (event.code) event.code = shownCode(event.code);
   // Coupon events use a source label. Other events can carry a staff key in this field.
@@ -2867,7 +2938,8 @@ Object.assign(routes, {
         };
       }),
       // This brand's stats only: a brand admin never sees what the player did at other brands.
-      users: users.map((u) => { const here = playerAtBrand(u, B), since = here.since ?? u.createdAt; return { name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...here.stats, joinedAt: since, lastSeen: T.seen.get(u.key) || since }; })
+      users: users.map((u) => { const here = playerAtBrand(u, B), since = here.since ?? u.createdAt; return { name: u.name, email: u.email || "(demo, no sign-in)", coins: u.wallets?.[B.id]?.coins ?? 0, contests: Object.keys(u.joined).filter((id) => ids.has(id)).length, ...here.stats, joinedAt: since, lastSeen: T.seen.get(u.key) || since,
+        ...(asksAge(B) ? { marketingSince: wantsMarketing(u, B) ? u.checks[B.id].marketing.at : null } : {}) }; }) // when they said yes to the brand's marketing emails
         .sort((a, b) => b.pointsEarned - a.pointsEarned),
       products: routes["GET /api/state"]({}, {}, { brand: B }).products,
       shop: B.shop.map((i) => (i.pool ? { ...i, free: stockOf(B, i) } : i)),
@@ -3504,7 +3576,7 @@ const server = http.createServer(async (req, res) => {
       if (!hasBrand(ctx.brand.id)) fail(404, "League not found"); // a private demo deleted while the request was arriving
       const out = await handler(Object.fromEntries(url.searchParams), body, ctx);
       if (cookies.length) res.setHeader("Set-Cookie", cookies);
-      send(req, res, 200, JSON.stringify(out));
+      send(req, res, 200, JSON.stringify(out, hideFromStore(ctx)));
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) console.error(err);
